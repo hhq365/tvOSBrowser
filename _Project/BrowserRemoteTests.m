@@ -172,7 +172,7 @@
     return app;
 }
 
-- (void)testMicrophoneOpensKeyboardAndTopCloseHidesBothRows {
+- (void)testMicrophoneOpensKeyboard {
     self.continueAfterFailure = NO;
     XCUIApplication *app = [XCUIApplication new];
     app.launchArguments = @[@"-BrowserSession", @"{tabs=({URLString=\"about:blank\";});activeTabIndex=0;}",
@@ -190,11 +190,38 @@
     XCTAssertTrue(app.textFields[@"Search or enter address"].hasFocus);
     [self press:XCUIRemoteButtonMenu];
     XCTAssertTrue(voice.hasFocus);
-    [self press:XCUIRemoteButtonLeft];
-    XCTAssertTrue(app.buttons[@"TVBar.menu"].hasFocus);
+}
+
+- (void)testTopCloseLeavesAppAndKeepsTabs {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [XCUIApplication new];
+    NSString *session = @"{tabs=({URLString=\"about:blank\";title=First;},{URLString=\"about:blank\";});activeTabIndex=1;}";
+    app.launchArguments = @[@"-BrowserSession", session, @"-TVBarOrder", @"()", @"-TVBarInitialFocus", @"address",
+                            @"-TVBarHiddenActions", @"(find)", @"-DontShowDashboardOnLaunch", @"NO"];
+    [app launch];
+    XCUIElement *closeApp = app.buttons[@"TVBar.closeApp"];
+    XCTAssertTrue([closeApp waitForExistenceWithTimeout:6]);
+    for (int i = 0; i < 7; i++) [self press:XCUIRemoteButtonLeft];
+    XCTAssertTrue(closeApp.hasFocus);
+    XCTAssertEqualObjects(closeApp.label, @"Close app");
     [self press:XCUIRemoteButtonSelect];
-    XCTAssertFalse(voice.exists);
-    XCTAssertFalse(app.buttons[@"TVBar.closeTab"].exists);
+    NSPredicate *background = [NSPredicate predicateWithBlock:^BOOL(XCUIApplication *browser, NSDictionary *bindings) {
+        return browser.state == XCUIApplicationStateRunningBackground ||
+               browser.state == XCUIApplicationStateRunningBackgroundSuspended;
+    }];
+    [self expectationForPredicate:background evaluatedWithObject:app handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    [app activate];
+    // tvOS reports foreground before the Home Screen hands the remote back.
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"hasFocus == YES"]
+              evaluatedWithObject:app.buttons[@"Search or enter address"] handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:3]);
+    XCUIElementQuery *tabs = [app.buttons matchingIdentifier:@"TVBar.tab"];
+    XCTAssertEqual(tabs.count, 2u);
+    XCTAssertEqualObjects(tabs.firstMatch.label, @"First");
+    XCTAssertTrue([tabs elementBoundByIndex:1].selected);
 }
 
 - (void)testBottomCloseTargetsCurrentTabAndRestoresHomeAfterLastTab {

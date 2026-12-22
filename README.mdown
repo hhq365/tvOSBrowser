@@ -23,7 +23,7 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 | Down from the address bar | Enter the tab strip. Pause on another tab for a preview, then press Select to switch. |
 | Down from the tab strip | Enter the bottom toolbar. Press Up to return to the active tab. |
 | Hold Select on a tab | Move the tab or insert a new one to its right. |
-| Top × | Hide both toolbars. |
+| Top × | Close TV Bro and return to the Apple TV Home Screen. Open tabs are saved. |
 | Bottom × | Close the active tab. Hold Select and confirm to close the other tabs. |
 | Play/Pause | Toggle page video. With no accessible video, toggle the toolbar. |
 | Play/Pause or Right on a bookmark or history entry | Show options for the entry. |

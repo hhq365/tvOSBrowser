@@ -206,7 +206,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     [_quickBar addSubview:_shortcutHint];
     _activeIndex = NSNotFound;
     NSDictionary *items = @{
-        @"menu": @[@"xmark", @"Close toolbar"], @"voice": @[@"mic.fill", @"Dictate a search"],
+        @"closeApp": @[@"xmark", @"Close app"], @"voice": @[@"mic.fill", @"Dictate a search"],
         @"closeTab": @[@"xmark", @"Close current tab"], @"back": @[@"arrow.left", @"Back"],
         @"zoomIn": @[@"plus.magnifyingglass", @"Zoom in"], @"zoomOut": @[@"minus.magnifyingglass", @"Zoom out"],
         @"ads": @[@"", @"Block ads"],
@@ -367,7 +367,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 
 - (void)prepareToOpen {
     NSArray *order = [BrowserTVBar actionOrder];
-    self.groups = @[@[@"menu"], [@[@"voice"] arrayByAddingObjectsFromArray:[order subarrayWithRange:NSMakeRange(0, 4)]],
+    self.groups = @[@[@"closeApp"], [@[@"voice"] arrayByAddingObjectsFromArray:[order subarrayWithRange:NSMakeRange(0, 4)]],
                     @[order[4], @"address", order[5]],
                     [[order subarrayWithRange:NSMakeRange(6, BrowserTVBar.topActionCount - 6)] arrayByAddingObject:@"more"]];
     NSArray *nav = [order subarrayWithRange:NSMakeRange(BrowserTVBar.topActionCount, 3)];

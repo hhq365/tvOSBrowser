@@ -27,6 +27,7 @@
 #import "BrowserVideoPlaybackCoordinator.h"
 #import "BrowserViewModel.h"
 #import "ViewController.h"
+#import <objc/message.h>
 
 static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalSelectPressNotification";
 
@@ -351,10 +352,29 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     [self presentViewController:[[BrowserDownloads alloc] initWithURL:url] animated:YES completion:nil];
 }
 
+- (void)closeBrowser {
+    // This single-window app cannot discard its only scene. Ask tvOS to
+    // background it, so the normal session and cookie lifecycle still runs.
+    UIApplication *app = UIApplication.sharedApplication;
+    SEL suspend = NSSelectorFromString(@"suspend");
+    if (![app respondsToSelector:suspend]) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Close TV Bro"
+            message:@"Hold Back or Menu on your remote to return to the Apple TV Home Screen."
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [self.tabCoordinator persistSession];
+    [self.webview pauseAllMediaPlayback];
+    [self deactivateTopBarFocusMode];
+    ((void (*)(id, SEL))objc_msgSend)(app, suspend);
+}
+
 - (void)performTVAction:(NSString *)action value:(NSString *)value tab:(NSInteger)index {
     if (self.presentedViewController) return;
-    if ([action isEqualToString:@"menu"]) {
-        [self deactivateTopBarFocusMode];
+    if ([action isEqualToString:@"closeApp"]) {
+        [self closeBrowser];
     } else if ([action isEqualToString:@"fullscreen"]) {
         [self deactivateTopBarFocusMode];
         if (self.homeView.hidden && [self.media expandVideoInWebView:self.webview]) [self enterVideoMode];
@@ -531,7 +551,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
                      "Use the clickpad to move the pointer. Hold Select for page or link actions.\n"
                      "Double-click Select to switch between scrolling and the pointer.\n"
                      "Press Down for tabs, then Down again for page controls. Hold Select on a tab for options.\n"
-                     "The top × hides the toolbar. The bottom × closes the current tab. Hold it to close other tabs.\n"
+                     "The top × closes TV Bro and keeps your tabs. The bottom × closes the current tab. Hold it to close other tabs.\n"
                      "Use ADS ON/OFF to switch ad blocking for the current site.\n"
                      "In Video controls, press Up for full screen and Back to return to the page.";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Remote controls" message:tips preferredStyle:UIAlertControllerStyleAlert];
