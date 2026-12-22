@@ -1176,9 +1176,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)updateYouTubeColumns {
     if (self.embeddedPlayback || ![BrowserAdFilterHost(self.pageURL) isEqualToString:@"youtube.com"]) return;
     NSInteger count = BrowserYouTubeIsGridURL(self.pageURL) ? BrowserYouTubeColumnCount() : 0;
-    // Change only the cards' layout variable. YouTube still owns the grid,
-    // navigation, lazy loading and all player dimensions. The site's first
-    // column markers follow its original column count, so normalize the gaps.
+    // Loading rows are siblings of the videos. Share the count with both
+    // placeholder renderers without resizing banners or other shelves.
+    // Only real cards need their original first-column margins normalized.
     NSString *script = [NSString stringWithFormat:
         @"(()=>{"
          "if(!['https://www.youtube.com','https://youtube.com'].includes(location.origin))return;"
@@ -1187,10 +1187,12 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
          "if(style?.isConnected && style.dataset.columns===String(count))return;"
          "const sheet=style || document.createElement('style');"
          "sheet.dataset.columns=String(count);"
-         "sheet.textContent='ytd-browse ytd-rich-grid-renderer > #contents > ytd-rich-item-renderer'"
-            "+':not([is-slim-media]):not([is-post]):not([is-shorts-grid]){'"
-            "+'--ytd-rich-grid-items-per-row:'+count+'!important;'"
-            "+'margin-inline:calc(var(--ytd-rich-grid-item-margin,16px) / 2)!important}';"
+         "const grid='ytd-browse ytd-rich-grid-renderer ';"
+         "const cards=grid+'> #contents > ytd-rich-item-renderer:not([is-slim-media]):not([is-post]):not([is-shorts-grid])';"
+         "const loading=grid+':is(#ghost-cards,.ytdGhostGridViewModelGhostCardLayout,"
+            ".ytdGhostGridRendererGhostCard,.ghost-card.ytd-ghost-grid-renderer)';"
+         "sheet.textContent=cards+','+loading+'{--ytd-rich-grid-items-per-row:'+count+'!important}'"
+            "+cards+'{margin-inline:calc(var(--ytd-rich-grid-item-margin,16px) / 2)!important}';"
          "document[key]=sheet;"
          "if(!sheet.isConnected)(document.head||document.documentElement)?.append(sheet);"
         "})()", (long)count];

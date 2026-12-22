@@ -118,7 +118,7 @@
 - (NSString *)videoGridFixture {
     return @"<!doctype html><style>"
         "#contents{display:flex;flex-wrap:wrap;width:1200px;--ytd-rich-grid-items-per-row:3}"
-        "ytd-rich-item-renderer{width:calc(100% / var(--ytd-rich-grid-items-per-row) - 16px);height:100px;margin:0 8px}"
+        "ytd-rich-item-renderer,.placeholder{width:calc(100% / var(--ytd-rich-grid-items-per-row) - 16px);height:100px;margin:0 8px}"
         "ytd-rich-item-renderer:nth-child(3n+1){margin-left:0}"
         "</style><ytd-browse><ytd-rich-grid-renderer><div id=contents></div></ytd-rich-grid-renderer></ytd-browse>"
         "<script>const grid=document.getElementById('contents');"
@@ -167,6 +167,42 @@
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadHTML:self.videoGridFixture inView:embed url:@"https://www.youtube.com/"];
     XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:@"columns()"], @"3");
+}
+
+- (void)testYouTubeLoadingRowsMatchVideoColumnsDuringScrolling {
+    BrowserSetYouTubeColumnCount(3);
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:self.videoGridFixture inView:page url:@"https://www.youtube.com/"];
+    // Home defaults to four columns. YouTube adds placeholders only when
+    // the next batch is requested, after TV Bro has applied the preference.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"grid.style.setProperty('--ytd-rich-grid-items-per-row','4');"
+         "const loading=document.createElement('div');"
+         "loading.style.cssText='width:100%;display:flex;flex-wrap:wrap';"
+         "grid.append(loading);"
+         "function placeholders(kind){"
+           "loading.id=kind?'':'ghost-cards';"
+           "loading.innerHTML=('<div class=\"placeholder '+kind+'\"></div>').repeat(12);"
+           "return [...loading.children].filter(el=>el.offsetTop===loading.firstChild.offsetTop).length"
+         "}"];
+    for (NSString *kind in @[@"", @"ytdGhostGridViewModelGhostCardLayout", @"ytdGhostGridRendererGhostCard",
+                             @"ghost-card ytd-ghost-grid-renderer"]) {
+        NSString *measure = [NSString stringWithFormat:@"placeholders('%@')", kind];
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:measure], @"3", @"%@", kind);
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+            @"loading.firstChild.offsetWidth===grid.firstChild.offsetWidth && "
+             "loading.children[2].offsetLeft===grid.children[2].offsetLeft"], @"1");
+    }
+    for (NSInteger n = 2; n <= 6; n++) {
+        BrowserSetYouTubeColumnCount(n);
+        [page updateYouTubeColumns];
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"placeholders('ytdGhostGridViewModelGhostCardLayout')"],
+                              @(n).stringValue);
+    }
+    BrowserSetYouTubeColumnCount(0);
+    [page updateYouTubeColumns];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"columns()"], @"4");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"placeholders('ytdGhostGridRendererGhostCard')"], @"4");
 }
 
 - (void)testYouTubeScrollOnlyDefersNewListThumbnails {
