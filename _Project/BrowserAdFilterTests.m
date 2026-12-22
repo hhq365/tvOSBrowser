@@ -1,5 +1,6 @@
 #import <XCTest/XCTest.h>
 #import "Browser/BrowserWebView.h"
+#import "Browser/BrowserYouTubePlayer.h"
 
 // Load local HTML under a test origin.
 @protocol BrowserFixtureLoader
@@ -31,13 +32,17 @@
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     id saved = [defaults objectForKey:@"TVBlockAds"];
     NSDictionary *overrides = [defaults dictionaryForKey:@"TVBlockAdsByHost"];
+    id columns = [defaults objectForKey:BrowserYouTubeColumnsKey];
     [self addTeardownBlock:^{
+        if (columns) [defaults setObject:columns forKey:BrowserYouTubeColumnsKey];
+        else [defaults removeObjectForKey:BrowserYouTubeColumnsKey];
         if (saved) [defaults setObject:saved forKey:@"TVBlockAds"];
         else [defaults removeObjectForKey:@"TVBlockAds"];
         if (overrides) [defaults setObject:overrides forKey:@"TVBlockAdsByHost"];
         else [defaults removeObjectForKey:@"TVBlockAdsByHost"];
     }];
     [defaults setBool:YES forKey:@"TVBlockAds"];
+    BrowserSetYouTubeColumnCount(0);
     [defaults removeObjectForKey:@"TVBlockAdsByHost"];
 }
 
@@ -108,6 +113,60 @@
     [self loadHTML:@"<p>New page</p>" inView:tab url:@"https://www.youtube.com/feed/subscriptions"];
     [tab recoverTerminatedYouTubeListIfNeeded];
     XCTAssertEqual(tab.reloadCount, 0u);
+}
+
+- (NSString *)videoGridFixture {
+    return @"<!doctype html><style>"
+        "#contents{display:flex;flex-wrap:wrap;width:1200px;--ytd-rich-grid-items-per-row:3}"
+        "ytd-rich-item-renderer{width:calc(100% / var(--ytd-rich-grid-items-per-row) - 16px);height:100px;margin:0 8px}"
+        "ytd-rich-item-renderer:nth-child(3n+1){margin-left:0}"
+        "</style><ytd-browse><ytd-rich-grid-renderer><div id=contents></div></ytd-rich-grid-renderer></ytd-browse>"
+        "<script>const grid=document.getElementById('contents');"
+        "const card='<ytd-rich-item-renderer></ytd-rich-item-renderer>';"
+        "grid.innerHTML=card.repeat(12);"
+        "function columns(){return [...grid.children].filter(item=>item.offsetTop===grid.firstChild.offsetTop).length}"
+        "</script>";
+}
+
+- (void)testYouTubeColumnPickerReflowsExistingAndNewCardsWithoutReloading {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:self.videoGridFixture inView:page url:@"https://www.youtube.com/@example/videos"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"columns()"], @"3");
+    [page stringByEvaluatingJavaScriptFromString:@"const firstVideo=grid.firstChild"];
+    for (NSInteger n = 2; n <= 6; n++) {
+        BrowserSetYouTubeColumnCount(n);
+        [page updateYouTubeColumns];
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"columns()"], @(n).stringValue);
+    }
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"grid.insertAdjacentHTML('beforeend',card.repeat(6));"
+         "grid.firstChild===firstVideo && grid.children[12].offsetLeft===firstVideo.offsetLeft && "
+         "grid.children[12].offsetTop===grid.children[17].offsetTop"], @"1");
+    BrowserSetYouTubeColumnCount(0);
+    [page updateYouTubeColumns];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"columns()"], @"3");
+    XCTAssertEqual(page.zoomPercent, 100);
+}
+
+- (void)testYouTubeColumnsFollowNavigationAndExcludePlayback {
+    BrowserSetYouTubeColumnCount(4);
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:self.videoGridFixture inView:page url:@"https://www.youtube.com/"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"columns()"], @"4");
+    for (NSString *path in @[@"/watch?v=d1cjv4So_Ys", @"/feed/subscriptions"]) {
+        [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:@"history.pushState({},'', '%@')", path]];
+        NSString *expected = [path hasPrefix:@"/watch"] ? @"3" : @"4";
+        NSPredicate *updated = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+            return [[page stringByEvaluatingJavaScriptFromString:@"columns()"] isEqualToString:expected];
+        }];
+        [self expectationForPredicate:updated evaluatedWithObject:page handler:nil];
+        [self waitForExpectationsWithTimeout:3 handler:nil];
+    }
+    [self loadHTML:self.videoGridFixture inView:page url:@"https://www.youtube.com.example.org/"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"columns()"], @"3");
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:self.videoGridFixture inView:embed url:@"https://www.youtube.com/"];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:@"columns()"], @"3");
 }
 
 - (void)testYouTubeScrollOnlyDefersNewListThumbnails {

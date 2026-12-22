@@ -195,6 +195,7 @@ static UIColor *BrowserPageActionTextColor(void) {
     NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:point webView:webView];
     NSString *href = [link[@"href"] isKindOfClass:NSString.class] ? link[@"href"] : nil;
     NSURL *url = href.length ? [NSURL URLWithString:href] : nil;
+    [webView.scrollHistory recordSelection:url cardTop:link[@"cardTop"]];
     if (BrowserYouTubeVideoID(url, NULL)) {
         // Preserve the list in history and the complete watch URL in the tab.
         [webView loadRequest:[NSURLRequest requestWithURL:BrowserYouTubeWatchURL(url)]];

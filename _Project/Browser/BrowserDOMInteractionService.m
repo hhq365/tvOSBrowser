@@ -270,6 +270,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                                                                        "var target = link.getAttribute ? (link.getAttribute('target') || '') : '';"
                                                                        "return JSON.stringify({"
                                                                            "href: browserAbsoluteURL(href),"
+                                                                           "cardTop: (link.closest('" BROWSER_YOUTUBE_CARD_SELECTOR "') || link).getBoundingClientRect().top / innerWidth,"
                                                                            "target: String(target || '').toLowerCase()"
                                                                        "});"];
     return [self JSONObjectFromJavaScriptString:result];

@@ -3,6 +3,9 @@
 
 static BOOL const kBrowserYouTubeNativeExtractionEnabled = NO;
 
+// The thumbnail and the title should point at the same row on return.
+#define BROWSER_YOUTUBE_CARD_SELECTOR "ytd-rich-item-renderer,ytd-video-renderer,ytd-playlist-video-renderer,ytm-video-with-context-renderer"
+
 static inline BOOL BrowserYouTubeIsListURL(NSURL * _Nullable url) {
     if (![url.scheme.lowercaseString isEqualToString:@"https"] || url.user || url.password ||
         (url.port && url.port.integerValue != 443) ||
@@ -12,6 +15,30 @@ static inline BOOL BrowserYouTubeIsListURL(NSURL * _Nullable url) {
     return !path.length || [@[@"/", @"/results", @"/playlist", @"/feed"] containsObject:path] ||
         [path hasPrefix:@"/feed/"] || [path hasPrefix:@"/@"] || [path hasPrefix:@"/channel/"] ||
         [path hasPrefix:@"/c/"] || [path hasPrefix:@"/user/"];
+}
+
+// Desktop rich grids only. Search results, history, playlists, mobile and
+// Shorts use different layouts that the column setting cannot change.
+static inline BOOL BrowserYouTubeIsGridURL(NSURL * _Nullable url) {
+    if (!BrowserYouTubeIsListURL(url) || [url.host.lowercaseString isEqualToString:@"m.youtube.com"]) return NO;
+    NSString *path = url.path;
+    if (!path.length || [path isEqualToString:@"/"] || [path isEqualToString:@"/feed/subscriptions"]) return YES;
+    if (![path hasPrefix:@"/@"] && ![path hasPrefix:@"/channel/"] &&
+        ![path hasPrefix:@"/c/"] && ![path hasPrefix:@"/user/"]) return NO;
+    return [@[@"videos", @"streams"] containsObject:path.lastPathComponent];
+}
+
+static NSString * _Nonnull const BrowserYouTubeColumnsKey = @"TVYouTubeVideoColumns";
+
+static inline NSInteger BrowserYouTubeColumnCount(void) {
+    NSInteger count = [NSUserDefaults.standardUserDefaults integerForKey:BrowserYouTubeColumnsKey];
+    return count >= 2 && count <= 6 ? count : 0; // Auto
+}
+
+static inline void BrowserSetYouTubeColumnCount(NSInteger count) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (count >= 2 && count <= 6) [defaults setInteger:count forKey:BrowserYouTubeColumnsKey];
+    else [defaults removeObjectForKey:BrowserYouTubeColumnsKey];
 }
 
 // YouTube shares offsets as seconds or a duration such as 1h2m30s.

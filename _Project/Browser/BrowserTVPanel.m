@@ -2,6 +2,7 @@
 #import "BrowserNavigationService.h"
 #import "BrowserPreferencesStore.h"
 #import "BrowserTVBar.h"
+#import "BrowserYouTubePlayer.h"
 
 static NSString *const BookmarksKey = @"FAVORITES";
 static NSString *const HistoryKey = @"HISTORY";
@@ -10,6 +11,10 @@ static NSString *const InitialFocusKey = @"TVBarInitialFocus";
 
 static BOOL IsPageURL(NSURL *url) {
     return url.host.length && [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
+}
+
+static NSString *VideoColumnsLabel(NSInteger count) {
+    return count == 0 ? @"Auto" : [NSString stringWithFormat:@"%ld columns", (long)count];
 }
 
 @interface BrowserPanelRow : NSObject
@@ -255,6 +260,8 @@ static BOOL IsPageURL(NSURL *url) {
         [self buildLayout];
     } else if ([self.section isEqualToString:@"settings"]) {
         [self buildSettings];
+    } else if ([self.section isEqualToString:@"youtubeColumns"]) {
+        [self buildYouTubeColumns];
     } else {
         [self buildMenu];
     }
@@ -312,6 +319,21 @@ static BOOL IsPageURL(NSURL *url) {
     [self action:@"fullscreen" title:@"Full screen" icon:@"arrow.up.left.and.arrow.down.right"];
     [self action:@"settings" title:@"Settings" icon:@"gearshape"];
     [self action:@"help" title:@"Remote controls" icon:@"questionmark.circle"];
+}
+
+- (void)buildYouTubeColumns {
+    self.heading.text = @"YouTube video columns";
+    NSInteger current = BrowserYouTubeColumnCount();
+    __weak typeof(self) panel = self;
+    for (NSNumber *option in @[@0, @2, @3, @4, @5, @6]) {
+        NSInteger count = option.integerValue;
+        BOOL selected = count == current;
+        if (selected) self.focusedRow = self.rows.count;
+        [self row:VideoColumnsLabel(count) icon:selected ? @"checkmark.circle.fill" : @"circle" subtitle:nil select:^{
+            BrowserSetYouTubeColumnCount(count);
+            [panel finish:@"applyYouTubeColumns" value:nil];
+        }];
+    }
 }
 
 - (void)toggle:(NSString *)key title:(NSString *)title subtitle:(NSString *)subtitle {

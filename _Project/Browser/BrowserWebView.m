@@ -652,6 +652,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
     self.runtimeWebView = webViewObject;
     if (!self.embeddedPlayback) {
+        _scrollHistory = [[BrowserScrollHistory alloc] initWithPage:self];
         [webViewObject addObserver:self forKeyPath:@"URL" options:0 context:&BrowserPageURLContext];
     }
     UIView *runtimeView = (UIView *)webViewObject;
@@ -879,6 +880,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)goBack {
     SEL selector = NSSelectorFromString(@"goBack");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
+        [self.scrollHistory savePosition];
         ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
     }
 }
@@ -886,6 +888,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)goForward {
     SEL selector = NSSelectorFromString(@"goForward");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
+        [self.scrollHistory savePosition];
         ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
     }
 }
@@ -1170,6 +1173,38 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     [self stringByEvaluatingJavaScriptFromString:script];
 }
 
+- (void)updateYouTubeColumns {
+    if (self.embeddedPlayback || ![BrowserAdFilterHost(self.pageURL) isEqualToString:@"youtube.com"]) return;
+    NSInteger count = BrowserYouTubeIsGridURL(self.pageURL) ? BrowserYouTubeColumnCount() : 0;
+    // Change only the cards' layout variable. YouTube still owns the grid,
+    // navigation, lazy loading and all player dimensions. The site's first
+    // column markers follow its original column count, so normalize the gaps.
+    NSString *script = [NSString stringWithFormat:
+        @"(()=>{"
+         "if(!['https://www.youtube.com','https://youtube.com'].includes(location.origin))return;"
+         "const key=Symbol.for('com.hhq365.tvbro.columns'),count=%ld,style=document[key];"
+         "if(!count){style?.remove();delete document[key];return;}"
+         "if(style?.isConnected && style.dataset.columns===String(count))return;"
+         "const sheet=style || document.createElement('style');"
+         "sheet.dataset.columns=String(count);"
+         "sheet.textContent='ytd-browse ytd-rich-grid-renderer > #contents > ytd-rich-item-renderer'"
+            "+':not([is-slim-media]):not([is-post]):not([is-shorts-grid]){'"
+            "+'--ytd-rich-grid-items-per-row:'+count+'!important;'"
+            "+'margin-inline:calc(var(--ytd-rich-grid-item-margin,16px) / 2)!important}';"
+         "document[key]=sheet;"
+         "if(!sheet.isConnected)(document.head||document.documentElement)?.append(sheet);"
+        "})()", (long)count];
+    [self evaluateJavaScript:script completion:^(__unused id value) {}];
+}
+
+- (void)updateHistoryItem {
+    if (!self.scrollHistory || ![self.runtimeWebView respondsToSelector:NSSelectorFromString(@"backForwardList")]) return;
+    id list = [self.runtimeWebView valueForKey:@"backForwardList"];
+    if ([list respondsToSelector:NSSelectorFromString(@"currentItem")]) {
+        [self.scrollHistory didNavigateToItem:[list valueForKey:@"currentItem"]];
+    }
+}
+
 - (void)publishPageURL {
     NSURL *url = self.currentURL;
     if (!url || [url isEqual:self.pageURL]) return;
@@ -1178,6 +1213,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         [self evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.()" completion:^(__unused id result) {}];
     }
     self.pageURL = url;
+    [self updateYouTubeColumns];
     if ([self.delegate respondsToSelector:@selector(webViewDidChangePageURL:)]) {
         [self.delegate webViewDidChangePageURL:self];
     }
@@ -1191,10 +1227,14 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     }
     // pushState / replaceState don't get navigation delegate callbacks. For
     // full navigations wait for commit so a redirect cannot start a player.
-    if (!self.isLoading && self.pageURL) [self publishPageURL];
+    if (!self.isLoading && self.pageURL) {
+        [self publishPageURL];
+        [self updateHistoryItem];
+    }
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    [self.scrollHistory navigationStarted];
     self.terminatedPageURL = nil;
     self.loading = YES;
     self.pageURL = nil;
@@ -1207,6 +1247,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)webView:(id)webView didCommitNavigation:(id)navigation {
     [self updateContentFilteringForURL:self.currentURL];
     [self publishPageURL];
+    [self updateHistoryItem];
 }
 
 - (void)webView:(id)webView didFinishNavigation:(id)navigation {
@@ -1215,6 +1256,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     self.lastTitle = [self title];
     self.lastRequest = [self request];
     [self applyPageScalingIfNeeded];
+    // At commit a new document may not yet have a root to hold the style.
+    [self updateYouTubeColumns];
+    [self updateHistoryItem];
     if ([self.delegate respondsToSelector:@selector(webViewDidFinishLoad:)]) {
         [self.delegate webViewDidFinishLoad:self];
     }
@@ -1237,6 +1281,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(id)webView {
+    [self.scrollHistory cancelRestoration];
     self.loading = NO;
     if (self.embeddedPlayback || !BrowserYouTubeIsListURL(self.pageURL)) return;
     self.terminatedPageURL = self.pageURL;
@@ -1343,6 +1388,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     }
 
     if (shouldAllow && isMainFrameRequest && request != nil) {
+        [self.scrollHistory savePosition];
         self.lastRequest = request;
         // Also covers link clicks and WebKit back/forward navigations.
         [self updateContentFilteringForURL:request.URL];

@@ -35,6 +35,7 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 - Home shows saved and recent sites. An existing custom homepage takes precedence. Use **More → Settings → Reset home page** to restore the built-in page.
 - Choose the address bar to search or open a website. **Edit** fills in a suggestion. The microphone button opens the system keyboard directly. Hold the remote's Siri button to dictate where supported. Choose the search engine on the home page or in Settings.
 - The bottom toolbar has Close current tab, Back, Forward, Reload or Stop, page zoom, ad blocking, Full screen and Home. The **+** and **−** magnifiers adjust the active tab from 50% to 200% in steps of 10 percentage points. At 100% the page uses the usual fit setting. The YouTube player follows the video area as the page layout changes.
+- **Back** and **Forward** restore the scroll and pointer positions for each visit. When a YouTube list reloads, TV Bro looks for the selected video as rows appear. Move the pointer or scroll to take over immediately.
 - **More → Find in page** finds rendered text within individual text nodes in the main document. Use Previous and Next to wrap through matches.
 - **Settings → Customize toolbar** changes the starting focus. Select a listed button to hide or show it. Press Right to move it within its row. **Advanced settings** opens the existing controls for user agent, page scaling, video, cookies and cache.
 - **Settings → Block ads** is on by default. It filters common ad domains in tabs and in the embedded YouTube player, and hides known YouTube ad cards. Reload open pages after changing the default. **Block pop-ups** separately restricts scripted new windows.
@@ -53,6 +54,8 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 - For direct HTTP or HTTPS sources, **Open in native player** remains available separately.
 
 ## YouTube
+
+On YouTube video grids, select the **grid icon** between Zoom out and Block ads on the bottom toolbar. Choose **Auto** to follow YouTube’s layout or **2–6 columns** to set a fixed count. The layout changes without reloading the page. TV Bro remembers your choice across tabs and launches.
 
 Selecting a YouTube video opens its watch page. The [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality) starts in the video area so you can read the title, browse recommendations and scroll to the comments. Opening a link or restoring a watch page also starts inline. Inactive tabs and tab previews wait until you switch to them.
 

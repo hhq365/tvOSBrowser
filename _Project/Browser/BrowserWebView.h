@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "BrowserScrollHistory.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -29,6 +30,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 // The committed top-level page, including same-document history changes.
 @property (nullable, nonatomic, readonly, copy) NSURL *pageURL;
 @property (nullable, nonatomic, readonly, strong) UIScrollView *scrollView;
+@property (nullable, nonatomic, readonly) BrowserScrollHistory *scrollHistory;
 @property (nullable, nonatomic, readonly, copy) NSString *title;
 @property (nonatomic, readonly, getter=canGoBack) BOOL canGoBack;
 @property (nonatomic, readonly, getter=canGoForward) BOOL canGoForward;
@@ -50,6 +52,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 + (BOOL)adBlockingEnabledForURL:(nullable NSURL *)url;
 + (void)setAdBlockingEnabled:(BOOL)enabled forURL:(NSURL *)url;
 - (void)updateContentFiltering;
+- (void)updateYouTubeColumns;
 - (void)stopLoading;
 - (void)reload;
 - (void)recoverTerminatedYouTubeListIfNeeded;

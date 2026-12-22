@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol BrowserRemoteInputControllerHost <NSObject>
 
 - (nullable UIScrollView *)browserRemoteInputControllerActiveScrollView;
+- (void)browserRemoteInputControllerWillMove;
 - (nullable UIViewController *)browserRemoteInputControllerPresentedViewController;
 - (BOOL)browserRemoteInputControllerTopBarFocusActive;
 - (BOOL)browserRemoteInputControllerHomeActive;

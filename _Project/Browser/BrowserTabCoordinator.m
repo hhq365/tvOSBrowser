@@ -140,6 +140,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         return;
     }
 
+    webView.scrollHistory.cursorView = nil;
     if (webView.superview == self.browserContainerView) [webView pauseAllMediaPlayback];
     [self updateThumbnailStagingViewFrame];
     webView.userInteractionEnabled = NO;
@@ -257,6 +258,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     }
 
     self.activeWebView = activeWebView;
+    self.activeWebView.scrollHistory.cursorView = self.cursorView;
     [self.activeWebView removeFromSuperview];
     [self.browserContainerView addSubview:self.activeWebView];
     self.activeWebView.frame = self.browserContainerView.bounds;
@@ -294,6 +296,12 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 
 - (void)updateContentFiltering {
     for (BrowserWebView *webView in self.webViewsByTabIdentifier.allValues) [webView updateContentFiltering];
+}
+
+- (void)updateYouTubeColumns {
+    for (BrowserWebView *webView in self.webViewsByTabIdentifier.allValues) {
+        [webView updateYouTubeColumns];
+    }
 }
 
 - (void)persistSession {

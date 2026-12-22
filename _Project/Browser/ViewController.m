@@ -342,6 +342,14 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     BrowserTVPanel *panel = [[BrowserTVPanel alloc] initWithSection:section URL:self.webview.request.URL title:self.webview.title];
     __weak typeof(self) weakSelf = self;
     panel.onAction = ^(NSString *action, NSString *value) {
+        if ([section isEqualToString:@"youtubeColumns"]) {
+            if ([action isEqualToString:@"applyYouTubeColumns"]) {
+                [weakSelf.tabCoordinator updateYouTubeColumns];
+                [weakSelf.tvBar updateYouTubeColumnsForURL:weakSelf.webview.pageURL];
+                [weakSelf deactivateTopBarFocusMode];
+            }
+            return;
+        }
         [weakSelf.tabCoordinator updateContentFiltering];
         [weakSelf.tvBar prepareToOpen];
         [weakSelf browserTabCoordinatorRefreshControls];
@@ -562,6 +570,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (void)browserHandlePrimaryAction {
+    [self.webview.scrollHistory cancelRestoration];
     if (!self.remoteInputController.cursorModeEnabled || self.webview == nil) {
         return;
     }
@@ -754,6 +763,10 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
 - (UIScrollView *)browserRemoteInputControllerActiveScrollView {
     return self.webview.scrollView;
+}
+
+- (void)browserRemoteInputControllerWillMove {
+    [self.webview.scrollHistory cancelRestoration];
 }
 
 - (UIViewController *)browserRemoteInputControllerPresentedViewController {
@@ -974,7 +987,10 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (void)webViewDidChangePageURL:(BrowserWebView *)webView {
-    if (webView == self.webview) [self.remoteInputController cancelHover];
+    if (webView == self.webview) {
+        [self.remoteInputController cancelHover];
+        [self.tvBar updateYouTubeColumnsForURL:webView.pageURL];
+    }
     BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
     if (!tab) return;
     [self refreshTabIcon:webView];

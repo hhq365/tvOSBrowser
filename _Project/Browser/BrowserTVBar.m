@@ -1,5 +1,6 @@
 #import "BrowserTVBar.h"
 #import "BrowserTabViewModel.h"
+#import "BrowserYouTubePlayer.h"
 
 static UIColor *BarColor(uint32_t rgb) {
     return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
@@ -47,6 +48,13 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 
 - (BOOL)canBecomeFocused {
     return !self.hidden && self.enabled;
+}
+
+- (NSString *)shortcutHintText {
+    if ([self.action isEqualToString:@"youtubeColumns"]) {
+        return [NSString stringWithFormat:@"Video columns · %@", self.accessibilityValue];
+    }
+    return self.accessibilityLabel;
 }
 
 - (void)applyAppearance {
@@ -209,6 +217,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
         @"closeApp": @[@"xmark", @"Close app"], @"voice": @[@"mic.fill", @"Dictate a search"],
         @"closeTab": @[@"xmark", @"Close current tab"], @"back": @[@"arrow.left", @"Back"],
         @"zoomIn": @[@"plus.magnifyingglass", @"Zoom in"], @"zoomOut": @[@"minus.magnifyingglass", @"Zoom out"],
+        @"youtubeColumns": @[@"square.grid.3x2", @"YouTube video columns"],
         @"ads": @[@"", @"Block ads"],
         @"fullscreen": @[@"arrow.up.left.and.arrow.down.right", @"Full screen"],
         @"forward": @[@"arrow.right", @"Forward"], @"reload": @[@"arrow.clockwise", @"Reload"],
@@ -224,6 +233,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
         buttons[key] = [self buttonForAction:key icon:items[key][0] label:items[key][1]];
     }
     _buttons = buttons;
+    _buttons[@"youtubeColumns"].hidden = YES;
     UILongPressGestureRecognizer *holdClose = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(closeOptions:)];
     holdClose.allowedPressTypes = @[@(UIPressTypeSelect)];
     [_buttons[@"closeTab"] addGestureRecognizer:holdClose];
@@ -372,11 +382,11 @@ static UIImage *AdBlockIcon(BOOL enabled) {
                     [[order subarrayWithRange:NSMakeRange(6, BrowserTVBar.topActionCount - 6)] arrayByAddingObject:@"more"]];
     NSArray *nav = [order subarrayWithRange:NSMakeRange(BrowserTVBar.topActionCount, 3)];
     self.shortcuts = [[@[@"closeTab"] arrayByAddingObjectsFromArray:nav]
-                      arrayByAddingObjectsFromArray:@[@"zoomIn", @"zoomOut", @"ads", @"fullscreen", order.lastObject]];
+                      arrayByAddingObjectsFromArray:@[@"zoomIn", @"zoomOut", @"youtubeColumns", @"ads", @"fullscreen", order.lastObject]];
     NSArray *hidden = [BrowserTVBar hiddenActions];
     for (NSString *key in self.buttons) {
         BrowserTVButton *button = self.buttons[key];
-        button.hidden = [hidden containsObject:key] && [order containsObject:key];
+        if (![key isEqualToString:@"youtubeColumns"]) button.hidden = [hidden containsObject:key] && [order containsObject:key];
         if ([self.shortcuts containsObject:key] && !button.shortcut) {
             button.shortcut = YES;
             button.layer.cornerRadius = 19;
@@ -395,6 +405,25 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     BrowserTVButton *target = self.lastShortcut;
     if (!target || target.hidden) target = self.buttons[@"back"];
     self.toShortcuts.preferredFocusEnvironments = @[target.hidden ? self.buttons[@"zoomIn"] : target];
+}
+
+- (void)updateYouTubeColumnsForURL:(NSURL *)url {
+    BrowserTVButton *button = self.buttons[@"youtubeColumns"];
+    BOOL hidden = !BrowserYouTubeIsGridURL(url);
+    if (button.hidden != hidden) {
+        button.hidden = hidden;
+        if (hidden && self.focusTarget == button) {
+            self.focusTarget = self.buttons[@"zoomOut"];
+            self.lastShortcut = self.focusTarget;
+            [self setNeedsFocusUpdate];
+        }
+        [self updateShortcutGuide];
+        [self setNeedsLayout];
+    }
+    if (!hidden) {
+        NSInteger count = BrowserYouTubeColumnCount();
+        button.accessibilityValue = count ? @(count).stringValue : @"Auto";
+    }
 }
 
 - (UIView *)preferredItem {
@@ -495,7 +524,9 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     ads.blockingAds = adBlocking;
     // Focused buttons resolve a different compound state on tvOS.
     [ads setImage:adBlocking ? self.adsOnIcon : self.adsOffIcon forState:UIControlStateNormal];
-    NSString *host = [NSURL URLWithString:address].host;
+    NSURL *url = [NSURL URLWithString:address];
+    [self updateYouTubeColumnsForURL:url];
+    NSString *host = url.host;
     ads.accessibilityLabel = host.length ? [@"Block ads on " stringByAppendingString:host] : @"Ad blocking settings";
     [self updateBlockedAdCount:count];
     BOOL saved = NO;
@@ -518,7 +549,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     if (loading) [self.spinner startAnimating];
     else [self.spinner stopAnimating];
     for (NSString *key in self.shortcuts) [self.buttons[key] applyAppearance];
-    if (self.lastShortcut.focused) self.shortcutHint.text = self.lastShortcut.accessibilityLabel;
+    if (self.lastShortcut.focused) self.shortcutHint.text = self.lastShortcut.shortcutHintText;
     [self setNeedsLayout];
 }
 
@@ -579,7 +610,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     self.focusTarget = item;
     if (item.shortcut) {
         self.lastShortcut = item;
-        self.shortcutHint.text = item.accessibilityLabel;
+        self.shortcutHint.text = item.shortcutHintText;
         self.shortcutHint.hidden = [item.action isEqualToString:@"ads"];
         [self updateShortcutGuide];
         [self setNeedsLayout];

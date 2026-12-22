@@ -56,6 +56,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)preparePreviewForTab:(BrowserTabViewModel *)tab;
 - (void)persistSession;
 - (void)updateContentFiltering;
+- (void)updateYouTubeColumns;
 - (void)handleWebViewPanGesture:(UIPanGestureRecognizer *)gestureRecognizer;
 - (void)webViewDidStartLoad:(id)webView;
 - (void)webViewDidFinishLoad:(id)webView;

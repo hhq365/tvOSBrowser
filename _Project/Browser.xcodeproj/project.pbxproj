@@ -41,6 +41,7 @@
 		A1B49A5F2D69F900001D58A1 /* WebAVPlayerViewController+FullscreenSubviewHack.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A5E2D69F900001D58A1 /* WebAVPlayerViewController+FullscreenSubviewHack.m */; };
 		A1B49A612D6A1000001D58A1 /* BrowserWKWebViewProofOfConceptViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A602D6A1000001D58A1 /* BrowserWKWebViewProofOfConceptViewController.m */; };
 		A1B49A632D6A3800001D58A1 /* BrowserWebView.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A622D6A3800001D58A1 /* BrowserWebView.m */; };
+		F11F10000000000000000003 /* BrowserScrollHistory.m in Sources */ = {isa = PBXBuildFile; fileRef = F11F10000000000000000002 /* BrowserScrollHistory.m */; };
 		A1B49A662D6A7500001D58A1 /* AVPlayerViewController+BrowserFullscreenBlock.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A652D6A7500001D58A1 /* AVPlayerViewController+BrowserFullscreenBlock.m */; };
 		A1B49A682D6AD500001D58A1 /* UIApplication+BrowserSelectPressForwarding.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A672D6AD500001D58A1 /* UIApplication+BrowserSelectPressForwarding.m */; };
 		A1B49A6C2D6B1000001D58A1 /* BrowserNativeVideoPlayerViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A6B2D6B1000001D58A1 /* BrowserNativeVideoPlayerViewController.m */; };
@@ -60,8 +61,10 @@
 		B002B8721BAE420500C744AF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B002B8711BAE420500C744AF /* Assets.xcassets */; };
 		FCFA00000000000000000001 /* BrowserRemoteTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000002 /* BrowserRemoteTests.m */; };
 		FCFA00000000000000000012 /* BrowserWebView.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A622D6A3800001D58A1 /* BrowserWebView.m */; };
+		F11F10000000000000000004 /* BrowserScrollHistory.m in Sources */ = {isa = PBXBuildFile; fileRef = F11F10000000000000000002 /* BrowserScrollHistory.m */; };
 		FCFA00000000000000000013 /* BrowserAdFilterTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000014 /* BrowserAdFilterTests.m */; };
 		FCFA00000000000000000015 /* BrowserZoomTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000016 /* BrowserZoomTests.m */; };
+		F11F10000000000000000005 /* BrowserScrollHistoryTests.m in Sources */ = {isa = PBXBuildFile; fileRef = F11F10000000000000000006 /* BrowserScrollHistoryTests.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -112,7 +115,9 @@
 		A1B49A5E2D69F900001D58A1 /* WebAVPlayerViewController+FullscreenSubviewHack.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "WebAVPlayerViewController+FullscreenSubviewHack.m"; sourceTree = "<group>"; };
 		A1B49A602D6A1000001D58A1 /* BrowserWKWebViewProofOfConceptViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserWKWebViewProofOfConceptViewController.m; sourceTree = "<group>"; };
 		A1B49A622D6A3800001D58A1 /* BrowserWebView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserWebView.m; sourceTree = "<group>"; };
+		F11F10000000000000000002 /* BrowserScrollHistory.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserScrollHistory.m; sourceTree = "<group>"; };
 		A1B49A642D6A3900001D58A1 /* BrowserWebView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserWebView.h; sourceTree = "<group>"; };
+		F11F10000000000000000001 /* BrowserScrollHistory.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserScrollHistory.h; sourceTree = "<group>"; };
 		A1B49A652D6A7500001D58A1 /* AVPlayerViewController+BrowserFullscreenBlock.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "AVPlayerViewController+BrowserFullscreenBlock.m"; sourceTree = "<group>"; };
 		A1B49A672D6AD500001D58A1 /* UIApplication+BrowserSelectPressForwarding.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "UIApplication+BrowserSelectPressForwarding.m"; sourceTree = "<group>"; };
 		A1B49A692D6B1000001D58A1 /* BrowserNativeVideoPlayerViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserNativeVideoPlayerViewController.h; sourceTree = "<group>"; };
@@ -148,6 +153,7 @@
 		FCFA00000000000000000002 /* BrowserRemoteTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserRemoteTests.m; sourceTree = "<group>"; };
 		FCFA00000000000000000014 /* BrowserAdFilterTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserAdFilterTests.m; sourceTree = "<group>"; };
 		FCFA00000000000000000016 /* BrowserZoomTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserZoomTests.m; sourceTree = "<group>"; };
+		F11F10000000000000000006 /* BrowserScrollHistoryTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserScrollHistoryTests.m; sourceTree = "<group>"; };
 		FCFA00000000000000000003 /* BrowserUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = BrowserUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -289,7 +295,9 @@
 				D9B003492D67F2C3001D58A1 /* BrowserTVHome.h */,
 				D9B0034A2D67F2C3001D58A1 /* BrowserTVHome.m */,
 				A1B49A642D6A3900001D58A1 /* BrowserWebView.h */,
+				F11F10000000000000000001 /* BrowserScrollHistory.h */,
 				A1B49A622D6A3800001D58A1 /* BrowserWebView.m */,
+				F11F10000000000000000002 /* BrowserScrollHistory.m */,
 			);
 			name = Views;
 			sourceTree = "<group>";
@@ -333,6 +341,7 @@
 				FCFA00000000000000000002 /* BrowserRemoteTests.m */,
 				FCFA00000000000000000014 /* BrowserAdFilterTests.m */,
 				FCFA00000000000000000016 /* BrowserZoomTests.m */,
+				F11F10000000000000000006 /* BrowserScrollHistoryTests.m */,
 				B002B8631BAE420500C744AF /* Products */,
 				9675E1FA20855F6500A4A84A /* Frameworks */,
 			);
@@ -538,6 +547,7 @@
 				A1B49A662D6A7500001D58A1 /* AVPlayerViewController+BrowserFullscreenBlock.m in Sources */,
 				A1B49A682D6AD500001D58A1 /* UIApplication+BrowserSelectPressForwarding.m in Sources */,
 				A1B49A632D6A3800001D58A1 /* BrowserWebView.m in Sources */,
+				F11F10000000000000000003 /* BrowserScrollHistory.m in Sources */,
 				A1B49A612D6A1000001D58A1 /* BrowserWKWebViewProofOfConceptViewController.m in Sources */,
 				A1B49A5F2D69F900001D58A1 /* WebAVPlayerViewController+FullscreenSubviewHack.m in Sources */,
 				A1B49A5D2D69F100001D58A1 /* WebCoreNSURLSessionTaskTransactionMetrics+AddPrivacyStance.m in Sources */,
@@ -561,8 +571,10 @@
 			files = (
 				FCFA00000000000000000001 /* BrowserRemoteTests.m in Sources */,
 				FCFA00000000000000000012 /* BrowserWebView.m in Sources */,
+				F11F10000000000000000004 /* BrowserScrollHistory.m in Sources */,
 				FCFA00000000000000000013 /* BrowserAdFilterTests.m in Sources */,
 				FCFA00000000000000000015 /* BrowserZoomTests.m in Sources */,
+				F11F10000000000000000005 /* BrowserScrollHistoryTests.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -29,6 +29,19 @@
     }
 }
 
+- (void)testVideoColumnShortcutOnlyAppearsForYouTubeGridPages {
+    for (NSString *path in @[@"/", @"/feed/subscriptions", @"/@example/videos", @"/channel/123/videos", @"/@example/streams"]) {
+        XCTAssertTrue(BrowserYouTubeIsGridURL([NSURL URLWithString:[@"https://www.youtube.com" stringByAppendingString:path]]));
+    }
+    for (NSString *url in @[@"https://youtube.com/watch?v=d1cjv4So_Ys", @"https://youtube.com/playlist?list=x",
+                            @"https://youtube.com/results?search_query=demo", @"https://youtube.com/@example/shorts",
+                            @"https://youtube.com/feed/history", @"https://youtube.com/@example/posts",
+                            @"https://m.youtube.com/", @"https://www.youtube.com.example.org/",
+                            @"https://youtube.com:8443/", @"about:blank"]) {
+        XCTAssertFalse(BrowserYouTubeIsGridURL([NSURL URLWithString:url]), @"%@", url);
+    }
+}
+
 - (void)testYouTubePlayerFrameScalesDocumentCoordinates {
     NSArray *box = @[@16, @320, @1280, @720, @1920];
     CGRect frame = BrowserYouTubePlayerFrame(box, 960);
@@ -213,6 +226,36 @@
     XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:3]);
 }
 
+- (void)testBackRestoresScrolledListAfterDelayedLayout {
+    self.continueAfterFailure = NO;
+    // A list that opts out of WebKit restoration and always rebuilds
+    // its lower rows asynchronously, including on a cached return.
+    XCUIApplication *app = [self launchWithHTML:
+        @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         "<style>body{margin:0}button{position:fixed;inset:0}</style>"
+         "<button onclick=\"location.href='about:blank'\">List top</button>"
+         "<script>history.scrollRestoration='manual';"
+         "const button=document.querySelector('button');"
+         "function update(){button.textContent=Math.abs(scrollY-innerHeight)<2?'Last row':'List top'}"
+         "addEventListener('scroll',update);"
+         "addEventListener('pageshow',()=>{"
+             "document.body.style.height='100vh';scrollTo(0,0);update();"
+             "setTimeout(()=>{document.body.style.height='200vh';update()},400);"
+         "})</script>"];
+    XCTAssertTrue([app.buttons[@"List top"] waitForExistenceWithTimeout:8]);
+    [self press:XCUIRemoteButtonMenu];
+    [XCUIRemote.sharedRemote pressButton:XCUIRemoteButtonDown forDuration:3.5];
+    XCTAssertTrue([app.buttons[@"Last row"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Search or enter address"] waitForExistenceWithTimeout:5]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonDown];
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(app.buttons[@"TVBar.back"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Last row"] waitForExistenceWithTimeout:5]);
+}
+
 - (void)testMicrophoneOpensKeyboard {
     self.continueAfterFailure = NO;
     XCUIApplication *app = [XCUIApplication new];
@@ -358,6 +401,7 @@
     XCUIApplication *app = [self launchWithHTML:
         @"<title>Page controls</title><button>Video page</button><video playsinline width='480' height='270'></video>"];
     XCTAssertTrue([app.buttons[@"Video page"] waitForExistenceWithTimeout:8]);
+    XCTAssertFalse(app.buttons[@"TVBar.youtubeColumns"].exists);
     XCTAssertTrue(app.buttons[@"TVBar.address"].hasFocus);
     [self press:XCUIRemoteButtonDown];
     XCTAssertTrue(app.buttons[@"TVBar.tab"].hasFocus);

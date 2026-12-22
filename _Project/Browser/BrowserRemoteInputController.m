@@ -266,6 +266,7 @@ static UIImage *BrowserPointerCursor(void) {
     }
 
     if (gestureRecognizer.state == UIGestureRecognizerStateBegan) {
+        [self.host browserRemoteInputControllerWillMove];
         [self stopManualScrollInertia];
     }
 
@@ -350,7 +351,8 @@ static UIImage *BrowserPointerCursor(void) {
 }
 
 - (void)moveCursorByX:(CGFloat)dx y:(CGFloat)dy {
-    if (!isfinite(dx) || !isfinite(dy)) return;
+    if (!isfinite(dx) || !isfinite(dy) || (dx == 0 && dy == 0)) return;
+    [self.host browserRemoteInputControllerWillMove];
     CGRect frame = self.cursorView.frame;
     CGFloat x = frame.origin.x + dx, y = frame.origin.y + dy;
     frame.origin.x = MIN(MAX(x, 0), CGRectGetWidth(self.rootView.bounds) - 8);
@@ -375,6 +377,7 @@ static UIImage *BrowserPointerCursor(void) {
     CGFloat dx = self.heldArrow == UIPressTypeLeftArrow ? -distance : self.heldArrow == UIPressTypeRightArrow ? distance : 0;
     CGFloat dy = self.heldArrow == UIPressTypeUpArrow ? -distance : self.heldArrow == UIPressTypeDownArrow ? distance : 0;
     if (!self.cursorModeEnabled) {
+        [self.host browserRemoteInputControllerWillMove];
         [self applyManualScrollDelta:CGPointMake(dx, dy)];
         return;
     }
