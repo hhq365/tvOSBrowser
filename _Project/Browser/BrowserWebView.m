@@ -1176,9 +1176,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)updateYouTubeColumns {
     if (self.embeddedPlayback || ![BrowserAdFilterHost(self.pageURL) isEqualToString:@"youtube.com"]) return;
     NSInteger count = BrowserYouTubeIsGridURL(self.pageURL) ? BrowserYouTubeColumnCount() : 0;
-    // Loading rows are siblings of the videos. Share the count with both
-    // placeholder renderers without resizing banners or other shelves.
-    // Only real cards need their original first-column margins normalized.
+    // YouTube inserts full-width shelves after multiples of its own column
+    // count. Let later Home videos fill those gaps without moving DOM nodes.
+    // Keep chronological groups in Subscriptions and nested shelf grids intact.
     NSString *script = [NSString stringWithFormat:
         @"(()=>{"
          "if(!['https://www.youtube.com','https://youtube.com'].includes(location.origin))return;"
@@ -1188,11 +1188,16 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
          "const sheet=style || document.createElement('style');"
          "sheet.dataset.columns=String(count);"
          "const grid='ytd-browse ytd-rich-grid-renderer ';"
-         "const cards=grid+'> #contents > ytd-rich-item-renderer:not([is-slim-media]):not([is-post]):not([is-shorts-grid])';"
+         "const video='ytd-rich-item-renderer:not([is-slim-media]):not([is-post]):not([is-shorts-grid])';"
+         "const cards=grid+'> #contents > '+video;"
+         "const home='ytd-browse[page-subtype=home] ytd-rich-grid-renderer > #contents';"
          "const loading=grid+':is(#ghost-cards,.ytdGhostGridViewModelGhostCardLayout,"
             ".ytdGhostGridRendererGhostCard,.ghost-card.ytd-ghost-grid-renderer)';"
          "sheet.textContent=cards+','+loading+'{--ytd-rich-grid-items-per-row:'+count+'!important}'"
-            "+cards+'{margin-inline:calc(var(--ytd-rich-grid-item-margin,16px) / 2)!important}';"
+            "+cards+'{margin-inline:calc(var(--ytd-rich-grid-item-margin,16px) / 2)!important}'"
+            "+home+'{display:grid!important;grid-template-columns:repeat('+count+',minmax(0,1fr));grid-auto-flow:row dense}'"
+            "+home+' > :not('+video+'){grid-column:1/-1}'"
+            "+home+' > '+video+'{width:auto!important;min-width:0}';"
          "document[key]=sheet;"
          "if(!sheet.isConnected)(document.head||document.documentElement)?.append(sheet);"
         "})()", (long)count];

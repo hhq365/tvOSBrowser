@@ -169,6 +169,45 @@
     XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:@"columns()"], @"3");
 }
 
+- (void)testYouTubeHomeFillsRowsAroundShelvesAsMoreVideosArrive {
+    BrowserSetYouTubeColumnCount(3);
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:self.videoGridFixture inView:page url:@"https://www.youtube.com/"];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const browse=grid.closest('ytd-browse');browse.setAttribute('page-subtype','home');"
+         "grid.style.setProperty('--ytd-rich-grid-items-per-row','4');"
+         "const shelf='<ytd-rich-section-renderer style=\"width:100%;height:90px\"></ytd-rich-section-renderer>';"
+         "grid.innerHTML=card.repeat(4)+shelf+card.repeat(4)+shelf;"
+         "const section=grid.children[4];"
+         "function rows(){"
+           "const counts=new Map();"
+           "for(const el of grid.querySelectorAll('ytd-rich-item-renderer')){"
+             "counts.set(el.offsetTop,(counts.get(el.offsetTop)||0)+1);"
+           "}"
+           "return [...counts.values()].join(',');"
+         "}"];
+    // Only the tail can be incomplete while the next batch is pending.
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"rows()"], @"3,3,2");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"grid.insertAdjacentHTML('beforeend',card.repeat(4));rows()"], @"3,3,3,3");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"grid.children[4]===section && section.offsetWidth===grid.offsetWidth && "
+         "grid.children[6].offsetTop<section.offsetTop && grid.children[7].offsetTop>section.offsetTop"], @"1");
+    // Date groups in Subscriptions must not exchange videos with each other.
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"browse.setAttribute('page-subtype','subscriptions');rows()"], @"3,1,3,1,3,1");
+    [page stringByEvaluatingJavaScriptFromString:@"browse.setAttribute('page-subtype','home')"];
+    NSArray *layouts = @[@"2,2,2,2,2,2", @"3,3,3,3", @"4,4,4", @"5,5,2", @"6,6"];
+    for (NSInteger count = 2; count <= 6; count++) {
+        BrowserSetYouTubeColumnCount(count);
+        [page updateYouTubeColumns];
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"rows()"], layouts[count - 2]);
+    }
+    BrowserSetYouTubeColumnCount(0);
+    [page updateYouTubeColumns];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"rows()"], @"4,4,4");
+}
+
 - (void)testYouTubeLoadingRowsMatchVideoColumnsDuringScrolling {
     BrowserSetYouTubeColumnCount(3);
     BrowserWebView *page = [self webViewForPlayback:NO];
@@ -176,7 +215,8 @@
     // Home defaults to four columns. YouTube adds placeholders only when
     // the next batch is requested, after TV Bro has applied the preference.
     [page stringByEvaluatingJavaScriptFromString:
-        @"grid.style.setProperty('--ytd-rich-grid-items-per-row','4');"
+        @"grid.closest('ytd-browse').setAttribute('page-subtype','home');"
+         "grid.style.setProperty('--ytd-rich-grid-items-per-row','4');"
          "const loading=document.createElement('div');"
          "loading.style.cssText='width:100%;display:flex;flex-wrap:wrap';"
          "grid.append(loading);"
