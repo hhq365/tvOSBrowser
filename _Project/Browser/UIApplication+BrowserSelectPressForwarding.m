@@ -3,14 +3,11 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-NSString * const BrowserGlobalSelectPressEndedNotification = @"BrowserGlobalSelectPressEndedNotification";
+NSString * const BrowserGlobalSelectPressNotification = @"BrowserGlobalSelectPressNotification";
 static BOOL sBrowserNativeScrubTracking = NO;
 static CGFloat sBrowserNativePendingScrubPixels = 0.0;
 static CGPoint sBrowserNativeLastTouchLocation = {0, 0};
-static CFTimeInterval sBrowserNativeLastArrowPressTimestamp = 0.0;
-static UIPressType sBrowserNativeLastArrowPressType = (UIPressType)-1;
 static CGFloat const kBrowserNativeScrubPixelStep = 18.0;
-static CFTimeInterval const kBrowserNativeArrowDoubleTapInterval = 0.35;
 
 static NSString *BrowserPressTypeString(UIPressType type) {
     switch (type) {
@@ -79,14 +76,17 @@ static UIViewController *BrowserFindViewControllerOfClass(UIViewController *view
 }
 
 static UIViewController *BrowserFindPresentedNativeVideoPlayerViewController(UIApplication *application, Class nativeVideoPlayerClass) {
-    for (UIWindow *window in application.windows) {
-        if (window.hidden || window.rootViewController == nil) {
-            continue;
-        }
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.hidden || window.rootViewController == nil) {
+                continue;
+            }
 
-        UIViewController *match = BrowserFindViewControllerOfClass(window.rootViewController, nativeVideoPlayerClass);
-        if (match != nil) {
-            return match;
+            UIViewController *match = BrowserFindViewControllerOfClass(window.rootViewController, nativeVideoPlayerClass);
+            if (match != nil) {
+                return match;
+            }
         }
     }
     return nil;
@@ -224,42 +224,23 @@ static UIViewController *BrowserFindPresentedNativeVideoPlayerViewController(UIA
             if (nativeVideoPlayerClass != Nil && nativeVideoPlayerViewController != nil) {
                 SEL skipSelector = NSSelectorFromString(@"skipByInterval:");
                 if ([nativeVideoPlayerViewController respondsToSelector:skipSelector]) {
-                    CFTimeInterval now = CACurrentMediaTime();
-                    BOOL isDoubleTap = (sBrowserNativeLastArrowPressType == press.type) &&
-                                       ((now - sBrowserNativeLastArrowPressTimestamp) <= kBrowserNativeArrowDoubleTapInterval);
-                    sBrowserNativeLastArrowPressType = press.type;
-                    sBrowserNativeLastArrowPressTimestamp = now;
-
-                    if (isDoubleTap) {
-                        NSTimeInterval delta = (press.type == UIPressTypeRightArrow) ? 5.0 : -5.0;
-                        NSLog(@"[InputTrace][App] swallow %@ double tap for native player (delta=%0.1f)",
-                              BrowserPressTypeString(press.type), delta);
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(nativeVideoPlayerViewController, skipSelector, delta);
-                        });
-                        sBrowserNativeLastArrowPressType = (UIPressType)-1;
-                        sBrowserNativeLastArrowPressTimestamp = 0.0;
-                    } else {
-                        NSLog(@"[InputTrace][App] swallow %@ single tap for native player (waiting for double tap)",
-                              BrowserPressTypeString(press.type));
-                    }
+                    NSTimeInterval delta = press.type == UIPressTypeRightArrow ? 10.0 : -10.0;
+                    ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(nativeVideoPlayerViewController, skipSelector, delta);
                     return;
                 }
             }
         }
     }
 
-    [self browser_sendEvent:event];
-
+    // The focused button can close the toolbar during delivery. Test which
+    // layer owns Select before dispatch, then let UIKit process the event.
     for (UIPress *press in presses) {
-        if (press.type == UIPressTypeSelect && press.phase == UIPressPhaseEnded) {
-            NSLog(@"[InputTrace][App] post BrowserGlobalSelectPressEndedNotification");
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [[NSNotificationCenter defaultCenter] postNotificationName:BrowserGlobalSelectPressEndedNotification object:nil];
-            });
+        if (press.type == UIPressTypeSelect) {
+            [[NSNotificationCenter defaultCenter] postNotificationName:BrowserGlobalSelectPressNotification object:press];
             break;
         }
     }
+    [self browser_sendEvent:event];
 }
 
 @end

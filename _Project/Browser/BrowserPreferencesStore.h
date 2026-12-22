@@ -9,11 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) NSString *userAgent;
 @property (nonatomic) BOOL mobileModeEnabled;
-@property (nonatomic) BOOL topNavigationBarVisible;
 @property (nonatomic) NSUInteger textFontSize;
 @property (nonatomic) BOOL fullscreenVideoPlaybackEnabled;
 @property (nonatomic) BOOL scalePagesToFit;
-@property (nonatomic) BOOL dontShowHintsOnLaunch;
+@property (nonatomic) BOOL dontShowDashboardOnLaunch;
 @property (nonatomic, copy) NSString *homePageURLString;
 
 - (void)ensureUserAgentConsistency;

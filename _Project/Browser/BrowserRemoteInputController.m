@@ -18,30 +18,6 @@ static UIImage *BrowserPointerCursor(void) {
     return image;
 }
 
-static NSString *BrowserPressTypeString(UIPressType type) {
-    switch (type) {
-        case UIPressTypeMenu: return @"Menu";
-        case UIPressTypePlayPause: return @"PlayPause";
-        case UIPressTypeSelect: return @"Select";
-        case UIPressTypeUpArrow: return @"Up";
-        case UIPressTypeDownArrow: return @"Down";
-        case UIPressTypeLeftArrow: return @"Left";
-        case UIPressTypeRightArrow: return @"Right";
-        default: return [NSString stringWithFormat:@"Type-%ld", (long)type];
-    }
-}
-
-static NSString *BrowserPressPhaseString(UIPressPhase phase) {
-    switch (phase) {
-        case UIPressPhaseBegan: return @"Began";
-        case UIPressPhaseChanged: return @"Changed";
-        case UIPressPhaseStationary: return @"Stationary";
-        case UIPressPhaseEnded: return @"Ended";
-        case UIPressPhaseCancelled: return @"Cancelled";
-        default: return [NSString stringWithFormat:@"Phase-%ld", (long)phase];
-    }
-}
-
 @interface BrowserRemoteInputController ()
 
 @property (nonatomic, weak) id<BrowserRemoteInputControllerHost> host;
@@ -55,9 +31,14 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
 @property (nonatomic) CGPoint manualScrollVelocity;
 @property (nonatomic) CFTimeInterval manualScrollLastTimestamp;
 @property (nonatomic) CFTimeInterval manualScrollLastMovementTimestamp;
-@property (nonatomic) CFTimeInterval lastDirectSelectPressTimestamp;
+@property (nonatomic) BOOL pageOwnsSelect;
 @property (nonatomic) CFTimeInterval lastSelectPressTimestamp;
 @property (nonatomic) BOOL awaitingSecondSelectPress;
+@property (nonatomic) CFTimeInterval menuBegan;
+@property (nonatomic) BOOL contextTriggered;
+@property (nonatomic) NSTimer *arrowTimer;
+@property (nonatomic) UIPressType heldArrow;
+@property (nonatomic) NSUInteger arrowSteps;
 
 @end
 
@@ -101,18 +82,32 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
     }
 }
 
+- (BOOL)hasNativeFocus {
+    return [self.host browserRemoteInputControllerTopBarFocusActive] ||
+           [self.host browserRemoteInputControllerHomeActive] ||
+           [self.host browserRemoteInputControllerVideoActive] ||
+           [self.host browserRemoteInputControllerPresentedViewController] != nil;
+}
+
 - (void)refreshInteractionState {
     UIScrollView *scrollView = [self.host browserRemoteInputControllerActiveScrollView];
-    BOOL topBarFocusActive = [self.host browserRemoteInputControllerTopBarFocusActive];
+    BOOL controlsActive = [self.host browserRemoteInputControllerTopBarFocusActive] ||
+        [self.host browserRemoteInputControllerHomeActive] || [self.host browserRemoteInputControllerVideoActive];
+    if (controlsActive) {
+        [self cancelHeldPress];
+        self.awaitingSecondSelectPress = NO;
+        [self stopManualScrollInertia];
+        self.lastTouchLocation = CGPointMake(-1, -1);
+    }
     BOOL shouldAllowWebInteraction = !self.cursorModeEnabled &&
         ![self.host browserRemoteInputControllerTabOverviewVisible] &&
-        !topBarFocusActive;
+        !controlsActive;
     scrollView.scrollEnabled = shouldAllowWebInteraction;
     self.manualScrollPanRecognizer.enabled = shouldAllowWebInteraction;
     [self.host browserRemoteInputControllerSetWebInteractionEnabled:shouldAllowWebInteraction];
     self.cursorView.hidden = !self.cursorModeEnabled ||
         [self.host browserRemoteInputControllerTabOverviewVisible] ||
-        topBarFocusActive;
+        controlsActive;
 }
 
 - (BOOL)applyManualScrollDelta:(CGPoint)delta {
@@ -180,20 +175,20 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
     }
 }
 
-- (void)handleGlobalSelectPressEndedNotification {
-    if ([self.host browserRemoteInputControllerPresentedViewController] != nil) {
-        return;
+// UIKit may deliver Select to the focused button, the web view, or both the
+// root and a button. Only a press that began on the page may click the DOM.
+- (void)handleGlobalSelectPress:(UIPress *)press {
+    if (press.phase == UIPressPhaseBegan) {
+        self.pageOwnsSelect = !self.hasNativeFocus && ![self.host browserRemoteInputControllerTabOverviewVisible];
+        self.contextTriggered = NO;
+        if (self.pageOwnsSelect && self.cursorModeEnabled) {
+            [self performSelector:@selector(showContextMenu) withObject:nil afterDelay:0.58];
+        }
+    } else if (press.phase == UIPressPhaseEnded || press.phase == UIPressPhaseCancelled) {
+        BOOL click = self.pageOwnsSelect && press.phase == UIPressPhaseEnded && !self.contextTriggered && !self.hasNativeFocus;
+        [self cancelHeldPress];
+        if (click) [self handleSelectPressEnded];
     }
-
-    if ([self.host browserRemoteInputControllerTopBarFocusActive]) {
-        return;
-    }
-
-    if ((CACurrentMediaTime() - self.lastDirectSelectPressTimestamp) < 0.15) {
-        return;
-    }
-
-    [self handleSelectPressEnded];
 }
 
 - (void)handleDeferredSelectPressAction {
@@ -204,7 +199,7 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
     self.awaitingSecondSelectPress = NO;
     self.lastTouchLocation = CGPointMake(-1, -1);
 
-    if ([self.host browserRemoteInputControllerPresentedViewController] != nil) {
+    if (self.hasNativeFocus) {
         return;
     }
 
@@ -238,7 +233,7 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
     if (sender.state != UIGestureRecognizerStateEnded) {
         return;
     }
-    if ([self.host browserRemoteInputControllerTopBarFocusActive]) {
+    if (self.hasNativeFocus) {
         return;
     }
     if ([self.host browserRemoteInputControllerTabOverviewVisible]) {
@@ -282,106 +277,112 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
     }
 }
 
+- (void)cancelHeldPress {
+    self.pageOwnsSelect = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showContextMenu) object:nil];
+    [self.arrowTimer invalidate];
+    self.arrowTimer = nil;
+}
+
+- (void)showContextMenu {
+    if (self.hasNativeFocus || [self.host browserRemoteInputControllerTabOverviewVisible]) return;
+    self.contextTriggered = YES;
+    self.awaitingSecondSelectPress = NO;
+    [self.host browserRemoteInputControllerHandleContextPress];
+}
+
+- (void)moveCursorByX:(CGFloat)dx y:(CGFloat)dy {
+    CGRect frame = self.cursorView.frame;
+    CGFloat x = frame.origin.x + dx, y = frame.origin.y + dy;
+    frame.origin.x = MIN(MAX(x, 0), CGRectGetWidth(self.rootView.bounds) - 8);
+    frame.origin.y = MIN(MAX(y, 0), CGRectGetHeight(self.rootView.bounds) - 8);
+    self.cursorView.frame = frame;
+    [self applyManualScrollDelta:CGPointMake(x - frame.origin.x, y - frame.origin.y)];
+}
+
+- (void)stepArrow {
+    if ([self.host browserRemoteInputControllerVideoActive]) {
+        [self.host browserRemoteInputControllerHandleVideoPress:self.heldArrow];
+        return;
+    }
+    if (self.hasNativeFocus || [self.host browserRemoteInputControllerTabOverviewVisible]) {
+        [self cancelHeldPress];
+        return;
+    }
+    CGFloat distance = self.cursorModeEnabled ? MIN(16 + self.arrowSteps * 2, 52) : 90;
+    self.arrowSteps++;
+    CGFloat dx = self.heldArrow == UIPressTypeLeftArrow ? -distance : self.heldArrow == UIPressTypeRightArrow ? distance : 0;
+    CGFloat dy = self.heldArrow == UIPressTypeUpArrow ? -distance : self.heldArrow == UIPressTypeDownArrow ? distance : 0;
+    if (!self.cursorModeEnabled) {
+        [self applyManualScrollDelta:CGPointMake(dx, dy)];
+        return;
+    }
+    [self moveCursorByX:dx y:dy];
+    if (self.arrowSteps == 1 || self.arrowSteps % 4 == 0) {
+        BOOL link = [[self.host browserRemoteInputControllerHoverStateAtCursorPoint:self.cursorView.frame.origin] isEqualToString:@"true"];
+        self.cursorView.image = link ? BrowserPointerCursor() : BrowserDefaultCursor();
+    }
+}
+
 - (void)handlePressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     UIPress *press = presses.anyObject;
-    if (press != nil && (press.type == UIPressTypeMenu || press.type == UIPressTypePlayPause || press.type == UIPressTypeSelect)) {
-        NSLog(@"[InputTrace][Root] pressesBegan type=%@ phase=%@ presented=%@",
-              BrowserPressTypeString(press.type),
-              BrowserPressPhaseString(press.phase),
-              [self.host browserRemoteInputControllerPresentedViewController] == nil ? @"(nil)" : NSStringFromClass([[self.host browserRemoteInputControllerPresentedViewController] class]));
+    if (!press || [self.host browserRemoteInputControllerPresentedViewController]) return;
+    if (press.type == UIPressTypeMenu) self.menuBegan = CACurrentMediaTime();
+    if (self.hasNativeFocus && ![self.host browserRemoteInputControllerVideoActive]) return;
+    BOOL horizontal = press.type == UIPressTypeLeftArrow || press.type == UIPressTypeRightArrow;
+    BOOL video = [self.host browserRemoteInputControllerVideoActive];
+    if (horizontal || press.type == UIPressTypeUpArrow || press.type == UIPressTypeDownArrow) {
+        [self cancelHeldPress];
+        self.heldArrow = press.type;
+        self.arrowSteps = 0;
+        [self stepArrow];
+        if (video && !horizontal) return;
+        __weak typeof(self) weakSelf = self;
+        self.arrowTimer = [NSTimer scheduledTimerWithTimeInterval:video ? 0.32 : 0.055 repeats:YES block:^(__unused NSTimer *timer) {
+            [weakSelf stepArrow];
+        }];
+        self.arrowTimer.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.35];
     }
-    (void)event;
 }
 
 - (BOOL)handlePressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
-    (void)event;
     UIPress *press = presses.anyObject;
-    if (press == nil) {
-        return NO;
-    }
-
-    if (press.type == UIPressTypeMenu || press.type == UIPressTypePlayPause || press.type == UIPressTypeSelect) {
-        NSLog(@"[InputTrace][Root] pressesEnded type=%@ phase=%@ presented=%@ tabOverview=%@",
-              BrowserPressTypeString(press.type),
-              BrowserPressPhaseString(press.phase),
-              [self.host browserRemoteInputControllerPresentedViewController] == nil ? @"(nil)" : NSStringFromClass([[self.host browserRemoteInputControllerPresentedViewController] class]),
-              [self.host browserRemoteInputControllerTabOverviewVisible] ? @"YES" : @"NO");
-    }
-
-    if ([self.host browserRemoteInputControllerTopBarFocusActive]) {
-        if (press.type == UIPressTypeMenu || press.type == UIPressTypeDownArrow) {
-            [self.host browserRemoteInputControllerDeactivateTopBarFocus];
-            return YES;
-        }
-        if (press.type == UIPressTypePlayPause) {
-            return YES;
-        }
-        if (press.type == UIPressTypeSelect ||
-            press.type == UIPressTypeLeftArrow ||
-            press.type == UIPressTypeRightArrow ||
-            press.type == UIPressTypeUpArrow) {
-            return NO;
-        }
-    }
-
-    UIViewController *presentedViewController = [self.host browserRemoteInputControllerPresentedViewController];
-    if (presentedViewController != nil && ![presentedViewController isKindOfClass:[UIAlertController class]]) {
-        if ([self.host browserRemoteInputControllerTabOverviewVisible]) {
-            if (press.type == UIPressTypeMenu) {
-                [self.host browserRemoteInputControllerDismissTabOverview];
-                return YES;
-            }
-            if (press.type == UIPressTypePlayPause) {
-                [self.host browserRemoteInputControllerHandleTabOverviewAlternateAction];
-                return YES;
-            }
-            return NO;
-        }
-        if (press.type == UIPressTypeMenu) {
-            [presentedViewController dismissViewControllerAnimated:YES completion:nil];
-            return YES;
-        }
-        return YES;
-    }
-
-    if (press.type == UIPressTypeSelect) {
-        self.lastDirectSelectPressTimestamp = CACurrentMediaTime();
-        [self handleSelectPressEnded];
-        return YES;
-    }
-
-    if (press.type == UIPressTypeUpArrow &&
-        [self.host browserRemoteInputControllerCanActivateTopBarFocus]) {
-        [self.host browserRemoteInputControllerActivateTopBarFocus];
-        return YES;
-    }
-
+    if (!press) return NO;
+    [self cancelHeldPress];
     if ([self.host browserRemoteInputControllerTabOverviewVisible]) {
         if (press.type == UIPressTypeMenu || press.type == UIPressTypePlayPause) {
             [self.host browserRemoteInputControllerDismissTabOverview];
             return YES;
         }
-        if (press.type == UIPressTypeSelect) {
-            [self.host browserRemoteInputControllerHandleTabOverviewSelectionAtPoint:self.cursorView.frame.origin];
-            return YES;
-        }
+        return NO;
     }
-
+    if ([self.host browserRemoteInputControllerPresentedViewController]) return NO;
     if (press.type == UIPressTypeMenu) {
-        [self.host browserRemoteInputControllerHandleMenuPress];
+        if (self.menuBegan > 0 && CACurrentMediaTime() - self.menuBegan >= 0.55)
+            [self.host browserRemoteInputControllerHandleLongMenuPress];
+        else
+            [self.host browserRemoteInputControllerHandleMenuPress];
+        self.menuBegan = 0;
         return YES;
     }
     if (press.type == UIPressTypePlayPause) {
         [self.host browserRemoteInputControllerHandlePlayPausePress];
         return YES;
     }
-    return NO;
+    if ([self.host browserRemoteInputControllerVideoActive]) {
+        if (press.type == UIPressTypeSelect) [self.host browserRemoteInputControllerHandleVideoPress:press.type];
+        return YES;
+    }
+    if (self.hasNativeFocus) return NO;
+    if (press.type == UIPressTypeSelect) return YES;
+    return press.type == UIPressTypeUpArrow || press.type == UIPressTypeDownArrow ||
+           press.type == UIPressTypeLeftArrow || press.type == UIPressTypeRightArrow;
 }
 
 - (BOOL)handleTouchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)touches;
     (void)event;
-    if ([self.host browserRemoteInputControllerTopBarFocusActive]) {
+    if (self.hasNativeFocus) {
         return NO;
     }
     if ([self.host browserRemoteInputControllerTabOverviewVisible]) {
@@ -396,7 +397,7 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
 
 - (BOOL)handleTouchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    if ([self.host browserRemoteInputControllerTopBarFocusActive]) {
+    if (self.hasNativeFocus) {
         return NO;
     }
     if ([self.host browserRemoteInputControllerTabOverviewVisible]) {
@@ -407,24 +408,14 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
     }
 
     for (UITouch *touch in touches) {
-        UIScrollView *activeScrollView = [self.host browserRemoteInputControllerActiveScrollView];
-        UIView *targetView = activeScrollView ?: self.rootView;
-        CGPoint location = [touch locationInView:targetView];
+        CGPoint location = [touch locationInView:self.rootView];
 
         if (self.lastTouchLocation.x == -1 && self.lastTouchLocation.y == -1) {
             self.lastTouchLocation = location;
         } else {
             CGFloat xDiff = location.x - self.lastTouchLocation.x;
             CGFloat yDiff = location.y - self.lastTouchLocation.y;
-            CGRect rect = self.cursorView.frame;
-
-            if (rect.origin.x + xDiff >= 0 && rect.origin.x + xDiff <= 1920) {
-                rect.origin.x += xDiff;
-            }
-            if (rect.origin.y + yDiff >= 0 && rect.origin.y + yDiff <= 1080) {
-                rect.origin.y += yDiff;
-            }
-            self.cursorView.frame = rect;
+            [self moveCursorByX:xDiff y:yDiff];
             self.lastTouchLocation = location;
         }
 

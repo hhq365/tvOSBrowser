@@ -8,9 +8,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable UIScrollView *)browserRemoteInputControllerActiveScrollView;
 - (nullable UIViewController *)browserRemoteInputControllerPresentedViewController;
 - (BOOL)browserRemoteInputControllerTopBarFocusActive;
-- (BOOL)browserRemoteInputControllerCanActivateTopBarFocus;
-- (void)browserRemoteInputControllerActivateTopBarFocus;
-- (void)browserRemoteInputControllerDeactivateTopBarFocus;
+- (BOOL)browserRemoteInputControllerHomeActive;
+- (BOOL)browserRemoteInputControllerVideoActive;
+- (void)browserRemoteInputControllerHandleVideoPress:(UIPressType)type;
+- (void)browserRemoteInputControllerHandleContextPress;
+- (void)browserRemoteInputControllerHandleLongMenuPress;
 - (BOOL)browserRemoteInputControllerTabOverviewVisible;
 - (BOOL)browserRemoteInputControllerTabOverviewContainsPoint:(CGPoint)point;
 - (BOOL)browserRemoteInputControllerHandleTabOverviewSelectionAtPoint:(CGPoint)point;
@@ -38,7 +40,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (instancetype)init NS_UNAVAILABLE;
 
-- (void)handleGlobalSelectPressEndedNotification;
+- (void)cancelHeldPress;
+- (void)handleGlobalSelectPress:(UIPress *)press;
 - (void)handlePressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event;
 - (BOOL)handlePressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event;
 - (BOOL)handleTouchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;

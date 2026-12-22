@@ -47,6 +47,8 @@ static NSNumber *BrowserSessionVersion(void) {
 }
 
 - (void)saveSessionForViewModel:(BrowserViewModel *)viewModel {
+    // A session provided by launch arguments must not overwrite the saved session.
+    if ([NSUserDefaults.standardUserDefaults volatileDomainForName:NSArgumentDomain][kBrowserSessionDefaultsKey]) return;
     if (viewModel.tabs.count == 0) {
         [[NSUserDefaults standardUserDefaults] removeObjectForKey:kBrowserSessionDefaultsKey];
         [[NSUserDefaults standardUserDefaults] synchronize];
@@ -78,6 +80,8 @@ static NSNumber *BrowserSessionVersion(void) {
 }
 
 - (NSURLRequest *)consumeSavedURLToReopenRequestWithNavigationService:(BrowserNavigationService *)navigationService {
+    // A session provided by launch arguments must not overwrite the saved session.
+    if ([NSUserDefaults.standardUserDefaults volatileDomainForName:NSArgumentDomain][kBrowserSessionDefaultsKey]) return nil;
     NSString *savedURLString = [[NSUserDefaults standardUserDefaults] stringForKey:kBrowserSavedURLToReopenDefaultsKey];
     if (savedURLString.length == 0) {
         return nil;

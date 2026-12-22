@@ -5,13 +5,14 @@
 @class BrowserPreferencesStore;
 @class BrowserSessionStore;
 @class BrowserTabViewModel;
-@class BrowserTopBarView;
 @class BrowserViewModel;
 @class BrowserWebView;
 
 NS_ASSUME_NONNULL_BEGIN
 
 @protocol BrowserTabCoordinatorHost <NSObject>
+
+- (void)browserTabCoordinatorRefreshControls;
 
 - (void)browserTabCoordinatorPresentViewController:(UIViewController *)viewController;
 - (void)browserTabCoordinatorUpdateTextFontSize;
@@ -34,7 +35,6 @@ NS_ASSUME_NONNULL_BEGIN
                 sessionStore:(BrowserSessionStore *)sessionStore
            browserContainerView:(UIView *)browserContainerView
                     rootView:(UIView *)rootView
-                  topMenuView:(BrowserTopBarView *)topMenuView
                   cursorView:(UIImageView *)cursorView
      manualScrollPanRecognizer:(UIPanGestureRecognizer *)manualScrollPanRecognizer
              webViewDelegate:(id)webViewDelegate
@@ -48,16 +48,18 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)createNewTabLoadingHomePage:(BOOL)loadHomePage;
 - (BOOL)createNewTabWithRequest:(NSURLRequest *)request;
 - (void)switchToTabAtIndex:(NSInteger)tabIndex;
+- (void)moveTabAtIndex:(NSInteger)from toIndex:(NSInteger)to;
 - (void)closeTabAtIndex:(NSInteger)tabIndex;
 - (void)recreateActiveWebViewPreservingCurrentURL;
 - (void)captureSnapshotForCurrentTab;
 - (void)prepareTabOverviewThumbnails;
+- (void)preparePreviewForTab:(BrowserTabViewModel *)tab;
 - (void)persistSession;
+- (void)updateContentFiltering;
 - (void)handleWebViewPanGesture:(UIPanGestureRecognizer *)gestureRecognizer;
 - (void)webViewDidStartLoad:(id)webView;
 - (void)webViewDidFinishLoad:(id)webView;
 - (void)prepareTabForRequest:(NSURLRequest *)request webView:(id)webView;
-- (void)setTopNavigationVisible:(BOOL)visible;
 - (BrowserTabViewModel *)tabForWebView:(id)webView;
 - (BOOL)isPrimaryDocumentRequest:(NSURLRequest *)request;
 

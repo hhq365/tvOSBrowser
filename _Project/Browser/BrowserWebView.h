@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol BrowserWebViewDelegate <NSObject>
 
 @optional
+- (void)webView:(id)webView offerDownload:(NSURL *)url;
 - (BOOL)webView:(id _Nonnull)webView shouldStartLoadWithRequest:(NSURLRequest * _Nullable)request navigationType:(NSInteger)navigationType;
 - (BOOL)webView:(id _Nonnull)webView shouldCreateNewTabWithRequest:(NSURLRequest * _Nullable)request navigationType:(NSInteger)navigationType;
 - (void)webViewDidStartLoad:(id _Nonnull)webView;
@@ -24,10 +25,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, getter=isLoading) BOOL loading;
 @property (nonatomic) BOOL scalesPageToFit;
 
+- (instancetype)initWithCoder:(NSCoder *)coder NS_DESIGNATED_INITIALIZER;
 - (instancetype)initWithUserAgent:(NSString * _Nullable)userAgent
       allowsInlineMediaPlayback:(BOOL)allowsInlineMediaPlayback NS_DESIGNATED_INITIALIZER;
 
 - (void)loadRequest:(NSURLRequest * _Nullable)request;
+- (void)updateContentFiltering;
+- (void)stopLoading;
 - (void)reload;
 - (void)goBack;
 - (void)goForward;

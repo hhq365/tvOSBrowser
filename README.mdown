@@ -1,52 +1,40 @@
-tvOS Browser
-=============
+# tvOS Browser · tvBro branch
 
-![Alt text](/screen01.png?raw=true "tvOS Browser on AppleTV")
+This branch brings the television controls of [TV Bro](https://github.com/truefedex/tv-bro) to the Objective-C browser for Apple TV. UIKit handles the toolbar, tab strip, home page and panels. The existing WebKit adapter renders pages.
 
-![Alt text](/screen02.png?raw=true "tvOS Browser Tab Switcher")
+![Toolbar and home page](Screenshots/toolbar.png)
 
-![Alt text](/screen03.png?raw=true "tvOS Browser Menu")
+## Build and run
 
+Open `_Project/Browser.xcodeproj` in Xcode, choose the Browser scheme and run on an Apple TV simulator or a paired Apple TV with your own signing team. The deployment target is tvOS 15.6. TV Bro uses `com.hhq365.tvbro` so it can run alongside tvOS Browser. Each app keeps its own tabs, history, bookmarks and home page.
 
-***tvOS Browser*** is a webbrowser for Apple TV devices running tvOS. It's using private API's, Apple does normally not allow to use this in App Store distributed apps. The latest version has some significant changes:
-- It's now using WKWebView instead of UIWebView, which results in much improved performance and better website rendering.
-- Added support for browser Tabs
-- New modern Liquid Glass UI
-- Added (experimental) full screen video player, which you can enable in the Menu
+The browser uses private APIs to load WebKit on tvOS. Use it for local development only. The TV Bro display name and original lettering come from the [upstream project](https://github.com/truefedex/tv-bro/tree/56f86b6abe203297656136e5cf6362b20c8d597c). This branch replaces the globe with the Apple logo. The upstream [trademark policy](https://github.com/truefedex/tv-bro/blob/master/TRADEMARKS.md) requires independent branding for distributed modifications unless separately authorized.
 
-This code is provided as is with no warrenty or liability. Use at your own risk and do ***not*** distribute builds of this project on the App Store.
+## Remote controls
 
+| Input | Result |
+| --- | --- |
+| Back or Menu | Close the active panel or leave video or scroll mode. During normal browsing, toggle the toolbar. |
+| Hold Back | Go back in the active tab if the system passes the hold through to the app. |
+| Swipe or use the directional buttons | Move the pointer on web pages or navigate focused controls. At a page edge, keep moving to scroll. |
+| Select | Activate a button or click the page. |
+| Hold Select over a link | Open in the same tab, open in another tab or download the link. |
+| Double-click Select on a web page | Switch between the pointer and scroll mode. |
+| Down from the address bar | Enter the tab strip. Pause on another tab for a preview, then press Select to switch. |
+| Down or hold Select on a tab | Move the tab, insert one to its right, close other tabs or close this tab. |
+| Play/Pause | Toggle page video. With no accessible video, toggle the toolbar. |
+| Play/Pause or Right on a bookmark or history entry | Show options for the entry. |
 
-How to Install tvOS Browser
-=============
+## Browsing
 
-There is ***no*** ready to use binary available on this repository. You need to install Xcode and build/run the project yourself.
-To install this app, connect your Apple TV to your macOS computer via WiFi (or USB on older devices). Open this project in Xcode and install to your Apple TV.
-Connecting to your Apple TV wirelessly: http://www.redmondpie.com/how-to-wirelessly-connect-apple-tv-4k-to-xcode-on-mac/.
+- Choose **+** for a new tab. Up to five tabs can stay open. Home shows saved and recent sites. An existing custom homepage takes precedence. Use **More → Settings → Reset home page** to restore the built-in page.
+- Choose the address bar to search or open a website. **Edit** fills in a suggestion. The system keyboard provides dictation where supported. Choose the search engine on the home page or in Settings.
+- **More → Find in page** finds rendered text within individual text nodes in the main document. Use Previous and Next to wrap through matches.
+- **More → Settings → Customize toolbar** changes the starting focus. Select a button to hide or show it. Press Right to change its position. **Advanced settings** opens the existing controls for user agent, page scaling, video, cookies and cache.
+- The optional ad filter uses a small local list of common ad domains. Reload pages after changing it. The pop-up setting restricts scripted new windows.
+- **Page videos** lists accessible video elements. When using on-page video controls, Select toggles playback, Left and Right seek ten seconds, Down toggles mute, and Up requests full screen. Site policies and cross-origin frames can restrict playback. Direct HTTP or HTTPS video sources also offer the native player.
+- **Downloads** accepts direct HTTP or HTTPS URLs with confirmation. Transfers run in the foreground without the browser's authenticated session. Files are stored in the app cache, which tvOS can reclaim. Downloading a playlist file does not save its media segments.
 
-How to Use tvOSBrowser
-=============
+## Simulator tests
 
-Quick start:
-- Double press on the center of the touch area of the Apple TV Remote to switch between cursor & scroll mode.
-- Press the touch area while in cursor mode to click.
-- Single tap to Menu button to go back, or exit if it's root page.
-- Single tap the Play/Pause button to show the Quick Menu, with: input URLs, search Google, reload the page, or go forward.
-- Double tap the Play/Pause button to: display the full Side Menu, with: Favorites, History, set/open homepage, change user agent, clear cache, and clear cookies and more.
-
-The Side menu lets you:
-- Go to Home page
-- Set Home page
-- Manage Favorites
-- Manage History
-- Show Tabs
-- Open New Tab
-- Hide/Show top Navigation bar
-- Set page Scaling options
-- Increase/decrease Font size
-- Enable/disable Full Screen player
-- Switch Desktop/Mobile User Agent
-- Show some video diagnostics
-- Clear cache
-- Cleare cookies
-- Show the usage guide
+Run Product → Test with an Apple TV simulator selected. The BrowserUITests target covers toolbar and keyboard navigation, tab creation, nested panel focus restoration, and prevention of clicks passing through the toolbar into a web page. The UI tests use an offline session and attach screenshots to the Xcode test report.

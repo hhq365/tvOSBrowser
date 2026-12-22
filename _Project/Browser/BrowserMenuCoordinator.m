@@ -450,7 +450,8 @@ withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
 }
 
 - (void)showAdvancedMenu {
-    BrowserAdvancedMenuViewController *menuViewController = [[BrowserAdvancedMenuViewController alloc] initWithTitle:@"tvOS Browser"
+    NSString *appName = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+    BrowserAdvancedMenuViewController *menuViewController = [[BrowserAdvancedMenuViewController alloc] initWithTitle:appName
                                                                                                             sections:[self advancedMenuSections]
                                                                                                           footerText:[self advancedMenuFooterText]];
     [self.host browserPresentViewController:menuViewController];
@@ -866,29 +867,6 @@ withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
     [self.host browserPresentViewController:alertController];
 }
 
-- (BrowserAdvancedMenuItem *)topNavigationVisibilityMenuItem {
-    NSString *title = self.host.browserTopMenuShowing ? @"Hide Top Navigation bar" : @"Show Top Navigation bar";
-    return [self advancedMenuItemWithTitle:title
-                                     style:UIAlertActionStyleDefault
-                                   handler:^{
-        if (self.host.browserTopMenuShowing) {
-            UIAlertController *alertController = [self browserAlertControllerWithTitle:@"Hide Top Navigation bar?"
-                                                                               message:@"You can still open the side menu by double-tapping the Play/Pause button."];
-            [alertController addAction:[self browserActionWithTitle:@"Cancel"
-                                                              style:UIAlertActionStyleCancel
-                                                            handler:nil]];
-            [alertController addAction:[self browserActionWithTitle:@"Hide Bar"
-                                                              style:UIAlertActionStyleDestructive
-                                                            handler:^(__unused UIAlertAction *action) {
-                [self.host browserHideTopNav];
-            }]];
-            [self.host browserPresentViewController:alertController];
-        } else {
-            [self.host browserShowTopNav];
-        }
-    }];
-}
-
 - (BrowserAdvancedMenuItem *)homePageMenuItem {
     return [self advancedMenuItemWithTitle:@"Go To Home Page"
                                      style:UIAlertActionStyleDefault
@@ -1062,7 +1040,6 @@ withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:@"Appearance"
                                                items:@[
-            [self topNavigationVisibilityMenuItem],
             [self pageScalingMenuItem],
             increaseFontSizeItem,
             decreaseFontSizeItem,

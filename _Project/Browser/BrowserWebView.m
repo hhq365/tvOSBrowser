@@ -486,10 +486,14 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @interface BrowserWebView ()
 
 @property (nullable, nonatomic, strong) id runtimeWebView;
+@property (nonatomic) id contentController;
+@property (nonatomic) id adRules;
+@property (nonatomic) BOOL compilingRules;
+@property (nonatomic) NSURLRequest *pendingRequest;
 @property (nullable, nonatomic, strong) NSURLRequest *lastRequest;
 @property (nullable, nonatomic, copy) NSString *lastTitle;
 @property (nonatomic, copy) NSString *userAgent;
-@property (nonatomic) BOOL loading;
+@property (nonatomic, readwrite, getter=isLoading) BOOL loading;
 
 @end
 
@@ -559,6 +563,11 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
         ((void (*)(id, SEL, id))objc_msgSend)(webViewObject, UIDelegateSelector, self);
     }
 
+    SEL userContentController = NSSelectorFromString(@"userContentController");
+    if ([configuration respondsToSelector:userContentController]) {
+        self.contentController = ((id (*)(id, SEL))objc_msgSend)(configuration, userContentController);
+        [self updateContentFiltering];
+    }
     [self addSubview:runtimeView];
     [self setUserAgent:userAgent];
 }
@@ -622,14 +631,77 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     return self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector] ? ((BOOL (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : NO;
 }
 
+// Apply WebKit rules to subresources as well as navigations. Tabs share the
+// compiled list, but each WKUserContentController owns its own installation.
+- (void)updateContentFiltering {
+    BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:@"TVBlockAds"];
+    id controller = self.contentController;
+    SEL add = NSSelectorFromString(@"addContentRuleList:");
+    SEL remove = NSSelectorFromString(@"removeContentRuleList:");
+    if (![controller respondsToSelector:add] || ![controller respondsToSelector:remove]) return;
+    if (!enabled && self.adRules) {
+        ((void (*)(id, SEL, id))objc_msgSend)(controller, remove, self.adRules);
+        self.adRules = nil;
+    }
+    if (!enabled || self.adRules || self.compilingRules) return;
+    static id compiled;
+    if (compiled) {
+        self.adRules = compiled;
+        ((void (*)(id, SEL, id))objc_msgSend)(controller, add, compiled);
+        return;
+    }
+
+    Class storeClass = NSClassFromString(@"WKContentRuleListStore");
+    SEL defaultStore = NSSelectorFromString(@"defaultStore");
+    if (![storeClass respondsToSelector:defaultStore]) return;
+    id store = ((id (*)(id, SEL))objc_msgSend)(storeClass, defaultStore);
+    SEL compile = NSSelectorFromString(@"compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:");
+    if (![store respondsToSelector:compile]) return;
+    NSArray *domains = @[@"doubleclick.net", @"googlesyndication.com", @"googleadservices.com",
+                         @"adnxs.com", @"adsystem.com", @"amazon-adsystem.com", @"adservice.google.com",
+                         @"taboola.com", @"outbrain.com", @"adform.net", @"adsrvr.org"];
+    NSMutableArray *rules = [NSMutableArray array];
+    for (NSString *domain in domains) {
+        NSString *host = [domain stringByReplacingOccurrencesOfString:@"." withString:@"\\."];
+        NSString *pattern = [NSString stringWithFormat:@"^https?://([^/]+\\.)?%@/", host];
+        [rules addObject:@{@"trigger": @{@"url-filter":pattern}, @"action":@{@"type":@"block"}}];
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
+    NSString *source = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    self.compilingRules = YES;
+    __weak typeof(self) weakSelf = self;
+    ((void (*)(id, SEL, id, id, id))objc_msgSend)(store, compile, @"TVBrowserAdsV1", source, ^(id list, NSError *error) {
+        if (list) compiled = list;
+        else NSLog(@"WebKit content filtering unavailable: %@", error.localizedDescription);
+        BrowserWebView *view = weakSelf;
+        view.compilingRules = NO;
+        if (list) [view updateContentFiltering];
+        NSURLRequest *pending = view.pendingRequest;
+        view.pendingRequest = nil;
+        if (pending) [view loadRequest:pending];
+    });
+}
+
 - (void)loadRequest:(NSURLRequest *)request {
     if (request == nil || self.runtimeWebView == nil) {
         return;
     }
     self.lastRequest = request;
+    if (self.compilingRules) {
+        self.pendingRequest = request;
+        return;
+    }
     SEL selector = NSSelectorFromString(@"loadRequest:");
     if ([self.runtimeWebView respondsToSelector:selector]) {
         ((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, request);
+    }
+}
+
+- (void)stopLoading {
+    self.pendingRequest = nil;
+    SEL stop = NSSelectorFromString(@"stopLoading");
+    if ([self.runtimeWebView respondsToSelector:stop]) {
+        ((void (*)(id, SEL))objc_msgSend)(self.runtimeWebView, stop);
     }
 }
 
@@ -946,6 +1018,31 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     return ((NSInteger (*)(id, SEL))objc_msgSend)(navigationAction, navigationTypeSelector);
 }
 
+- (void)webView:(id)webView decidePolicyForNavigationResponse:(id)navigationResponse
+        decisionHandler:(void (^)(NSInteger policy))decisionHandler {
+    SEL responseSelector = NSSelectorFromString(@"response");
+    SEL mainFrame = NSSelectorFromString(@"isForMainFrame");
+    SEL canShow = NSSelectorFromString(@"canShowMIMEType");
+    if ([navigationResponse respondsToSelector:responseSelector] &&
+        [navigationResponse respondsToSelector:mainFrame] &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(navigationResponse, mainFrame)) {
+        NSHTTPURLResponse *response = ((id (*)(id, SEL))objc_msgSend)(navigationResponse, responseSelector);
+        BOOL unsupported = [navigationResponse respondsToSelector:canShow] &&
+            !((BOOL (*)(id, SEL))objc_msgSend)(navigationResponse, canShow);
+        if ([response isKindOfClass:NSHTTPURLResponse.class] && response.statusCode == 200 &&
+            [@[@"http", @"https"] containsObject:response.URL.scheme.lowercaseString] &&
+            ([response.URL isEqual:self.lastRequest.URL] && [self.lastRequest.HTTPMethod isEqual:@"GET"]) &&
+            (unsupported || [[[response valueForHTTPHeaderField:@"Content-Disposition"] lowercaseString] hasPrefix:@"attachment"]) &&
+            [self.delegate respondsToSelector:@selector(webView:offerDownload:)]) {
+            decisionHandler(0);
+            self.loading = NO;
+            [self.delegate webView:self offerDownload:response.URL];
+            return;
+        }
+    }
+    decisionHandler(1);
+}
+
 - (void)webView:(id)webView decidePolicyForNavigationAction:(id)navigationAction decisionHandler:(void (^)(NSInteger policy))decisionHandler {
     NSURLRequest *request = [self requestFromNavigationAction:navigationAction];
     NSInteger navigationType = [self navigationTypeFromNavigationAction:navigationAction];
@@ -955,6 +1052,10 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     if ([navigationAction respondsToSelector:targetFrameSelector]) {
         id targetFrame = ((id (*)(id, SEL))objc_msgSend)(navigationAction, targetFrameSelector);
         SEL mainFrameSelector = NSSelectorFromString(@"isMainFrame");
+        if (!targetFrame && navigationType != 0 && [NSUserDefaults.standardUserDefaults boolForKey:@"TVBlockPopups"]) {
+            decisionHandler(0);
+            return;
+        }
         if (targetFrame != nil && [targetFrame respondsToSelector:mainFrameSelector]) {
             isMainFrameRequest = ((BOOL (*)(id, SEL))objc_msgSend)(targetFrame, mainFrameSelector);
         }

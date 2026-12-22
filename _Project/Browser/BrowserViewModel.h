@@ -6,12 +6,12 @@
 
 @property (nonatomic, strong, readonly) NSMutableArray *tabs;
 @property (nonatomic) NSInteger activeTabIndex;
-@property (nonatomic) BOOL topNavigationBarVisible;
 @property (nonatomic) BOOL tabOverviewVisible;
 @property (nonatomic) NSUInteger textFontSize;
 @property (nonatomic) BOOL fullscreenVideoPlaybackEnabled;
 
 - (BrowserTabViewModel *)activeTab;
+- (BOOL)canAddTab;
 - (BrowserTabViewModel *)addTab;
 - (BrowserTabViewModel *)ensureActiveTab;
 - (BrowserTabViewModel *)removeTabAtIndex:(NSInteger)tabIndex;

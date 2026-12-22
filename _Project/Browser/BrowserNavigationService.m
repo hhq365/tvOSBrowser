@@ -30,7 +30,7 @@ static NSUInteger const kMaximumHistoryCount = 100;
 - (NSURLRequest *)homePageRequest {
     NSString *homePageURLString = self.preferencesStore.homePageURLString;
     if (homePageURLString.length == 0) {
-        homePageURLString = @"http://www.google.com";
+        homePageURLString = @"about:blank";
     }
     return [self requestForURLString:homePageURLString];
 }
@@ -47,17 +47,38 @@ static NSUInteger const kMaximumHistoryCount = 100;
     return [self requestForURLString:trimmedAddress];
 }
 
-- (NSURLRequest *)googleSearchRequestForQuery:(NSString *)query {
+- (NSDictionary *)searchProviders {
+    return @{@"Google": @"https://www.google.com/search?q=",
+             @"Bing": @"https://www.bing.com/search?q=",
+             @"DuckDuckGo": @"https://duckduckgo.com/?q="};
+}
+
+- (NSArray *)searchEngines {
+    return [self.searchProviders.allKeys sortedArrayUsingSelector:@selector(compare:)];
+}
+
+- (NSString *)searchEngine {
+    NSString *name = [[NSUserDefaults standardUserDefaults] stringForKey:@"SearchEngine"];
+    return name && self.searchProviders[name] ? name : @"Google";
+}
+
+- (void)setSearchEngine:(NSString *)name {
+    if (self.searchProviders[name]) {
+        [[NSUserDefaults standardUserDefaults] setObject:name forKey:@"SearchEngine"];
+    }
+}
+
+- (NSURLRequest *)searchRequestForQuery:(NSString *)query {
     NSString *sanitizedQuery = [self sanitizedSearchQuery:query];
     if (sanitizedQuery.length == 0) {
         return nil;
     }
     
-    NSString *searchURLString = [NSString stringWithFormat:@"https://www.google.com/search?q=%@", sanitizedQuery];
+    NSString *searchURLString = [self.searchProviders[self.searchEngine] stringByAppendingString:sanitizedQuery];
     return [self requestForURLString:searchURLString];
 }
 
-- (NSURLRequest *)googleSearchRequestForFailedRequestURLString:(NSString *)requestURLString {
+- (NSURLRequest *)searchRequestForFailedRequestURLString:(NSString *)requestURLString {
     NSString *searchQuery = [self trimmedString:requestURLString];
     if (searchQuery.length == 0) {
         return nil;
@@ -70,7 +91,7 @@ static NSUInteger const kMaximumHistoryCount = 100;
     searchQuery = [searchQuery stringByReplacingOccurrencesOfString:@"https://" withString:@""];
     searchQuery = [searchQuery stringByReplacingOccurrencesOfString:@"www." withString:@""];
     
-    return [self googleSearchRequestForQuery:searchQuery];
+    return [self searchRequestForQuery:searchQuery];
 }
 
 - (void)updateTab:(BrowserTabViewModel *)tab
@@ -85,12 +106,17 @@ static NSUInteger const kMaximumHistoryCount = 100;
     tab.title = safeTitle.length > 0 ? safeTitle : @"New Tab";
     tab.URLString = safeURLString;
     
-    [self persistHistoryItemWithURLString:safeURLString title:safeTitle];
+    if ([safeURLString isEqualToString:@"about:blank"]) {
+        tab.title = @"TV Bro · Home";
+    } else if ([@[@"http", @"https"] containsObject:[NSURL URLWithString:safeURLString].scheme.lowercaseString]) {
+        [self persistHistoryItemWithURLString:safeURLString title:safeTitle];
+    }
 }
 
 - (BOOL)shouldIgnoreLoadError:(NSError *)error {
     NSInteger errorCode = error.code;
-    return errorCode == 999 || errorCode == 204;
+    return errorCode == NSURLErrorCancelled || errorCode == 999 || errorCode == 204 ||
+        (errorCode == 102 && [error.domain isEqualToString:@"WebKitErrorDomain"]);
 }
 
 - (NSURLRequest *)requestForURLString:(NSString *)URLString {
@@ -120,13 +146,7 @@ static NSUInteger const kMaximumHistoryCount = 100;
         return @"";
     }
     
-    NSString *searchQuery = [trimmedQuery stringByReplacingOccurrencesOfString:@" " withString:@"+"];
-    searchQuery = [searchQuery stringByReplacingOccurrencesOfString:@"." withString:@"+"];
-    while ([searchQuery containsString:@"++"]) {
-        searchQuery = [searchQuery stringByReplacingOccurrencesOfString:@"++" withString:@"+"];
-    }
-    
-    return [searchQuery stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    return [trimmedQuery stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet];
 }
 
 - (void)persistHistoryItemWithURLString:(NSString *)URLString title:(NSString *)title {

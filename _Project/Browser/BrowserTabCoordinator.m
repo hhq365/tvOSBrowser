@@ -4,7 +4,6 @@
 #import "BrowserPreferencesStore.h"
 #import "BrowserSessionStore.h"
 #import "BrowserTabViewModel.h"
-#import "BrowserTopBarView.h"
 #import "BrowserViewModel.h"
 #import "BrowserWebView.h"
 
@@ -19,7 +18,6 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 @property (nonatomic) BrowserSessionStore *sessionStore;
 @property (nonatomic, weak) UIView *browserContainerView;
 @property (nonatomic, weak) UIView *rootView;
-@property (nonatomic, weak) BrowserTopBarView *topMenuView;
 @property (nonatomic, weak) UIImageView *cursorView;
 @property (nonatomic, weak) UIPanGestureRecognizer *manualScrollPanRecognizer;
 @property (nonatomic, weak) id webViewDelegate;
@@ -39,7 +37,6 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
                 sessionStore:(BrowserSessionStore *)sessionStore
           browserContainerView:(UIView *)browserContainerView
                     rootView:(UIView *)rootView
-                  topMenuView:(BrowserTopBarView *)topMenuView
                   cursorView:(UIImageView *)cursorView
      manualScrollPanRecognizer:(UIPanGestureRecognizer *)manualScrollPanRecognizer
              webViewDelegate:(id)webViewDelegate
@@ -53,7 +50,6 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         _sessionStore = sessionStore;
         _browserContainerView = browserContainerView;
         _rootView = rootView;
-        _topMenuView = topMenuView;
         _cursorView = cursorView;
         _manualScrollPanRecognizer = manualScrollPanRecognizer;
         _webViewDelegate = webViewDelegate;
@@ -85,37 +81,9 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     self.activeTab.previousURL = previousURL ?: @"";
 }
 
-- (BOOL)topNavigationVisible {
-    return self.viewModel.topNavigationBarVisible;
-}
-
-- (CGFloat)topMenuBrowserOffset {
-    return self.topNavigationVisible ? self.topMenuView.frame.size.height : 0.0;
-}
-
-- (void)setTopNavigationVisible:(BOOL)visible {
-    self.viewModel.topNavigationBarVisible = visible;
-    self.topMenuView.hidden = !visible;
-    [self updateTopNavAndWebView];
-}
-
-- (void)updateTopNavAndWebView {
-    if (self.activeWebView == nil) {
-        return;
-    }
-    if (self.topNavigationVisible) {
-        self.activeWebView.frame = CGRectMake(self.rootView.bounds.origin.x,
-                                              self.rootView.bounds.origin.y + self.topMenuBrowserOffset,
-                                              self.rootView.bounds.size.width,
-                                              self.rootView.bounds.size.height - self.topMenuBrowserOffset);
-    } else {
-        self.activeWebView.frame = self.rootView.bounds;
-    }
-}
-
 - (CGSize)thumbnailViewportSize {
     CGFloat width = CGRectGetWidth(self.rootView.bounds);
-    CGFloat height = CGRectGetHeight(self.rootView.bounds) - self.topMenuBrowserOffset;
+    CGFloat height = CGRectGetHeight(self.rootView.bounds);
     return CGSizeMake(MAX(width, 1.0), MAX(height, 1.0));
 }
 
@@ -172,6 +140,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         return;
     }
 
+    if (webView.superview == self.browserContainerView) [webView pauseAllMediaPlayback];
     [self updateThumbnailStagingViewFrame];
     webView.userInteractionEnabled = NO;
     UIScrollView *scrollView = webView.scrollView;
@@ -217,17 +186,8 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 }
 
 - (void)refreshActiveTabUI {
-    BrowserTabViewModel *tab = self.activeTab;
-    if (tab == nil) {
-        self.topMenuView.URLLabel.text = @"";
-        return;
-    }
-
-    NSURLRequest *request = self.activeWebView.request;
-    NSString *currentURL = tab.URLString.length > 0 ? tab.URLString : request.URL.absoluteString;
-    self.topMenuView.URLLabel.text = currentURL.length > 0 ? currentURL : @"New Tab";
-
-    if (request != nil) {
+    [self.host browserTabCoordinatorRefreshControls];
+    if (self.activeWebView.request != nil) {
         [self.host browserTabCoordinatorUpdateTextFontSize];
     }
 }
@@ -237,13 +197,11 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 }
 
 - (void)restoreInitialStateOrCreateFirstTab {
-    self.topMenuView.hidden = !self.viewModel.topNavigationBarVisible;
     if (![self restoreBrowserSession]) {
         [self createNewTabLoadingHomePage:NO];
         return;
     }
     [self initWebView];
-    [self refreshActiveTabUI];
 }
 
 - (void)webViewDidAppear {
@@ -263,7 +221,6 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 }
 
 - (void)initWebView {
-    self.topMenuView.hidden = !self.viewModel.topNavigationBarVisible;
 
     BrowserTabViewModel *tab = [self.viewModel ensureActiveTab];
     if (tab == nil) {
@@ -300,10 +257,9 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     }
 
     self.activeWebView = activeWebView;
-    [self.topMenuView.loadingSpinner stopAnimating];
     [self.activeWebView removeFromSuperview];
     [self.browserContainerView addSubview:self.activeWebView];
-    [self updateTopNavAndWebView];
+    self.activeWebView.frame = self.browserContainerView.bounds;
 
     UIScrollView *scrollView = self.activeWebView.scrollView;
     [scrollView setNeedsLayout];
@@ -334,6 +290,10 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     UIScrollView *scrollView = webView.scrollView;
     tab.savedScrollOffset = scrollView.contentOffset;
     tab.hasSavedScrollOffset = YES;
+}
+
+- (void)updateContentFiltering {
+    for (BrowserWebView *webView in self.webViewsByTabIdentifier.allValues) [webView updateContentFiltering];
 }
 
 - (void)persistSession {
@@ -409,7 +369,8 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     }
 
     [self prepareWebViewLayoutForSnapshot:webView];
-    UIGraphicsBeginImageContextWithOptions(webView.bounds.size, YES, 0.0);
+    // Keep previews at most 1080p even on a 4K display.
+    UIGraphicsBeginImageContextWithOptions(webView.bounds.size, YES, 1.0);
     [webView drawViewHierarchyInRect:webView.bounds afterScreenUpdates:NO];
     UIImage *snapshotImage = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
@@ -423,28 +384,25 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     [self captureSnapshotForTab:self.activeTab];
 }
 
-- (void)prepareTabOverviewThumbnails {
-    [self updateThumbnailStagingViewFrame];
-
-    for (BrowserTabViewModel *tab in self.viewModel.tabs) {
-        BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
-        if (tab == self.activeTab) {
-            [self captureSnapshotForTab:tab];
-            continue;
-        }
-
-        if (webView == nil) {
-            webView = [self createConfiguredWebView];
-            self.webViewsByTabIdentifier[tab.identifier] = webView;
-        }
-
-        [self parkWebViewForThumbnailing:webView];
-        if (webView.request == nil) {
-            [self loadStoredContentForTab:tab webView:webView fallbackToHomePage:NO];
-            continue;
-        }
-
+- (void)preparePreviewForTab:(BrowserTabViewModel *)tab {
+    if (tab == self.activeTab || tab.snapshotImage) return;
+    BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
+    if (!webView) {
+        webView = [self createConfiguredWebView];
+        self.webViewsByTabIdentifier[tab.identifier] = webView;
+    }
+    [self parkWebViewForThumbnailing:webView];
+    if (webView.request == nil) {
+        [self loadStoredContentForTab:tab webView:webView fallbackToHomePage:NO];
+    } else if (!webView.isLoading) {
         [self captureSnapshotForTab:tab];
+    }
+}
+
+- (void)prepareTabOverviewThumbnails {
+    [self captureSnapshotForCurrentTab];
+    for (BrowserTabViewModel *tab in self.viewModel.tabs) {
+        [self preparePreviewForTab:tab];
     }
 }
 
@@ -459,15 +417,14 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 }
 
 - (void)createNewTabLoadingHomePage:(BOOL)loadHomePage {
+    [self captureSnapshotForCurrentTab];
     BrowserTabViewModel *tab = [self.viewModel addTab];
     if (tab == nil) {
         [self showMaxTabsAlert];
         return;
     }
 
-    (void)tab;
     [self initWebView];
-    [self refreshActiveTabUI];
     [self.rootView bringSubviewToFront:self.cursorView];
 
     if (loadHomePage) {
@@ -488,7 +445,6 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     }
 
     [self initWebView];
-    [self refreshActiveTabUI];
     [self.rootView bringSubviewToFront:self.cursorView];
     [self.activeWebView loadRequest:request];
     [self persistSession];
@@ -512,6 +468,18 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     [self persistSession];
 }
 
+- (void)moveTabAtIndex:(NSInteger)from toIndex:(NSInteger)to {
+    NSMutableArray *tabs = self.viewModel.tabs;
+    if (from == to || (NSUInteger)from >= tabs.count || (NSUInteger)to >= tabs.count) return;
+    BrowserTabViewModel *active = self.activeTab;
+    BrowserTabViewModel *moved = tabs[from];
+    [tabs removeObjectAtIndex:from];
+    [tabs insertObject:moved atIndex:to];
+    self.viewModel.activeTabIndex = [tabs indexOfObjectIdenticalTo:active];
+    [self.host browserTabCoordinatorRefreshControls];
+    [self persistSession];
+}
+
 - (void)closeTabAtIndex:(NSInteger)tabIndex {
     if (tabIndex < 0 || tabIndex >= self.viewModel.tabs.count) {
         return;
@@ -519,6 +487,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 
     BOOL closingActiveTab = tabIndex == self.viewModel.activeTabIndex;
     BrowserTabViewModel *tab = self.viewModel.tabs[tabIndex];
+    [self.webViewsByTabIdentifier[tab.identifier] pauseAllMediaPlayback];
     [self.webViewsByTabIdentifier[tab.identifier] removeFromSuperview];
     [self.webViewsByTabIdentifier removeObjectForKey:tab.identifier];
     [self.viewModel removeTabAtIndex:tabIndex];
@@ -546,6 +515,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     }
 
     NSString *currentURL = self.activeWebView.request.URL.absoluteString;
+    [self.webViewsByTabIdentifier[tab.identifier] pauseAllMediaPlayback];
     [self.webViewsByTabIdentifier[tab.identifier] removeFromSuperview];
     [self.webViewsByTabIdentifier removeObjectForKey:tab.identifier];
     tab.requestURL = currentURL ?: @"";
@@ -625,9 +595,6 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         return;
     }
 
-    if (tab == self.activeTab && ![tab.previousURL isEqualToString:tab.requestURL]) {
-        [self.topMenuView.loadingSpinner startAnimating];
-    }
     tab.previousURL = tab.requestURL;
 }
 
@@ -635,10 +602,6 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     BrowserTabViewModel *tab = [self tabForWebView:webView];
     if (tab == nil) {
         return;
-    }
-
-    if (tab == self.activeTab) {
-        [self.topMenuView.loadingSpinner stopAnimating];
     }
 
     NSString *theTitle = [webView stringByEvaluatingJavaScriptFromString:@"document.title"];

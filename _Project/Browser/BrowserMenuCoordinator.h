@@ -9,15 +9,12 @@
 @property (nonatomic, copy) NSString *browserPreviousURL;
 @property (nonatomic) NSUInteger browserTextFontSize;
 @property (nonatomic) BOOL browserFullscreenVideoPlaybackEnabled;
-@property (nonatomic, readonly) BOOL browserTopMenuShowing;
 
 - (void)browserPresentViewController:(UIViewController *)viewController;
 - (void)browserLoadHomePage;
 - (void)browserShowHints;
 - (void)browserShowTabOverview;
 - (void)browserCreateNewTabLoadingHomePage:(BOOL)loadHomePage;
-- (void)browserHideTopNav;
-- (void)browserShowTopNav;
 - (void)browserUpdateTextFontSize;
 - (void)browserCaptureSnapshotForCurrentTab;
 - (void)browserRecreateActiveWebViewPreservingCurrentURL;
@@ -30,6 +27,9 @@
 
 - (instancetype)initWithHost:(id<BrowserMenuCoordinatorHost>)host
             preferencesStore:(BrowserPreferencesStore *)preferencesStore;
+- (void)presentFavoritesMenu;
+- (void)presentHistoryMenu;
+- (void)presentAddFavoritePrompt;
 - (void)showAdvancedMenu;
 
 @end

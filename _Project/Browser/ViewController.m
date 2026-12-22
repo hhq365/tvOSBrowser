@@ -6,6 +6,12 @@
 //  Improved by Jip van Akker on 14/10/2015 through 10/01/2019
 //
 
+#import "BrowserTVBar.h"
+#import "BrowserTVHome.h"
+#import "BrowserTVPanel.h"
+#import "BrowserTVSearch.h"
+#import "BrowserTVMedia.h"
+#import "BrowserDownloads.h"
 #import "BrowserMenuCoordinator.h"
 #import "BrowserDOMInteractionService.h"
 #import "BrowserNavigationService.h"
@@ -20,17 +26,9 @@
 #import "BrowserViewModel.h"
 #import "ViewController.h"
 
-static NSString * const kBrowserGlobalSelectPressEndedNotification = @"BrowserGlobalSelectPressEndedNotification";
+static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalSelectPressNotification";
 
-static UIColor *kTextColor(void) {
-    if (@available(tvOS 13, *)) {
-        return UIColor.labelColor;
-    } else {
-        return UIColor.blackColor;
-    }
-}
-
-@interface ViewController () <BrowserMenuCoordinatorHost, BrowserPageActionCoordinatorHost, BrowserRemoteInputControllerHost, BrowserTabCoordinatorHost, BrowserTabOverviewControllerHost, BrowserTopBarViewDelegate, BrowserVideoPlaybackCoordinatorHost>
+@interface ViewController () <BrowserMenuCoordinatorHost, BrowserPageActionCoordinatorHost, BrowserRemoteInputControllerHost, BrowserTabCoordinatorHost, BrowserTabOverviewControllerHost, BrowserVideoPlaybackCoordinatorHost>
 
 @property (nonatomic) BrowserDOMInteractionService *domInteractionService;
 @property (nonatomic) BrowserMenuCoordinator *menuCoordinator;
@@ -43,7 +41,13 @@ static UIColor *kTextColor(void) {
 @property (nonatomic) BrowserTabOverviewController *tabOverviewController;
 @property (nonatomic) BrowserVideoPlaybackCoordinator *videoPlaybackCoordinator;
 @property (nonatomic) BrowserViewModel *viewModel;
-@property (nonatomic) BOOL displayedHintsOnLaunch;
+@property (nonatomic) BrowserTVBar *tvBar;
+@property (nonatomic) BrowserTVHome *homeView;
+@property (nonatomic) BrowserTVMedia *media;
+@property (nonatomic) UIImageView *preview;
+@property (nonatomic) NSInteger previewIndex;
+@property (nonatomic) BOOL videoMode;
+@property (nonatomic) BOOL didOpenInitialTab;
 @property (nonatomic) BOOL scrollViewAllowBounces;
 @property (nonatomic, getter=isTopBarFocusActive) BOOL topBarFocusActive;
 
@@ -62,7 +66,6 @@ static UIColor *kTextColor(void) {
     [self.preferencesStore ensureUserAgentConsistency];
 
     self.viewModel = [BrowserViewModel new];
-    self.viewModel.topNavigationBarVisible = self.preferencesStore.topNavigationBarVisible;
     self.viewModel.textFontSize = self.preferencesStore.textFontSize;
     self.viewModel.fullscreenVideoPlaybackEnabled = self.preferencesStore.fullscreenVideoPlaybackEnabled;
 
@@ -81,7 +84,6 @@ static UIColor *kTextColor(void) {
                                                           sessionStore:self.sessionStore
                                                     browserContainerView:self.browserContainerView
                                                               rootView:self.view
-                                                            topMenuView:self.topMenuView
                                                             cursorView:self.remoteInputController.cursorView
                                                manualScrollPanRecognizer:self.remoteInputController.manualScrollPanRecognizer
                                                            webViewDelegate:self
@@ -89,15 +91,12 @@ static UIColor *kTextColor(void) {
     self.tabOverviewController = [[BrowserTabOverviewController alloc] initWithHost:self
                                                                             viewModel:self.viewModel
                                                                              rootView:self.view
-                                                                           topMenuView:self.topMenuView
                                                                            cursorView:self.remoteInputController.cursorView];
     self.pageActionCoordinator = [[BrowserPageActionCoordinator alloc] initWithHost:self
                                                                domInteractionService:self.domInteractionService
                                                                    navigationService:self.navigationService
                                                             videoPlaybackCoordinator:self.videoPlaybackCoordinator];
 
-    self.topMenuView.delegate = self;
-    self.topMenuView.loadingSpinner.hidesWhenStopped = YES;
     self.remoteInputController.cursorView.hidden = NO;
 
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -113,24 +112,23 @@ static UIColor *kTextColor(void) {
                                                  name:UIApplicationWillTerminateNotification
                                                object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(handleGlobalSelectPressEndedNotification:)
-                                                 name:kBrowserGlobalSelectPressEndedNotification
+                                             selector:@selector(handleGlobalSelectPressNotification:)
+                                                 name:kBrowserGlobalSelectPressNotification
                                                object:nil];
 
+    [self installTVControls];
+    self.previewIndex = NSNotFound;
     [self.tabCoordinator restoreInitialStateOrCreateFirstTab];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self.tabCoordinator webViewDidAppear];
-    if (!self.preferencesStore.dontShowHintsOnLaunch && !self.displayedHintsOnLaunch) {
-        [self showHintsAlert];
+    [self browserTabCoordinatorRefreshControls];
+    if (!self.didOpenInitialTab && !self.preferencesStore.dontShowDashboardOnLaunch) {
+        [self activateTopBarFocusMode];
     }
-    self.displayedHintsOnLaunch = YES;
-}
-
-- (void)viewDidDisappear:(BOOL)animated {
-    [super viewDidDisappear:animated];
+    self.didOpenInitialTab = YES;
 }
 
 - (void)dealloc {
@@ -141,6 +139,7 @@ static UIColor *kTextColor(void) {
 
 - (void)handleApplicationWillResignActive:(NSNotification *)notification {
     (void)notification;
+    [self.remoteInputController cancelHeldPress];
     [self.tabCoordinator persistSession];
 }
 
@@ -154,9 +153,10 @@ static UIColor *kTextColor(void) {
     [self.tabCoordinator persistSession];
 }
 
-- (void)handleGlobalSelectPressEndedNotification:(NSNotification *)notification {
-    (void)notification;
-    [self.remoteInputController handleGlobalSelectPressEndedNotification];
+- (void)handleGlobalSelectPressNotification:(NSNotification *)notification {
+    UIPress *press = notification.object;
+    if (press.window && press.window != self.view.window) return;
+    [self.remoteInputController handleGlobalSelectPress:press];
 }
 
 #pragma mark - Helpers
@@ -180,92 +180,244 @@ static UIColor *kTextColor(void) {
     [self.menuCoordinator showAdvancedMenu];
 }
 
-- (BOOL)canActivateTopBarFocusMode {
-    return self.presentedViewController == nil &&
-        !self.tabOverviewController.visible &&
-        self.viewModel.topNavigationBarVisible &&
-        !self.topMenuView.hidden;
+#pragma mark - TV browser chrome
+
+- (void)installTVControls {
+    self.view.backgroundColor = [UIColor colorWithWhite:0.15 alpha:1];
+    self.homeView = [[BrowserTVHome alloc] initWithFrame:self.browserContainerView.bounds];
+    self.homeView.hidden = YES;
+    [self.browserContainerView addSubview:self.homeView];
+    self.preview = [[UIImageView alloc] initWithFrame:self.browserContainerView.bounds];
+    self.preview.backgroundColor = self.view.backgroundColor;
+    self.preview.hidden = YES;
+    [self.browserContainerView addSubview:self.preview];
+    self.tvBar = [[BrowserTVBar alloc] initWithFrame:CGRectZero];
+    self.tvBar.hidden = YES;
+    [self.view addSubview:self.tvBar];
+    self.media = [BrowserTVMedia new];
+    __weak typeof(self) weakSelf = self;
+    self.homeView.onAction = ^(NSString *action, NSString *value) {
+        [weakSelf performTVAction:action value:value tab:NSNotFound];
+    };
+    self.tvBar.onAction = ^(NSString *action, NSInteger index) {
+        [weakSelf performTVAction:action value:nil tab:index];
+    };
+    self.tvBar.onPreview = ^(NSInteger index) {
+        [weakSelf previewTab:index];
+    };
+    self.media.onVideoMode = ^{ [weakSelf enterVideoMode]; };
+    self.media.onDownload = ^(NSURL *url) { [weakSelf showDownloads:url]; };
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect bounds = self.view.bounds;
+    self.tvBar.bounds = CGRectMake(0, 0, CGRectGetWidth(bounds), self.tvBar.barHeight);
+    self.tvBar.center = CGPointMake(CGRectGetMidX(bounds), self.tvBar.barHeight / 2);
+    self.homeView.frame = self.browserContainerView.bounds;
+    self.preview.frame = self.browserContainerView.bounds;
+    self.webview.frame = self.browserContainerView.bounds;
+}
+
+- (void)previewTab:(NSInteger)index {
+    self.previewIndex = index;
+    BOOL valid = (NSUInteger)index < self.viewModel.tabs.count && index != self.viewModel.activeTabIndex;
+    BrowserTabViewModel *tab = valid ? self.viewModel.tabs[index] : nil;
+    if (valid && ![tab.URLString isEqualToString:@"about:blank"]) [self.tabCoordinator preparePreviewForTab:tab];
+    self.preview.image = tab.snapshotImage;
+    self.preview.hidden = !valid;
+    if (!valid) return;
+    if ([tab.URLString isEqualToString:@"about:blank"]) {
+        [self.homeView refreshWithEngine:self.navigationService.searchEngine];
+        BOOL wasHidden = self.homeView.hidden;
+        self.homeView.hidden = NO;
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+        format.scale = 1;
+        format.opaque = YES;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:self.homeView.bounds format:format];
+        self.preview.image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [self.homeView.layer renderInContext:context.CGContext];
+        }];
+        self.homeView.hidden = wasHidden;
+    }
+    [self.browserContainerView bringSubviewToFront:self.preview];
+}
+
+- (void)browserTabCoordinatorRefreshControls {
+    NSString *address = self.webview.request.URL.absoluteString ?: self.viewModel.activeTab.URLString;
+    BOOL home = [address isEqualToString:@"about:blank"];
+    BOOL homeChanged = self.homeView.hidden == home;
+    self.homeView.hidden = !home;
+    if (home) {
+        [self.homeView refreshWithEngine:self.navigationService.searchEngine];
+        [self.browserContainerView bringSubviewToFront:self.homeView];
+    }
+    if (!self.preview.hidden) [self.browserContainerView bringSubviewToFront:self.preview];
+    self.homeView.userInteractionEnabled = !self.topBarFocusActive;
+    [self.tvBar updateWithTabs:self.viewModel.tabs activeIndex:self.viewModel.activeTabIndex
+                      address:home ? @"" : address canBack:self.webview.canGoBack
+                   canForward:self.webview.canGoForward loading:self.webview.isLoading];
+    [self.remoteInputController refreshInteractionState];
+    if (homeChanged) [self setNeedsFocusUpdate];
 }
 
 - (void)activateTopBarFocusMode {
-    if (![self canActivateTopBarFocusMode]) {
-        return;
-    }
-    if (self.topBarFocusActive) {
-        return;
-    }
-
+    if (self.topBarFocusActive || self.presentedViewController || self.tabOverviewController.visible) return;
+    self.videoMode = NO;
     self.topBarFocusActive = YES;
-    [self.topMenuView setFocusModeActive:YES];
-    [self.remoteInputController refreshInteractionState];
+    [self browserTabCoordinatorRefreshControls];
+    [self.tvBar prepareToOpen];
+    [self.view bringSubviewToFront:self.tvBar];
+    CGFloat height = self.tvBar.barHeight;
+    if (self.tvBar.hidden) self.tvBar.transform = CGAffineTransformMakeTranslation(0, -height);
+    self.tvBar.hidden = NO;
+    self.tvBar.userInteractionEnabled = YES;
+    [self.view layoutIfNeeded];
+    [UIView animateWithDuration:0.23 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.browserContainerView.transform = CGAffineTransformMakeTranslation(0, height);
+        self.tvBar.transform = CGAffineTransformIdentity;
+    } completion:^(__unused BOOL finished) {
+        if (self.topBarFocusActive) [self setNeedsFocusUpdate];
+    }];
     [self setNeedsFocusUpdate];
     [self updateFocusIfNeeded];
 }
 
 - (void)deactivateTopBarFocusMode {
-    if (!self.topBarFocusActive) {
-        return;
-    }
-
+    if (!self.topBarFocusActive) return;
+    [self.tvBar endPreview];
     self.topBarFocusActive = NO;
-    [self.topMenuView setFocusModeActive:NO];
+    self.tvBar.userInteractionEnabled = NO;
+    self.homeView.userInteractionEnabled = YES;
     [self.remoteInputController refreshInteractionState];
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.tvBar.transform = CGAffineTransformMakeTranslation(0, -self.tvBar.barHeight);
+        self.browserContainerView.transform = CGAffineTransformIdentity;
+    } completion:^(__unused BOOL finished) {
+        if (!self.topBarFocusActive) self.tvBar.hidden = YES;
+    }];
     [self setNeedsFocusUpdate];
-    [self updateFocusIfNeeded];
 }
 
-- (void)performTopBarAction:(BrowserTopBarAction)action {
-    [self deactivateTopBarFocusMode];
+- (void)showSearch:(BOOL)find {
+    if (find) [self deactivateTopBarFocusMode];
+    BrowserTVSearch *search = [[BrowserTVSearch alloc] initWithWebView:self.webview navigationService:self.navigationService findInPage:find];
+    __weak typeof(self) weakSelf = self;
+    search.onRequest = ^(NSURLRequest *request) {
+        [weakSelf deactivateTopBarFocusMode];
+        [weakSelf.webview loadRequest:request];
+    };
+    [self presentViewController:search animated:YES completion:nil];
+}
 
-    switch (action) {
-        case BrowserTopBarActionBack:
-            if (self.webview.canGoBack) {
-                [self.webview goBack];
-            }
-            break;
-        case BrowserTopBarActionRefresh:
-            [self.webview reload];
-            break;
-        case BrowserTopBarActionForward:
-            if (self.webview.canGoForward) {
-                [self.webview goForward];
-            }
-            break;
-        case BrowserTopBarActionHome:
-            [self loadHomePage];
-            break;
-        case BrowserTopBarActionTabs:
-            [self browserShowTabOverview];
-            break;
-        case BrowserTopBarActionURL:
-            [self showInputURLorSearchGoogle];
-            break;
-        case BrowserTopBarActionFullscreen:
-            if (self.viewModel.topNavigationBarVisible) {
-                UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Hide Top Navigation bar?"
-                                                                                         message:@"You can still open the side menu by double-tapping the Play/Pause button."
-                                                                                  preferredStyle:UIAlertControllerStyleAlert];
-                [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-                [alertController addAction:[UIAlertAction actionWithTitle:@"Hide Bar"
-                                                                    style:UIAlertActionStyleDestructive
-                                                                  handler:^(__unused UIAlertAction *action) {
-                    [self browserHideTopNav];
-                }]];
-                [self browserPresentViewController:alertController];
-            } else {
-                [self browserShowTopNav];
-            }
-            break;
-        case BrowserTopBarActionMenu:
-            [self showAdvancedMenu];
-            break;
+- (void)showPanel:(NSString *)section {
+    BrowserTVPanel *panel = [[BrowserTVPanel alloc] initWithSection:section URL:self.webview.request.URL title:self.webview.title];
+    __weak typeof(self) weakSelf = self;
+    panel.onAction = ^(NSString *action, NSString *value) {
+        [weakSelf.tabCoordinator updateContentFiltering];
+        [weakSelf.tvBar prepareToOpen];
+        [weakSelf browserTabCoordinatorRefreshControls];
+        if (action.length) [weakSelf performTVAction:action value:value tab:NSNotFound];
+    };
+    [self presentViewController:panel animated:NO completion:nil];
+}
+
+- (void)showDownloads:(NSURL *)url {
+    [self presentViewController:[[BrowserDownloads alloc] initWithURL:url] animated:YES completion:nil];
+}
+
+- (void)performTVAction:(NSString *)action value:(NSString *)value tab:(NSInteger)index {
+    if (self.presentedViewController) return;
+    if ([action isEqualToString:@"menu"] || [action isEqualToString:@"fullscreen"]) {
+        [self deactivateTopBarFocusMode];
+    } else if ([action isEqualToString:@"back"]) {
+        if (self.webview.canGoBack) [self.webview goBack];
+    } else if ([action isEqualToString:@"forward"]) {
+        if (self.webview.canGoForward) [self.webview goForward];
+    } else if ([action isEqualToString:@"reload"]) {
+        if (self.webview.isLoading) [self.webview stopLoading];
+        else [self.webview reload];
+    } else if ([action isEqualToString:@"home"]) {
+        [self deactivateTopBarFocusMode];
+        [self loadHomePage];
+    } else if ([action isEqualToString:@"setHome"]) {
+        if (self.webview.request.URL.host.length) self.preferencesStore.homePageURLString = self.webview.request.URL.absoluteString;
+    } else if ([action isEqualToString:@"tabs"]) {
+        [self activateTopBarFocusMode];
+        [self.tvBar focusTabs];
+    } else if ([action isEqualToString:@"tabMenu"]) {
+        [self showTabOptions:index];
+    } else if ([action isEqualToString:@"newTab"]) {
+        [self.tabCoordinator createNewTabLoadingHomePage:YES];
+        if (self.topBarFocusActive) [self.tvBar focusTabs];
+    } else if ([action isEqualToString:@"closeTab"]) {
+        [self.tvBar endPreview];
+        [self.tabCoordinator closeTabAtIndex:index];
+        [self.tvBar focusTabs];
+    } else if ([action isEqualToString:@"tab"]) {
+        [self.tvBar endPreview];
+        if (index != self.viewModel.activeTabIndex) [self.tabCoordinator switchToTabAtIndex:index];
+        [self deactivateTopBarFocusMode];
+    } else if ([action isEqualToString:@"open"] || [action isEqualToString:@"openNew"]) {
+        NSURLRequest *request = [self.navigationService requestForURLString:value];
+        if (!request.URL.host.length || ![@[@"https", @"http"] containsObject:request.URL.scheme.lowercaseString]) return;
+        [self deactivateTopBarFocusMode];
+        if ([action isEqualToString:@"openNew"]) [self.tabCoordinator createNewTabWithRequest:request];
+        else [self.webview loadRequest:request];
+    } else if ([action isEqualToString:@"address"] || [action isEqualToString:@"find"]) {
+        [self showSearch:[action isEqualToString:@"find"]];
+    } else if ([action isEqualToString:@"searchEngine"]) {
+        [self chooseSearchEngine];
+    } else if ([action isEqualToString:@"advanced"]) {
+        [self showAdvancedMenu];
+    } else if ([action isEqualToString:@"help"]) {
+        [self showHintsAlert];
+    } else if ([action isEqualToString:@"downloads"]) {
+        [self showDownloads:nil];
+    } else if ([action isEqualToString:@"videos"]) {
+        [self deactivateTopBarFocusMode];
+        [self.media showVideosInWebView:self.webview from:self];
+    } else if ([action isEqualToString:@"videoMode"]) {
+        [self enterVideoMode];
+    } else if ([action isEqualToString:@"bookmark"] && !self.webview.request.URL.host.length) {
+        [self showPanel:@"bookmarks"];
+    } else {
+        [self showPanel:action];
     }
+}
+
+- (void)showTabOptions:(NSInteger)index {
+    if ((NSUInteger)index >= self.viewModel.tabs.count) return;
+    BrowserTabViewModel *tab = self.viewModel.tabs[index];
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:tab.title message:[tab.URLString isEqual:@"about:blank"] ? nil : tab.URLString preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) host = self;
+    void (^add)(NSString *, dispatch_block_t) = ^(NSString *title, dispatch_block_t block) {
+        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            block();
+            [host browserTabCoordinatorRefreshControls];
+            [host.tvBar focusTabs];
+        }]];
+    };
+    if (index > 0) add(@"Move left", ^{ [host.tabCoordinator moveTabAtIndex:index toIndex:index - 1]; });
+    if (index + 1 < self.viewModel.tabs.count) add(@"Move right", ^{ [host.tabCoordinator moveTabAtIndex:index toIndex:index + 1]; });
+    if (self.viewModel.canAddTab) add(@"New tab to the right", ^{
+        NSUInteger count = host.viewModel.tabs.count;
+        [host.tabCoordinator createNewTabLoadingHomePage:YES];
+        if (host.viewModel.tabs.count > count) [host.tabCoordinator moveTabAtIndex:count toIndex:index + 1];
+    });
+    if (self.viewModel.tabs.count > 1) add(@"Close other tabs", ^{
+        [host.tabCoordinator switchToTabAtIndex:index];
+        for (NSInteger i = host.viewModel.tabs.count - 1; i >= 0; i--) {
+            if (host.viewModel.tabs[i] != tab) [host.tabCoordinator closeTabAtIndex:i];
+        }
+    });
+    add(@"Close tab", ^{ [host.tabCoordinator closeTabAtIndex:index]; });
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
 }
 
 - (void)updateTextFontSize {
-    if (self.webview == nil) {
-        return;
-    }
+    if (!self.webview || !self.homeView.hidden) return;
 
     NSString *jsString = [[NSString alloc] initWithFormat:
                           @"(function(){"
@@ -306,109 +458,27 @@ static UIColor *kTextColor(void) {
     [self.webview stringByEvaluatingJavaScriptFromString:jsString];
 }
 
-- (void)showInputURLorSearchGoogle {
-    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Enter URL or Search Terms"
-                                                                             message:@""
-                                                                      preferredStyle:UIAlertControllerStyleAlert];
-
-    [alertController addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.keyboardType = UIKeyboardTypeURL;
-        textField.placeholder = @"Enter URL or Search Terms";
-        textField.textColor = kTextColor();
-        [textField setReturnKeyType:UIReturnKeyDone];
-    }];
-
-    __weak typeof(self) weakSelf = self;
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Search Google"
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(__unused UIAlertAction *action) {
-        UITextField *textField = alertController.textFields.firstObject;
-        NSURLRequest *searchRequest = [weakSelf.navigationService googleSearchRequestForQuery:textField.text];
-        if (searchRequest != nil) {
-            [weakSelf.webview loadRequest:searchRequest];
-        } else {
-            [weakSelf requestURLorSearchInput];
-        }
-    }]];
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Go To Website"
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(__unused UIAlertAction *action) {
-        UITextField *textField = alertController.textFields.firstObject;
-        if (textField.text.length == 0) {
-            [weakSelf requestURLorSearchInput];
-            return;
-        }
-        NSURLRequest *navigationRequest = [weakSelf.navigationService requestForEnteredAddressString:textField.text];
-        if (navigationRequest != nil) {
-            [weakSelf.webview loadRequest:navigationRequest];
-        } else {
-            [weakSelf requestURLorSearchInput];
-        }
-    }]];
-    [alertController addAction:[UIAlertAction actionWithTitle:nil style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:alertController animated:YES completion:nil];
-
-    UITextField *textField = alertController.textFields.firstObject;
-    if (self.webview.request == nil || self.webview.request.URL.absoluteString.length > 0) {
-        [textField becomeFirstResponder];
-    }
-}
-
-- (void)requestURLorSearchInput {
-    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Quick Menu"
-                                                                             message:@""
-                                                                      preferredStyle:UIAlertControllerStyleAlert];
-
-    if (self.webview.canGoForward) {
-        [alertController addAction:[UIAlertAction actionWithTitle:@"Go Forward"
-                                                            style:UIAlertActionStyleDefault
-                                                          handler:^(__unused UIAlertAction *action) {
-            [self.webview goForward];
+- (void)chooseSearchEngine {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Search engine" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    for (NSString *name in self.navigationService.searchEngines) {
+        [alert addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            self.navigationService.searchEngine = name;
+            [self browserTabCoordinatorRefreshControls];
         }]];
     }
-
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Input URL or Search with Google"
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(__unused UIAlertAction *action) {
-        [self showInputURLorSearchGoogle];
-    }]];
-
-    if (self.webview.request != nil && self.webview.request.URL.absoluteString.length > 0) {
-        [alertController addAction:[UIAlertAction actionWithTitle:@"Reload Page"
-                                                            style:UIAlertActionStyleDefault
-                                                          handler:^(__unused UIAlertAction *action) {
-            self.tabCoordinator.previousURL = @"";
-            [self.webview reload];
-        }]];
-    }
-
-    [alertController addAction:[UIAlertAction actionWithTitle:nil style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:alertController animated:YES completion:nil];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)showHintsAlert {
-    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Usage Guide"
-                                                                             message:@"Double press the touch area to switch between cursor & scroll mode.\nPress the touch area while in cursor mode to click.\nSingle tap to Menu button to Go Back, or Exit on root page.\nSingle tap the Play/Pause button to: Go Forward, Enter URL or Reload Page.\nDouble tap the Play/Pause to show the Advanced Menu with more options.\nUse the tabs icon in the top bar to open the tab overview."
-                                                                      preferredStyle:UIAlertControllerStyleAlert];
-
-    __weak typeof(self) weakSelf = self;
-    if (self.preferencesStore.dontShowHintsOnLaunch) {
-        [alertController addAction:[UIAlertAction actionWithTitle:@"Always Show On Launch"
-                                                            style:UIAlertActionStyleDestructive
-                                                          handler:^(__unused UIAlertAction *action) {
-            weakSelf.preferencesStore.dontShowHintsOnLaunch = NO;
-        }]];
-    } else {
-        [alertController addAction:[UIAlertAction actionWithTitle:@"Don't Show This Again"
-                                                            style:UIAlertActionStyleDestructive
-                                                          handler:^(__unused UIAlertAction *action) {
-            weakSelf.preferencesStore.dontShowHintsOnLaunch = YES;
-        }]];
-    }
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Dismiss"
-                                                        style:UIAlertActionStyleCancel
-                                                      handler:nil]];
-    [self presentViewController:alertController animated:YES completion:nil];
+    NSString *tips = @"Back opens or closes the toolbar. Hold Back for page history.\n"
+                     "Use the clickpad to move the pointer. Hold Select for page or link actions.\n"
+                     "Double-click Select to switch between scrolling and the pointer.\n"
+                     "In the tab strip, hold Select for tab options.\n"
+                     "Play/Pause controls page video. Use More → Video controls to seek.";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Remote controls" message:tips preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)browserHandlePrimaryAction {
@@ -427,19 +497,9 @@ static UIColor *kTextColor(void) {
 }
 
 - (NSArray<id<UIFocusEnvironment>> *)preferredFocusEnvironments {
-    if (self.topBarFocusActive) {
-        UIView *preferredFocusItem = [self.topMenuView preferredFocusItem];
-        if (preferredFocusItem != nil) {
-            return @[preferredFocusItem];
-        }
-    }
+    if (self.topBarFocusActive && self.tvBar.preferredItem) return @[self.tvBar.preferredItem];
+    if (!self.homeView.hidden && self.homeView.preferredItem) return @[self.homeView.preferredItem];
     return [super preferredFocusEnvironments];
-}
-
-#pragma mark - BrowserTopBarViewDelegate
-
-- (void)browserTopBarView:(__unused BrowserTopBarView *)topBarView didTriggerAction:(BrowserTopBarAction)action {
-    [self performTopBarAction:action];
 }
 
 #pragma mark - BrowserMenuCoordinatorHost
@@ -463,10 +523,6 @@ static UIColor *kTextColor(void) {
 - (void)setBrowserTextFontSize:(NSUInteger)browserTextFontSize {
     self.viewModel.textFontSize = browserTextFontSize;
     self.preferencesStore.textFontSize = self.viewModel.textFontSize;
-}
-
-- (BOOL)browserTopMenuShowing {
-    return self.viewModel.topNavigationBarVisible;
 }
 
 - (BOOL)browserFullscreenVideoPlaybackEnabled {
@@ -499,19 +555,6 @@ static UIColor *kTextColor(void) {
 
 - (void)browserCreateNewTabLoadingHomePage:(BOOL)loadHomePage {
     [self.tabCoordinator createNewTabLoadingHomePage:loadHomePage];
-}
-
-- (void)browserHideTopNav {
-    [self deactivateTopBarFocusMode];
-    self.viewModel.topNavigationBarVisible = NO;
-    self.preferencesStore.topNavigationBarVisible = NO;
-    [self.tabCoordinator setTopNavigationVisible:NO];
-}
-
-- (void)browserShowTopNav {
-    self.viewModel.topNavigationBarVisible = YES;
-    self.preferencesStore.topNavigationBarVisible = YES;
-    [self.tabCoordinator setTopNavigationVisible:YES];
 }
 
 - (void)browserUpdateTextFontSize {
@@ -620,18 +663,6 @@ static UIColor *kTextColor(void) {
     return self.topBarFocusActive;
 }
 
-- (BOOL)browserRemoteInputControllerCanActivateTopBarFocus {
-    return [self canActivateTopBarFocusMode];
-}
-
-- (void)browserRemoteInputControllerActivateTopBarFocus {
-    [self activateTopBarFocusMode];
-}
-
-- (void)browserRemoteInputControllerDeactivateTopBarFocus {
-    [self deactivateTopBarFocusMode];
-}
-
 - (BOOL)browserRemoteInputControllerTabOverviewVisible {
     return self.tabOverviewController.visible;
 }
@@ -657,31 +688,97 @@ static UIColor *kTextColor(void) {
 }
 
 - (void)browserRemoteInputControllerHandleMenuPress {
-    UIAlertController *alertController = (UIAlertController *)self.presentedViewController;
-    if (alertController != nil) {
-        [self.presentedViewController dismissViewControllerAnimated:YES completion:nil];
-    } else if (self.webview.canGoBack) {
-        [self.webview goBack];
+    if (self.videoMode) {
+        self.videoMode = NO;
+        [self.webview stringByEvaluatingJavaScriptFromString:@"if(document.fullscreenElement) document.exitFullscreen()"];
+        [self.remoteInputController refreshInteractionState];
+    } else if (self.topBarFocusActive) {
+        [self deactivateTopBarFocusMode];
+    } else if (!self.remoteInputController.cursorModeEnabled && self.homeView.hidden) {
+        [self.remoteInputController setCursorModeEnabled:YES];
     } else {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Exit App?"
-                                                                       message:nil
-                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Exit"
-                                                  style:UIAlertActionStyleDestructive
-                                                handler:^(__unused UIAlertAction *action) {
-            exit(EXIT_SUCCESS);
+        [self activateTopBarFocusMode];
+    }
+}
+
+- (void)browserRemoteInputControllerHandleLongMenuPress {
+    if (self.videoMode) {
+        [self browserRemoteInputControllerHandleMenuPress];
+        return;
+    }
+    [self deactivateTopBarFocusMode];
+    if (self.webview.canGoBack) [self.webview goBack];
+    else [self activateTopBarFocusMode];
+}
+
+- (BOOL)browserRemoteInputControllerHomeActive {
+    return !self.homeView.hidden;
+}
+
+- (BOOL)browserRemoteInputControllerVideoActive {
+    return self.videoMode;
+}
+
+- (void)browserRemoteInputControllerHandleContextPress {
+    NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:self.browserDOMPointForCursor webView:self.webview];
+    NSURL *url = [NSURL URLWithString:link[@"href"] ?: @""];
+    BOOL isLink = url.host.length && [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:isLink ? url.host : @"Page actions"
+                                                                 message:isLink ? url.absoluteString : self.webview.title
+                                                          preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) host = self;
+    void (^add)(NSString *, dispatch_block_t) = ^(NSString *title, dispatch_block_t block) {
+        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            dispatch_async(dispatch_get_main_queue(), block);
         }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Dismiss" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+    };
+    if (isLink) {
+        add(@"Open link", ^{ [host performTVAction:@"open" value:url.absoluteString tab:NSNotFound]; });
+        add(@"Open in new tab", ^{ [host performTVAction:@"openNew" value:url.absoluteString tab:NSNotFound]; });
+        add(@"Download link", ^{ [host showDownloads:url]; });
+    }
+    add(@"Scroll mode", ^{ [host.remoteInputController setCursorModeEnabled:NO]; });
+    add(@"Page videos", ^{ [host.media showVideosInWebView:host.webview from:host]; });
+    add(@"Find in page", ^{ [host showSearch:YES]; });
+    add(@"Toolbar", ^{ [host activateTopBarFocusMode]; });
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)enterVideoMode {
+    [self deactivateTopBarFocusMode];
+    if (![self.media hasVideoInWebView:self.webview]) {
+        [self.media showVideosInWebView:self.webview from:self];
+        return;
+    }
+    self.videoMode = YES;
+    [self.remoteInputController refreshInteractionState];
+    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(140, CGRectGetHeight(self.view.bounds) - 165, CGRectGetWidth(self.view.bounds) - 280, 78)];
+    hint.backgroundColor = [UIColor colorWithWhite:0.09 alpha:0.92];
+    hint.textColor = UIColor.whiteColor;
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.font = [UIFont systemFontOfSize:28 weight:UIFontWeightMedium];
+    hint.text = @"Select   Play / Pause      ← →   Skip 10s      ↑   Full screen      ↓   Mute      Back   Exit controls";
+    hint.layer.cornerRadius = 18;
+    hint.clipsToBounds = YES;
+    [self.view addSubview:hint];
+    [UIView animateWithDuration:0.4 delay:4 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        hint.alpha = 0;
+    } completion:^(__unused BOOL finished) { [hint removeFromSuperview]; }];
+}
+
+- (void)browserRemoteInputControllerHandleVideoPress:(UIPressType)type {
+    if (![self.media controlVideoInWebView:self.webview press:type]) {
+        self.videoMode = NO;
+        [self.remoteInputController refreshInteractionState];
     }
 }
 
 - (void)browserRemoteInputControllerHandlePlayPausePress {
-    UIAlertController *alertController = (UIAlertController *)self.presentedViewController;
-    if (alertController != nil) {
-        [self.presentedViewController dismissViewControllerAnimated:YES completion:nil];
-    } else {
-        [self requestURLorSearchInput];
+    if (self.videoMode) {
+        [self browserRemoteInputControllerHandleVideoPress:UIPressTypePlayPause];
+    } else if (![self.media controlVideoInWebView:self.webview press:UIPressTypePlayPause]) {
+        [self browserRemoteInputControllerHandleMenuPress];
     }
 }
 
@@ -711,9 +808,15 @@ static UIColor *kTextColor(void) {
 
 #pragma mark - BrowserWebViewDelegate
 
+- (void)webView:(id)webView offerDownload:(NSURL *)url {
+    if (webView == self.webview && !self.presentedViewController) {
+        [self browserTabCoordinatorRefreshControls];
+        [self showDownloads:url];
+    }
+}
+
 - (BOOL)webView:(id)webView shouldCreateNewTabWithRequest:(NSURLRequest *)request navigationType:(NSInteger)navigationType {
-    (void)webView;
-    (void)navigationType;
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"TVBlockPopups"] && navigationType != 0) return NO;
     return [self.tabCoordinator createNewTabWithRequest:request];
 }
 
@@ -725,10 +828,19 @@ static UIColor *kTextColor(void) {
 
 - (void)webViewDidStartLoad:(id)webView {
     [self.tabCoordinator webViewDidStartLoad:webView];
+    if (webView == self.webview) {
+        self.videoMode = NO;
+        [self browserTabCoordinatorRefreshControls];
+    }
 }
 
 - (void)webViewDidFinishLoad:(id)webView {
     [self.tabCoordinator webViewDidFinishLoad:webView];
+    [self browserTabCoordinatorRefreshControls];
+    if ((NSUInteger)self.previewIndex < self.viewModel.tabs.count &&
+        self.viewModel.tabs[self.previewIndex] == [self.tabCoordinator tabForWebView:webView]) {
+        [self previewTab:self.previewIndex];
+    }
     if (self.tabOverviewController.visible) {
         BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
         NSInteger tabIndex = tab != nil ? [self.viewModel.tabs indexOfObject:tab] : NSNotFound;
@@ -760,9 +872,7 @@ static UIColor *kTextColor(void) {
         return;
     }
 
-    if (tab == self.tabCoordinator.activeTab) {
-        [self.topMenuView.loadingSpinner stopAnimating];
-    }
+    [self browserTabCoordinatorRefreshControls];
     if (tab != self.tabCoordinator.activeTab) {
         return;
     }
@@ -770,15 +880,16 @@ static UIColor *kTextColor(void) {
         return;
     }
 
+    if (self.presentedViewController) return;
     UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Could Not Load Webpage"
                                                                              message:error.localizedDescription
                                                                       preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     if (tab.requestURL.length > 1) {
-        [alertController addAction:[UIAlertAction actionWithTitle:@"Google This Page"
+        [alertController addAction:[UIAlertAction actionWithTitle:@"Search for This Address"
                                                             style:UIAlertActionStyleDefault
                                                           handler:^(__unused UIAlertAction *action) {
-            NSURLRequest *searchRequest = [weakSelf.navigationService googleSearchRequestForFailedRequestURLString:tab.requestURL];
+            NSURLRequest *searchRequest = [weakSelf.navigationService searchRequestForFailedRequestURLString:tab.requestURL];
             if (searchRequest != nil) {
                 [weakSelf.webview loadRequest:searchRequest];
             }
@@ -795,7 +906,7 @@ static UIColor *kTextColor(void) {
         [alertController addAction:[UIAlertAction actionWithTitle:@"Enter a URL or Search"
                                                             style:UIAlertActionStyleDefault
                                                           handler:^(__unused UIAlertAction *action) {
-            [weakSelf requestURLorSearchInput];
+            [weakSelf showSearch:NO];
         }]];
     }
     [alertController addAction:[UIAlertAction actionWithTitle:nil style:UIAlertActionStyleCancel handler:nil]];
@@ -807,6 +918,11 @@ static UIColor *kTextColor(void) {
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     [self.remoteInputController handlePressesBegan:presses withEvent:event];
     [super pressesBegan:presses withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self.remoteInputController cancelHeldPress];
+    [super pressesCancelled:presses withEvent:event];
 }
 
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {

@@ -21,10 +21,15 @@
 		9675E1FF20857AEF00A4A84A /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9675E1FE20857AEF00A4A84A /* UIKit.framework */; };
 		A1B49A482D67F2B3001D58A1 /* BrowserTabViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A472D67F2B3001D58A1 /* BrowserTabViewModel.m */; };
 		A1B49A4B2D67F2C3001D58A1 /* BrowserViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A4A2D67F2C3001D58A1 /* BrowserViewModel.m */; };
+		D9B0004B2D67F2C3001D58A1 /* BrowserTVBar.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0004A2D67F2C3001D58A1 /* BrowserTVBar.m */; };
+		D9B0014B2D67F2C3001D58A1 /* BrowserTVPanel.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0014A2D67F2C3001D58A1 /* BrowserTVPanel.m */; };
+		D9B0024B2D67F2C3001D58A1 /* BrowserTVSearch.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0024A2D67F2C3001D58A1 /* BrowserTVSearch.m */; };
+		D9B0034B2D67F2C3001D58A1 /* BrowserTVHome.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0034A2D67F2C3001D58A1 /* BrowserTVHome.m */; };
+		D9B0044B2D67F2C3001D58A1 /* BrowserDownloads.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0044A2D67F2C3001D58A1 /* BrowserDownloads.m */; };
+		D9B0054B2D67F2C3001D58A1 /* BrowserTVMedia.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0054A2D67F2C3001D58A1 /* BrowserTVMedia.m */; };
 		A1B49A4E2D680900001D58A1 /* BrowserNavigationService.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A4D2D680900001D58A1 /* BrowserNavigationService.m */; };
 		A1B49A552D68143D001D58A1 /* BrowserMenuCoordinator.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A542D68143D001D58A1 /* BrowserMenuCoordinator.m */; };
 		A1B49A582D6828D4001D58A1 /* BrowserSessionStore.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A572D6828D4001D58A1 /* BrowserSessionStore.m */; };
-		A1B49A5B2D684000001D58A1 /* BrowserTopBarView.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A5A2D684000001D58A1 /* BrowserTopBarView.m */; };
 		A1B49A5D2D69F100001D58A1 /* WebCoreNSURLSessionTaskTransactionMetrics+AddPrivacyStance.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A5C2D69F100001D58A1 /* WebCoreNSURLSessionTaskTransactionMetrics+AddPrivacyStance.m */; };
 		A1B49A5F2D69F900001D58A1 /* WebAVPlayerViewController+FullscreenSubviewHack.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A5E2D69F900001D58A1 /* WebAVPlayerViewController+FullscreenSubviewHack.m */; };
 		A1B49A612D6A1000001D58A1 /* BrowserWKWebViewProofOfConceptViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A602D6A1000001D58A1 /* BrowserWKWebViewProofOfConceptViewController.m */; };
@@ -46,6 +51,7 @@
 		B002B86D1BAE420500C744AF /* ViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = B002B86C1BAE420500C744AF /* ViewController.m */; };
 		B002B8701BAE420500C744AF /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = B002B86E1BAE420500C744AF /* Main.storyboard */; };
 		B002B8721BAE420500C744AF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B002B8711BAE420500C744AF /* Assets.xcassets */; };
+		FCFA00000000000000000001 /* BrowserRemoteTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000002 /* BrowserRemoteTests.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -64,15 +70,25 @@
 		A1B49A462D67F2B3001D58A1 /* BrowserTabViewModel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTabViewModel.h; sourceTree = "<group>"; };
 		A1B49A472D67F2B3001D58A1 /* BrowserTabViewModel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTabViewModel.m; sourceTree = "<group>"; };
 		A1B49A492D67F2C3001D58A1 /* BrowserViewModel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserViewModel.h; sourceTree = "<group>"; };
+		D9B000492D67F2C3001D58A1 /* BrowserTVBar.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTVBar.h; sourceTree = "<group>"; };
+		D9B001492D67F2C3001D58A1 /* BrowserTVPanel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTVPanel.h; sourceTree = "<group>"; };
+		D9B002492D67F2C3001D58A1 /* BrowserTVSearch.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTVSearch.h; sourceTree = "<group>"; };
+		D9B003492D67F2C3001D58A1 /* BrowserTVHome.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTVHome.h; sourceTree = "<group>"; };
+		D9B004492D67F2C3001D58A1 /* BrowserDownloads.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserDownloads.h; sourceTree = "<group>"; };
+		D9B005492D67F2C3001D58A1 /* BrowserTVMedia.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTVMedia.h; sourceTree = "<group>"; };
 		A1B49A4A2D67F2C3001D58A1 /* BrowserViewModel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserViewModel.m; sourceTree = "<group>"; };
+		D9B0004A2D67F2C3001D58A1 /* BrowserTVBar.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTVBar.m; sourceTree = "<group>"; };
+		D9B0014A2D67F2C3001D58A1 /* BrowserTVPanel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTVPanel.m; sourceTree = "<group>"; };
+		D9B0024A2D67F2C3001D58A1 /* BrowserTVSearch.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTVSearch.m; sourceTree = "<group>"; };
+		D9B0034A2D67F2C3001D58A1 /* BrowserTVHome.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTVHome.m; sourceTree = "<group>"; };
+		D9B0044A2D67F2C3001D58A1 /* BrowserDownloads.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserDownloads.m; sourceTree = "<group>"; };
+		D9B0054A2D67F2C3001D58A1 /* BrowserTVMedia.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTVMedia.m; sourceTree = "<group>"; };
 		A1B49A4C2D680900001D58A1 /* BrowserNavigationService.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserNavigationService.h; sourceTree = "<group>"; };
 		A1B49A4D2D680900001D58A1 /* BrowserNavigationService.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserNavigationService.m; sourceTree = "<group>"; };
 		A1B49A532D68143D001D58A1 /* BrowserMenuCoordinator.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserMenuCoordinator.h; sourceTree = "<group>"; };
 		A1B49A542D68143D001D58A1 /* BrowserMenuCoordinator.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserMenuCoordinator.m; sourceTree = "<group>"; };
 		A1B49A562D6828D4001D58A1 /* BrowserSessionStore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserSessionStore.h; sourceTree = "<group>"; };
 		A1B49A572D6828D4001D58A1 /* BrowserSessionStore.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserSessionStore.m; sourceTree = "<group>"; };
-		A1B49A592D684000001D58A1 /* BrowserTopBarView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTopBarView.h; sourceTree = "<group>"; };
-		A1B49A5A2D684000001D58A1 /* BrowserTopBarView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTopBarView.m; sourceTree = "<group>"; };
 		A1B49A5C2D69F100001D58A1 /* WebCoreNSURLSessionTaskTransactionMetrics+AddPrivacyStance.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "WebCoreNSURLSessionTaskTransactionMetrics+AddPrivacyStance.m"; sourceTree = "<group>"; };
 		A1B49A5E2D69F900001D58A1 /* WebAVPlayerViewController+FullscreenSubviewHack.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "WebAVPlayerViewController+FullscreenSubviewHack.m"; sourceTree = "<group>"; };
 		A1B49A602D6A1000001D58A1 /* BrowserWKWebViewProofOfConceptViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserWKWebViewProofOfConceptViewController.m; sourceTree = "<group>"; };
@@ -110,6 +126,8 @@
 		B002B8711BAE420500C744AF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B002B8731BAE420500C744AF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B0F6B4611BAEBF9900E2F26B /* ../README.mdown */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = net.daringfireball.markdown; path = ../README.mdown; sourceTree = "<group>"; };
+		FCFA00000000000000000002 /* BrowserRemoteTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserRemoteTests.m; sourceTree = "<group>"; };
+		FCFA00000000000000000003 /* BrowserUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = BrowserUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -225,6 +243,12 @@
 		A1B49A7E2D6D0000001D58A1 /* Controllers */ = {
 			isa = PBXGroup;
 			children = (
+				D9B001492D67F2C3001D58A1 /* BrowserTVPanel.h */,
+				D9B0014A2D67F2C3001D58A1 /* BrowserTVPanel.m */,
+				D9B002492D67F2C3001D58A1 /* BrowserTVSearch.h */,
+				D9B0024A2D67F2C3001D58A1 /* BrowserTVSearch.m */,
+				D9B004492D67F2C3001D58A1 /* BrowserDownloads.h */,
+				D9B0044A2D67F2C3001D58A1 /* BrowserDownloads.m */,
 				B002B86B1BAE420500C744AF /* ViewController.h */,
 				B002B86C1BAE420500C744AF /* ViewController.m */,
 				A1B49A692D6B1000001D58A1 /* BrowserNativeVideoPlayerViewController.h */,
@@ -237,8 +261,10 @@
 		A1B49A7F2D6D0000001D58A1 /* Views */ = {
 			isa = PBXGroup;
 			children = (
-				A1B49A592D684000001D58A1 /* BrowserTopBarView.h */,
-				A1B49A5A2D684000001D58A1 /* BrowserTopBarView.m */,
+				D9B000492D67F2C3001D58A1 /* BrowserTVBar.h */,
+				D9B0004A2D67F2C3001D58A1 /* BrowserTVBar.m */,
+				D9B003492D67F2C3001D58A1 /* BrowserTVHome.h */,
+				D9B0034A2D67F2C3001D58A1 /* BrowserTVHome.m */,
 				A1B49A642D6A3900001D58A1 /* BrowserWebView.h */,
 				A1B49A622D6A3800001D58A1 /* BrowserWebView.m */,
 			);
@@ -248,6 +274,8 @@
 		A1B49A802D6D0000001D58A1 /* Video */ = {
 			isa = PBXGroup;
 			children = (
+				D9B005492D67F2C3001D58A1 /* BrowserTVMedia.h */,
+				D9B0054A2D67F2C3001D58A1 /* BrowserTVMedia.m */,
 				A1B49A752D6C1000001D58A1 /* BrowserNativeVideoAssetLoader.h */,
 				A1B49A732D6C1000001D58A1 /* BrowserNativeVideoAssetLoader.m */,
 				A1B49A702D6B7000001D58A1 /* BrowserYouTubeExtractor.h */,
@@ -272,6 +300,7 @@
 			children = (
 				B0F6B4611BAEBF9900E2F26B /* ../README.mdown */,
 				B002B8641BAE420500C744AF /* Browser */,
+				FCFA00000000000000000002 /* BrowserRemoteTests.m */,
 				B002B8631BAE420500C744AF /* Products */,
 				9675E1FA20855F6500A4A84A /* Frameworks */,
 			);
@@ -281,6 +310,7 @@
 			isa = PBXGroup;
 			children = (
 				B002B8621BAE420500C744AF /* Browser.app */,
+				FCFA00000000000000000003 /* BrowserUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -315,6 +345,24 @@
 		};
 /* End PBXGroup section */
 
+/* Begin PBXContainerItemProxy section */
+		FCFA00000000000000000005 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B002B85A1BAE420500C744AF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B002B8611BAE420500C744AF;
+			remoteInfo = Browser;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		FCFA00000000000000000006 = {
+			isa = PBXTargetDependency;
+			target = B002B8611BAE420500C744AF /* Browser */;
+			targetProxy = FCFA00000000000000000005;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin PBXNativeTarget section */
 		B002B8611BAE420500C744AF /* Browser */ = {
 			isa = PBXNativeTarget;
@@ -334,6 +382,19 @@
 			productReference = B002B8621BAE420500C744AF /* Browser.app */;
 			productType = "com.apple.product-type.application";
 		};
+		FCFA00000000000000000011 /* BrowserUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FCFA00000000000000000007;
+			buildPhases = (
+				FCFA00000000000000000004 /* Sources */,
+			);
+			buildRules = ();
+			dependencies = (FCFA00000000000000000006,);
+			name = BrowserUITests;
+			productName = BrowserUITests;
+			productReference = FCFA00000000000000000003 /* BrowserUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -344,6 +405,9 @@
 				LastUpgradeCheck = 2620;
 				ORGANIZATIONNAME = "High Caffeine Content";
 				TargetAttributes = {
+					FCFA00000000000000000011 = {
+						TestTargetID = B002B8611BAE420500C744AF;
+					};
 					B002B8611BAE420500C744AF = {
 						CreatedOnToolsVersion = 7.1;
 					};
@@ -363,6 +427,7 @@
 			projectRoot = "";
 			targets = (
 				B002B8611BAE420500C744AF /* Browser */,
+				FCFA00000000000000000011 /* BrowserUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -421,7 +486,6 @@
 				A1B49A4E2D680900001D58A1 /* BrowserNavigationService.m in Sources */,
 				A1B49A892D700000001D58A1 /* BrowserPreferencesStore.m in Sources */,
 				A1B49A582D6828D4001D58A1 /* BrowserSessionStore.m in Sources */,
-				A1B49A5B2D684000001D58A1 /* BrowserTopBarView.m in Sources */,
 				A1B49A6C2D6B1000001D58A1 /* BrowserNativeVideoPlayerViewController.m in Sources */,
 				A1B49A722D6B7000001D58A1 /* BrowserYouTubeExtractor.m in Sources */,
 				A1B49A742D6C1000001D58A1 /* BrowserNativeVideoAssetLoader.m in Sources */,
@@ -432,9 +496,23 @@
 				A1B49A5F2D69F900001D58A1 /* WebAVPlayerViewController+FullscreenSubviewHack.m in Sources */,
 				A1B49A5D2D69F100001D58A1 /* WebCoreNSURLSessionTaskTransactionMetrics+AddPrivacyStance.m in Sources */,
 				A1B49A4B2D67F2C3001D58A1 /* BrowserViewModel.m in Sources */,
+				D9B0004B2D67F2C3001D58A1 /* BrowserTVBar.m in Sources */,
+				D9B0014B2D67F2C3001D58A1 /* BrowserTVPanel.m in Sources */,
+				D9B0024B2D67F2C3001D58A1 /* BrowserTVSearch.m in Sources */,
+				D9B0034B2D67F2C3001D58A1 /* BrowserTVHome.m in Sources */,
+				D9B0044B2D67F2C3001D58A1 /* BrowserDownloads.m in Sources */,
+				D9B0054B2D67F2C3001D58A1 /* BrowserTVMedia.m in Sources */,
 				B002B86D1BAE420500C744AF /* ViewController.m in Sources */,
 				B002B86A1BAE420500C744AF /* AppDelegate.m in Sources */,
 				B002B8671BAE420500C744AF /* main.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FCFA00000000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FCFA00000000000000000001 /* BrowserRemoteTests.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -580,7 +658,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 2.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.jva.tvbrowser;
+				PRODUCT_BUNDLE_IDENTIFIER = com.hhq365.tvbro;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SCAN_ALL_SOURCE_FILES_FOR_INCLUDES = NO;
 				TVOS_DEPLOYMENT_TARGET = 15.6;
@@ -605,9 +683,37 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 2.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.jva.tvbrowser;
+				PRODUCT_BUNDLE_IDENTIFIER = com.hhq365.tvbro;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SCAN_ALL_SOURCE_FILES_FOR_INCLUDES = NO;
+				TVOS_DEPLOYMENT_TARGET = 15.6;
+			};
+			name = Release;
+		};
+		FCFA00000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.hhq365.tvbro.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = Browser;
+				TVOS_DEPLOYMENT_TARGET = 15.6;
+			};
+			name = Debug;
+		};
+		FCFA00000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.hhq365.tvbro.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = Browser;
 				TVOS_DEPLOYMENT_TARGET = 15.6;
 			};
 			name = Release;
@@ -629,6 +735,15 @@
 			buildConfigurations = (
 				B002B8771BAE420500C744AF /* Debug */,
 				B002B8781BAE420500C744AF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FCFA00000000000000000007 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FCFA00000000000000000008 /* Debug */,
+				FCFA00000000000000000009 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
