@@ -20,6 +20,7 @@
 		9675E1FC20855F6500A4A84A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9675E1FB20855F6500A4A84A /* Foundation.framework */; };
 		9675E1FF20857AEF00A4A84A /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9675E1FE20857AEF00A4A84A /* UIKit.framework */; };
 		A1B49A482D67F2B3001D58A1 /* BrowserTabViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A472D67F2B3001D58A1 /* BrowserTabViewModel.m */; };
+		47FAC0DE1010010101010103 /* BrowserTabIconLoader.m in Sources */ = {isa = PBXBuildFile; fileRef = 47FAC0DE1010010101010102 /* BrowserTabIconLoader.m */; };
 		A1B49A4B2D67F2C3001D58A1 /* BrowserViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A4A2D67F2C3001D58A1 /* BrowserViewModel.m */; };
 		D9B0004B2D67F2C3001D58A1 /* BrowserTVBar.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0004A2D67F2C3001D58A1 /* BrowserTVBar.m */; };
 		D9B0014B2D67F2C3001D58A1 /* BrowserTVPanel.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0014A2D67F2C3001D58A1 /* BrowserTVPanel.m */; };
@@ -76,6 +77,8 @@
 		9675E1FE20857AEF00A4A84A /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		A1B49A462D67F2B3001D58A1 /* BrowserTabViewModel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTabViewModel.h; sourceTree = "<group>"; };
 		A1B49A472D67F2B3001D58A1 /* BrowserTabViewModel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTabViewModel.m; sourceTree = "<group>"; };
+		47FAC0DE1010010101010101 /* BrowserTabIconLoader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTabIconLoader.h; sourceTree = "<group>"; };
+		47FAC0DE1010010101010102 /* BrowserTabIconLoader.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTabIconLoader.m; sourceTree = "<group>"; };
 		A1B49A492D67F2C3001D58A1 /* BrowserViewModel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserViewModel.h; sourceTree = "<group>"; };
 		D9B000492D67F2C3001D58A1 /* BrowserTVBar.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTVBar.h; sourceTree = "<group>"; };
 		D9B001492D67F2C3001D58A1 /* BrowserTVPanel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserTVPanel.h; sourceTree = "<group>"; };
@@ -199,6 +202,8 @@
 			children = (
 				A1B49A462D67F2B3001D58A1 /* BrowserTabViewModel.h */,
 				A1B49A472D67F2B3001D58A1 /* BrowserTabViewModel.m */,
+				47FAC0DE1010010101010101 /* BrowserTabIconLoader.h */,
+				47FAC0DE1010010101010102 /* BrowserTabIconLoader.m */,
 			);
 			name = Models;
 			sourceTree = "<group>";
@@ -502,6 +507,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1B49A482D67F2B3001D58A1 /* BrowserTabViewModel.m in Sources */,
+				47FAC0DE1010010101010103 /* BrowserTabIconLoader.m in Sources */,
 				A1B49A552D68143D001D58A1 /* BrowserMenuCoordinator.m in Sources */,
 				A1B49A922D700030001D58A1 /* BrowserPageActionCoordinator.m in Sources */,
 				A1B49A952D700040001D58A1 /* BrowserRemoteInputController.m in Sources */,

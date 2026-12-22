@@ -285,6 +285,8 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     if (self.topBarFocusActive || self.presentedViewController || self.tabOverviewController.visible) return;
     [self exitVideoMode];
     self.topBarFocusActive = YES;
+    // A page can replace its icon without a navigation.
+    if (!self.webview.isLoading) [self refreshTabIcon:self.webview];
     [self browserTabCoordinatorRefreshControls];
     [self.tvBar prepareToOpen];
     [self.view bringSubviewToFront:self.tvBar];
@@ -917,9 +919,30 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     if (webView == self.webview) [self.tvBar updateBlockedAdCount:webView.blockedAdCount];
 }
 
+- (void)refreshTabIcon:(BrowserWebView *)webView {
+    NSURL *page = webView.pageURL;
+    BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
+    if (!tab || !page) return;
+    __weak BrowserTabViewModel *weakTab = tab;
+    __weak BrowserTVBar *bar = self.tvBar;
+    dispatch_block_t changed = ^{
+        if (weakTab) [bar updateIconForTab:weakTab];
+    };
+    // Clear the previous site's icon as soon as the new page commits.
+    [tab updateIconForPage:page declaredURL:nil onChange:changed];
+    if (webView.isLoading || !page.host.length) return;
+    __weak BrowserWebView *source = webView;
+    [webView resolvePageIconURL:^(NSURL *url) {
+        if (url && [source.pageURL isEqual:page]) {
+            [weakTab updateIconForPage:page declaredURL:url onChange:changed];
+        }
+    }];
+}
+
 - (void)webViewDidChangePageURL:(BrowserWebView *)webView {
     BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
     if (!tab) return;
+    [self refreshTabIcon:webView];
     NSURLRequest *request = BrowserYouTubePlayerRequest(webView.pageURL, NSBundle.mainBundle.bundleIdentifier);
     if (!request && !webView.youTubePlayer) return;
     if (webView.youTubePlayer && ![webView.youTubePlayer.request.URL isEqual:request.URL]) {
@@ -932,6 +955,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
 - (void)webViewDidFinishLoad:(id)webView {
     [self.tabCoordinator webViewDidFinishLoad:webView];
+    [self refreshTabIcon:webView];
     [self browserTabCoordinatorRefreshControls];
     if ((NSUInteger)self.previewIndex < self.viewModel.tabs.count &&
         self.viewModel.tabs[self.previewIndex] == [self.tabCoordinator tabForWebView:webView]) {

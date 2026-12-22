@@ -109,6 +109,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 @property (nonatomic) NSArray<NSArray<NSString *> *> *groups;
 @property (nonatomic) NSArray<BrowserTabViewModel *> *tabs;
 @property (nonatomic) NSArray<BrowserTVButton *> *tabButtons;
+@property (nonatomic) UIImage *fallbackIcon;
 @property (nonatomic) UIActivityIndicatorView *spinner;
 @property (nonatomic) UIFocusGuide *stripGuide;
 @property (nonatomic) NSLayoutConstraint *stripGuideStart;
@@ -276,8 +277,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     button.divider.hidden = YES;
     [button addSubview:button.divider];
     if (icon.length) {
-        BOOL tab = [action isEqualToString:@"tab"];
-        UIImageSymbolConfiguration *style = [UIImageSymbolConfiguration configurationWithPointSize:tab ? 26 : 34
+        UIImageSymbolConfiguration *style = [UIImageSymbolConfiguration configurationWithPointSize:34
                                                                                            weight:UIImageSymbolWeightMedium];
         [button setImage:[UIImage systemImageNamed:icon withConfiguration:style] forState:UIControlStateNormal];
     }
@@ -417,7 +417,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 }
 
 - (BrowserTVButton *)createTab {
-    BrowserTVButton *button = [self buttonForAction:@"tab" icon:@"globe" label:nil];
+    BrowserTVButton *button = [self buttonForAction:@"tab" icon:nil label:nil];
     button.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     button.imageView.contentMode = UIViewContentModeScaleAspectFit;
@@ -427,6 +427,14 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     hold.allowedPressTypes = @[@(UIPressTypeSelect)];
     [button addGestureRecognizer:hold];
     return button;
+}
+
+- (void)updateIconForTab:(BrowserTabViewModel *)tab {
+    NSUInteger index = [self.tabs indexOfObjectIdenticalTo:tab];
+    if (index >= self.tabButtons.count) return;
+    UIImage *icon = [tab.URLString isEqual:@"about:blank"] ? [UIImage imageNamed:@"TVBroHome"] : tab.siteIcon;
+    if (!self.fallbackIcon) self.fallbackIcon = [UIImage systemImageNamed:@"globe"];
+    [self.tabButtons[index] setImage:icon ?: self.fallbackIcon forState:UIControlStateNormal];
 }
 
 - (void)updateWithTabs:(NSArray<BrowserTabViewModel *> *)tabs
@@ -463,6 +471,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     self.tabs = tabs.copy;
     self.activeIndex = index;
     self.tabButtons = titles;
+    for (BrowserTabViewModel *tab in tabs) [self updateIconForTab:tab];
     self.buttons[@"closeTab"].accessibilityValue = (NSUInteger)index < titles.count ? self.activeTabButton.accessibilityLabel : nil;
     self.buttons[@"closeTab"].accessibilityHint = tabs.count > 1 ? @"Hold Select to close other tabs." : nil;
     self.stripGuide.preferredFocusEnvironments = @[self.activeTabButton];

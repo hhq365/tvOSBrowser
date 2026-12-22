@@ -23,6 +23,7 @@
             adBlocking:(BOOL)adBlocking
         blockedAdCount:(NSUInteger)count;
 - (void)updateBlockedAdCount:(NSUInteger)count;
+- (void)updateIconForTab:(BrowserTabViewModel *)tab;
 - (void)setBarsVisible:(BOOL)visible;
 - (void)prepareToOpen;
 - (void)focusTabs;

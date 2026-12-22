@@ -51,6 +51,33 @@
     [self waitForExpectationsWithTimeout:10 handler:nil];
 }
 
+- (NSString *)pageIconURLStringForView:(BrowserWebView *)view {
+    XCTestExpectation *resolved = [self expectationWithDescription:@"Page icon URL"];
+    __block NSString *value = nil;
+    [view resolvePageIconURL:^(NSURL *url) {
+        value = url.absoluteString;
+        [resolved fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    return value;
+}
+
+- (void)testPageIconFollowsRelativeLinksAndDynamicChanges {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    [self loadHTML:@"<link rel='icon' href='site.png'>" inView:tab url:@"https://example.org/news/story"];
+    XCTAssertEqualObjects([self pageIconURLStringForView:tab], @"https://example.org/news/site.png");
+    [tab stringByEvaluatingJavaScriptFromString:
+        @"document.head.innerHTML = \"<base href='/assets/'><link rel='shortcut icon' href='new.ico?v=2'>\""];
+    XCTAssertEqualObjects([self pageIconURLStringForView:tab], @"https://example.org/assets/new.ico?v=2");
+}
+
+- (void)testPageIconFallbackUsesPageOriginAndSkipsBlankTab {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    XCTAssertNil([self pageIconURLStringForView:tab]);
+    [self loadHTML:@"<base href='https://cdn.example.org/assets/'>" inView:tab url:@"https://example.org:8443/news/story"];
+    XCTAssertEqualObjects([self pageIconURLStringForView:tab], @"https://example.org:8443/favicon.ico");
+}
+
 - (void)loadPlayerFixture:(BrowserWebView *)view url:(NSString *)url {
     NSString *html = @"<!doctype html><ytd-ad-slot-renderer>Ad</ytd-ad-slot-renderer>"
         "<div id='movie_player'><video></video><button class='ytp-skip-ad-button' onclick='clicks++'>Skip</button></div>"

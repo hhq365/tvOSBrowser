@@ -31,6 +31,7 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 ## Browsing
 
 - Use Left and Right to move directly between tabs. Choose **+** for a new tab. Up to five tabs can stay open. Closing the last tab opens the home page.
+- Each tab shows the website's icon. TV Bro keeps a small copy with the saved tab and uses a globe if it cannot load the icon. The built-in home page uses the TV Bro logo.
 - Home shows saved and recent sites. An existing custom homepage takes precedence. Use **More → Settings → Reset home page** to restore the built-in page.
 - Choose the address bar to search or open a website. **Edit** fills in a suggestion. The microphone button opens the system keyboard directly. Hold the remote's Siri button to dictate where supported. Choose the search engine on the home page or in Settings.
 - The bottom toolbar has Close current tab, Back, Forward, Reload or Stop, page zoom, ad blocking, Full screen and Home. The **+** and **−** magnifiers adjust the active tab from 50% to 200% in steps of 10 percentage points. At 100% the page uses the usual fit setting. The YouTube player follows the video area as the page layout changes.

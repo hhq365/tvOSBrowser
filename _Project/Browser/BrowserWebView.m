@@ -890,6 +890,32 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     });
 }
 
+- (void)resolvePageIconURL:(void (^)(NSURL * _Nullable))completion {
+    // link.href resolves relative paths against <base>. The conventional
+    // fallback always belongs to the page origin, even with a CDN base.
+    NSString *script = @"(()=>{"
+        "if(!['http:','https:'].includes(location.protocol))return null;"
+        "let icon=null,best=-1;"
+        "for(const link of document.querySelectorAll('link[rel][href]')){"
+            "const rel=link.rel.toLowerCase().split(/\\s+/);"
+            "const standard=rel.includes('icon');"
+            "if(!standard&&!rel.includes('apple-touch-icon')&&!rel.includes('apple-touch-icon-precomposed'))continue;"
+            "if(!link.getAttribute('href').trim()||(link.media&&!matchMedia(link.media).matches))continue;"
+            "const url=link.href;"
+            "if(!/^https?:|^data:image\\//i.test(url)||url.length>131072)continue;"
+            "const svg=link.type==='image/svg+xml'||/\\.svg($|[?#])/i.test(url);"
+            "const size=parseInt(link.sizes.value)||0;"
+            "const score=svg?0:standard?(size>=64?4:size>=32?3:1):2;"
+            "if(score>best){best=score;icon=url;}"
+        "}"
+        "return icon||location.origin+'/favicon.ico';"
+    "})()";
+    [self evaluateJavaScript:script completion:^(id result) {
+        NSURL *url = [result isKindOfClass:NSString.class] ? [NSURL URLWithString:result] : nil;
+        completion(url.user || url.password ? nil : url);
+    }];
+}
+
 - (NSString *)stringByEvaluatingJavaScriptFromString:(NSString *)script {
     __block id evaluationResult = nil;
     __block BOOL finished = NO;
