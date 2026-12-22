@@ -1,4 +1,5 @@
 #import "BrowserWebView.h"
+#import "BrowserYouTubePlayerView.h"
 
 #import <dlfcn.h>
 #import <objc/message.h>
@@ -9,6 +10,9 @@ static NSString * const kBrowserWebViewConfigurationClassName = @"WKWebViewConfi
 static NSString * const kBrowserWebsiteDataStoreClassName = @"WKWebsiteDataStore";
 static NSString * const kBrowserUserContentControllerClassName = @"WKUserContentController";
 static NSString * const kBrowserUserScriptClassName = @"WKUserScript";
+static NSString * const kBrowserAdFilterOverrides = @"TVBlockAdsByHost";
+static NSString * const kBrowserAdRuleList = @"TVBrowserAdsV2";
+static char BrowserPageURLContext;
 
 static void BrowserEnsureWebKitRuntimeLoaded(void) {
     static dispatch_once_t onceToken;
@@ -445,17 +449,19 @@ static NSString *BrowserYouTubeRequestCaptureScript(void) {
     "})();";
 }
 
-static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
-    if (configuration == nil) {
-        return;
-    }
+static NSString *BrowserAdFilterHost(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return nil;
+    NSString *host = url.host.lowercaseString;
+    if ([host hasSuffix:@"."]) host = [host substringToIndex:host.length - 1];
+    if (!host.length) return nil;
+    // All supported YouTube links open the same www.youtube.com embed.
+    if ([@[@"www.youtube.com", @"m.youtube.com", @"youtu.be"] containsObject:host]) return @"youtube.com";
+    return host;
+}
 
+static id BrowserContentController(id configuration) {
     Class userContentControllerClass = NSClassFromString(kBrowserUserContentControllerClassName);
-    Class userScriptClass = NSClassFromString(kBrowserUserScriptClassName);
-    if (userContentControllerClass == Nil || userScriptClass == Nil) {
-        return;
-    }
-
     SEL userContentControllerGetter = NSSelectorFromString(@"userContentController");
     SEL setUserContentControllerSelector = NSSelectorFromString(@"setUserContentController:");
     id userContentController = nil;
@@ -463,11 +469,15 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
         userContentController = ((id (*)(id, SEL))objc_msgSend)(configuration, userContentControllerGetter);
     }
 
-    if (userContentController == nil && [configuration respondsToSelector:setUserContentControllerSelector]) {
+    if (!userContentController && userContentControllerClass && [configuration respondsToSelector:setUserContentControllerSelector]) {
         userContentController = ((id (*)(id, SEL))objc_msgSend)((id)userContentControllerClass, @selector(new));
         ((void (*)(id, SEL, id))objc_msgSend)(configuration, setUserContentControllerSelector, userContentController);
     }
+    return userContentController;
+}
 
+static void BrowserInstallUserScript(id userContentController, NSString *source, BOOL mainFrameOnly) {
+    Class userScriptClass = NSClassFromString(kBrowserUserScriptClassName);
     SEL addUserScriptSelector = NSSelectorFromString(@"addUserScript:");
     SEL userScriptInitializer = NSSelectorFromString(@"initWithSource:injectionTime:forMainFrameOnly:");
     if (userContentController == nil ||
@@ -477,10 +487,64 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     }
 
     id userScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
-    userScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(userScript, userScriptInitializer, BrowserYouTubeRequestCaptureScript(), 0, NO);
+    userScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(userScript, userScriptInitializer, source, 0, mainFrameOnly);
     if (userScript != nil) {
         ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, userScript);
     }
+}
+
+// The page can paint its unsupported player before the native embed gets its
+// first layout. Keep the slot measurable, including when YouTube replaces it.
+// This script only runs in the browsing tab, never in the playback web view.
+static NSString *BrowserYouTubeWatchCoverScript(void) {
+    return @"(()=>{"
+        "if(!['https://www.youtube.com','https://youtube.com','https://m.youtube.com'].includes(location.origin))return;"
+        "const style=document.createElement('style');"
+        "style.textContent='#movie_player{opacity:0!important;pointer-events:none!important;transition:none!important}"
+                           "#player-api,#player-container-inner,#player-container-id,ytd-player{background-color:black!important}';"
+        "let current,timeout,expired=false;"
+        "function update(attached=false){"
+            "const url=new URL(location.href),ids=url.searchParams.getAll('v');"
+            "const id=!url.username && !url.password && url.pathname==='/watch' && ids.length===1 && /^[a-zA-Z0-9_-]{11}$/.test(ids[0]) ? ids[0] : null;"
+            "if(id!==current){"
+                "clearTimeout(timeout);current=id;expired=false;"
+                "if(!id){style.remove();return;}"
+                // If no player can take over, leave the original page usable.
+                "timeout=setTimeout(()=>{expired=true;style.remove()},10000);"
+            "}"
+            "if(!id)return;"
+            "if(attached){clearTimeout(timeout);expired=false;}"
+            "if(!expired && !style.isConnected && document.documentElement)document.documentElement.append(style);"
+        "}"
+        "window[Symbol.for('com.hhq365.tvbro.watchCover')]=update;"
+        "addEventListener('pageshow',()=>update());"
+        "addEventListener('yt-navigate-finish',()=>update());"
+        "update();"
+    "})()";
+}
+
+// Only activate YouTube's own skip button once it can be clicked.
+// Media events also cover later ad breaks.
+static NSString *BrowserYouTubeSkipAdScript(void) {
+    return @"(() => {"
+        "if (location.origin !== 'https://www.youtube.com' || !location.pathname.startsWith('/embed/')) return;"
+        "let previous;"
+        "document.addEventListener('timeupdate', event => {"
+            "if (!(event.target instanceof HTMLVideoElement)) return;"
+            "const player = event.target.closest('#movie_player.ad-showing');"
+            "if (!player) { previous = null; return; }"
+            "const buttons = player.querySelectorAll('button.ytp-skip-ad-button, button.ytp-ad-skip-button-modern, button.ytp-ad-skip-button');"
+            "for (const button of buttons) {"
+                "if (button.matches(':disabled') || button.closest('[hidden],[aria-hidden=true],[aria-disabled=true]')) continue;"
+                "if (button.checkVisibility ? !button.checkVisibility({checkOpacity:true}) : getComputedStyle(button).opacity === '0') continue;"
+                "const r = button.getBoundingClientRect();"
+                "if (!r.width || !r.height || !button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2))) continue;"
+                "if (button !== previous) { previous = button; button.click(); }"
+                "return;"
+            "}"
+            "previous = null;"
+        "}, true);"
+    "})();";
 }
 
 @interface BrowserWebView ()
@@ -488,11 +552,17 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @property (nullable, nonatomic, strong) id runtimeWebView;
 @property (nonatomic) id contentController;
 @property (nonatomic) id adRules;
+@property (nonatomic) BOOL adRulesInstalled;
+@property (nonatomic, readwrite) NSUInteger blockedAdCount;
 @property (nonatomic) BOOL compilingRules;
 @property (nonatomic) NSURLRequest *pendingRequest;
 @property (nullable, nonatomic, strong) NSURLRequest *lastRequest;
 @property (nullable, nonatomic, copy) NSString *lastTitle;
 @property (nonatomic, copy) NSString *userAgent;
+@property (nonatomic) BOOL embeddedPlayback;
+@property (nonatomic) CGFloat unscaledOverflowWidth;
+@property (nullable, nonatomic) NSURL *fittedPageURL;
+@property (nullable, nonatomic, readwrite, copy) NSURL *pageURL;
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
 
 @end
@@ -519,12 +589,21 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     return self;
 }
 
+- (instancetype)initForEmbeddedPlaybackWithUserAgent:(NSString *)userAgent {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        _embeddedPlayback = YES;
+        [self commonInitWithUserAgent:userAgent allowsInlineMediaPlayback:YES];
+    }
+    return self;
+}
+
 - (void)commonInitWithUserAgent:(NSString *)userAgent allowsInlineMediaPlayback:(BOOL)allowsInlineMediaPlayback {
     BrowserEnsureWebKitRuntimeLoaded();
 
     self.backgroundColor = UIColor.blackColor;
     self.userAgent = userAgent;
-    self.scalesPageToFit = NO;
+    _zoomPercent = 100;
 
     Class configurationClass = NSClassFromString(kBrowserWebViewConfigurationClassName);
     Class webViewClass = NSClassFromString(kBrowserWebViewClassName);
@@ -538,7 +617,20 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(configuration, allowsInlineMediaPlaybackSelector, allowsInlineMediaPlayback);
     }
     BrowserConfigurePrivateMediaPreferences(configuration);
-    BrowserInstallYouTubeCaptureUserScript(configuration);
+    self.contentController = BrowserContentController(configuration);
+    if (self.embeddedPlayback) {
+        // The user's selection happened in a different web view.
+        SEL policy = NSSelectorFromString(@"setMediaTypesRequiringUserActionForPlayback:");
+        if ([configuration respondsToSelector:policy]) {
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(configuration, policy, 0);
+        }
+        if ([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://www.youtube.com/"]]) {
+            BrowserInstallUserScript(self.contentController, BrowserYouTubeSkipAdScript(), YES);
+        }
+    } else {
+        BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
+        BrowserInstallUserScript(self.contentController, BrowserYouTubeRequestCaptureScript(), NO);
+    }
 
     id webViewObject = ((id (*)(id, SEL))objc_msgSend)((id)webViewClass, @selector(alloc));
     SEL initializer = NSSelectorFromString(@"initWithFrame:configuration:");
@@ -548,6 +640,9 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     }
 
     self.runtimeWebView = webViewObject;
+    if (!self.embeddedPlayback) {
+        [webViewObject addObserver:self forKeyPath:@"URL" options:0 context:&BrowserPageURLContext];
+    }
     UIView *runtimeView = (UIView *)webViewObject;
     runtimeView.frame = self.bounds;
     runtimeView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -563,13 +658,15 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
         ((void (*)(id, SEL, id))objc_msgSend)(webViewObject, UIDelegateSelector, self);
     }
 
-    SEL userContentController = NSSelectorFromString(@"userContentController");
-    if ([configuration respondsToSelector:userContentController]) {
-        self.contentController = ((id (*)(id, SEL))objc_msgSend)(configuration, userContentController);
-        [self updateContentFiltering];
-    }
+    [self prepareContentFiltering];
     [self addSubview:runtimeView];
     [self setUserAgent:userAgent];
+}
+
+- (void)dealloc {
+    if (!_embeddedPlayback) {
+        [_runtimeWebView removeObserver:self forKeyPath:@"URL" context:&BrowserPageURLContext];
+    }
 }
 
 - (void)layoutSubviews {
@@ -631,23 +728,66 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     return self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector] ? ((BOOL (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : NO;
 }
 
-// Apply WebKit rules to subresources as well as navigations. Tabs share the
-// compiled list, but each WKUserContentController owns its own installation.
++ (BOOL)adBlockingEnabledForURL:(NSURL *)url {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *host = BrowserAdFilterHost(url);
+    NSNumber *setting = host ? [defaults dictionaryForKey:kBrowserAdFilterOverrides][host] : nil;
+    return setting ? setting.boolValue : [defaults boolForKey:@"TVBlockAds"];
+}
+
++ (void)setAdBlockingEnabled:(BOOL)enabled forURL:(NSURL *)url {
+    NSString *host = BrowserAdFilterHost(url);
+    if (!host) return;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *overrides = [[defaults dictionaryForKey:kBrowserAdFilterOverrides] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (enabled == [defaults boolForKey:@"TVBlockAds"]) [overrides removeObjectForKey:host];
+    else overrides[host] = @(enabled);
+    [defaults setObject:overrides forKey:kBrowserAdFilterOverrides];
+}
+
 - (void)updateContentFiltering {
-    BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:@"TVBlockAds"];
+    [self updateContentFilteringForURL:self.pendingRequest.URL ?: self.request.URL];
+}
+
+- (void)updateContentFilteringForURL:(NSURL *)url {
+    if (!self.adRules) return;
+    BOOL enabled = [BrowserWebView adBlockingEnabledForURL:url];
+    if (enabled == self.adRulesInstalled) return;
+    SEL action = NSSelectorFromString(enabled ? @"addContentRuleList:" : @"removeContentRuleList:");
+    ((void (*)(id, SEL, id))objc_msgSend)(self.contentController, action, self.adRules);
+    self.adRulesInstalled = enabled;
+    if (!enabled) self.blockedAdCount = 0;
+}
+
+- (void)setBlockedAdCount:(NSUInteger)count {
+    if (_blockedAdCount == count) return;
+    _blockedAdCount = count;
+    if ([self.delegate respondsToSelector:@selector(webViewDidChangeBlockedAdCount:)]) {
+        [self.delegate webViewDidChangeBlockedAdCount:self];
+    }
+}
+
+// Count only loads WebKit blocked. A CSS rule can hide several elements without blocking a request.
+- (void)_webView:(id)webView contentRuleListWithIdentifier:(NSString *)identifier
+ performedAction:(id)action forURL:(NSURL *)url {
+    if (webView != self.runtimeWebView || !self.adRulesInstalled || ![identifier isEqualToString:kBrowserAdRuleList]) return;
+    SEL blocked = NSSelectorFromString(@"blockedLoad");
+    if ([action respondsToSelector:blocked] && ((BOOL (*)(id, SEL))objc_msgSend)(action, blocked)) {
+        self.blockedAdCount++;
+    }
+}
+
+// Even a tab starting on an unfiltered site can navigate to a filtered one.
+// Prepare the shared list once so changing hosts never requires a reload.
+- (void)prepareContentFiltering {
     id controller = self.contentController;
     SEL add = NSSelectorFromString(@"addContentRuleList:");
     SEL remove = NSSelectorFromString(@"removeContentRuleList:");
     if (![controller respondsToSelector:add] || ![controller respondsToSelector:remove]) return;
-    if (!enabled && self.adRules) {
-        ((void (*)(id, SEL, id))objc_msgSend)(controller, remove, self.adRules);
-        self.adRules = nil;
-    }
-    if (!enabled || self.adRules || self.compilingRules) return;
     static id compiled;
     if (compiled) {
         self.adRules = compiled;
-        ((void (*)(id, SEL, id))objc_msgSend)(controller, add, compiled);
+        [self updateContentFiltering];
         return;
     }
 
@@ -663,17 +803,29 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     NSMutableArray *rules = [NSMutableArray array];
     for (NSString *domain in domains) {
         NSString *host = [domain stringByReplacingOccurrencesOfString:@"." withString:@"\\."];
-        NSString *pattern = [NSString stringWithFormat:@"^https?://([^/]+\\.)?%@/", host];
+        NSString *pattern = [NSString stringWithFormat:@"^https?://([a-z0-9.-]+\\.)?%@/", host];
         [rules addObject:@{@"trigger": @{@"url-filter":pattern}, @"action":@{@"type":@"block"}}];
     }
+    // Keep player API requests, media streams and thumbnails intact.
+    NSString *youtube = @"^https?://([a-z0-9.-]+\\.)?youtube\\.com/";
+    for (NSString *path in @[@"pagead/", @"api/stats/ads[?/]"]) {
+        [rules addObject:@{@"trigger": @{@"url-filter": [youtube stringByAppendingString:path]},
+                           @"action": @{@"type": @"block"}}];
+    }
+    [rules addObject:@{@"trigger": @{@"url-filter": youtube},
+                       @"action": @{@"type": @"css-display-none",
+                                    @"selector": @"ytd-ad-slot-renderer, ytm-ad-slot-renderer, ytd-display-ad-renderer, "
+                                                 "ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, "
+                                                 "ytd-promoted-video-renderer, ytd-companion-slot-renderer"}}];
     NSData *json = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
     NSString *source = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     self.compilingRules = YES;
     __weak typeof(self) weakSelf = self;
-    ((void (*)(id, SEL, id, id, id))objc_msgSend)(store, compile, @"TVBrowserAdsV1", source, ^(id list, NSError *error) {
+    ((void (*)(id, SEL, id, id, id))objc_msgSend)(store, compile, kBrowserAdRuleList, source, ^(id list, NSError *error) {
         if (list) compiled = list;
         else NSLog(@"WebKit content filtering unavailable: %@", error.localizedDescription);
         BrowserWebView *view = weakSelf;
+        view.adRules = list;
         view.compilingRules = NO;
         if (list) [view updateContentFiltering];
         NSURLRequest *pending = view.pendingRequest;
@@ -691,6 +843,7 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
         self.pendingRequest = request;
         return;
     }
+    [self updateContentFilteringForURL:request.URL];
     SEL selector = NSSelectorFromString(@"loadRequest:");
     if ([self.runtimeWebView respondsToSelector:selector]) {
         ((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, request);
@@ -726,33 +879,39 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     }
 }
 
-- (NSString *)stringByEvaluatingJavaScriptFromString:(NSString *)script {
-    if (script.length == 0 || self.runtimeWebView == nil) {
-        return nil;
-    }
-
+- (void)evaluateJavaScript:(NSString *)script completion:(void (^)(id))completion {
     SEL selector = NSSelectorFromString(@"evaluateJavaScript:completionHandler:");
-    if (![self.runtimeWebView respondsToSelector:selector]) {
-        return nil;
+    if (script.length == 0 || ![self.runtimeWebView respondsToSelector:selector]) {
+        completion(nil);
+        return;
     }
-
-    __block id evaluationResult = nil;
-    __block NSError *evaluationError = nil;
-    __block BOOL finished = NO;
     ((void (*)(id, SEL, id, id))objc_msgSend)(self.runtimeWebView, selector, script, ^(id result, NSError *error) {
-        evaluationResult = result;
-        evaluationError = error;
-        finished = YES;
+        completion(error ? nil : result);
     });
-    BrowserPumpRunLoopUntil(&finished);
+}
 
-    if (evaluationError != nil) {
-        return nil;
-    }
+- (NSString *)stringByEvaluatingJavaScriptFromString:(NSString *)script {
+    __block id evaluationResult = nil;
+    __block BOOL finished = NO;
+    [self evaluateJavaScript:script completion:^(id result) {
+        evaluationResult = result;
+        finished = YES;
+    }];
+    BrowserPumpRunLoopUntil(&finished);
     return BrowserStringFromJavaScriptResult(evaluationResult);
 }
 
+- (void)setMediaPlaybackSuspended:(BOOL)suspended {
+    SEL selector = NSSelectorFromString(@"setAllMediaPlaybackSuspended:completionHandler:");
+    if ([self.runtimeWebView respondsToSelector:selector]) {
+        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(self.runtimeWebView, selector, suspended, nil);
+    } else if (suspended) {
+        [self pauseAllMediaPlayback];
+    }
+}
+
 - (void)pauseAllMediaPlayback {
+    [self.youTubePlayer suspend];
     if (self.runtimeWebView == nil) {
         return;
     }
@@ -929,49 +1088,99 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     [self applyPageScalingIfNeeded];
 }
 
+- (void)setZoomPercent:(NSInteger)zoomPercent {
+    zoomPercent = MIN(200, MAX(50, zoomPercent));
+    if (self.embeddedPlayback || _zoomPercent == zoomPercent) return;
+    _zoomPercent = zoomPercent;
+    [self applyPageScalingIfNeeded];
+}
+
 - (void)applyPageScalingIfNeeded {
-    if (self.runtimeWebView == nil) {
-        return;
-    }
+    if (!self.runtimeWebView || self.embeddedPlayback) return;
 
-    UIScrollView *scrollView = [self scrollView];
-    if (scrollView == nil || CGRectIsEmpty(scrollView.bounds)) {
-        return;
-    }
-
-    CGFloat zoomValue = 1.0;
-    if (self.scalesPageToFit) {
+    SEL getter = NSSelectorFromString(@"pageZoom");
+    CGFloat current = [self.runtimeWebView respondsToSelector:getter] ?
+        ((CGFloat (*)(id, SEL))objc_msgSend)(self.runtimeWebView, getter) : 1;
+    CGFloat zoomValue = self.zoomPercent / 100.0;
+    // Explicit zoom takes precedence. Once a wide page fits, WebKit reports
+    // the viewport width, so keep the original width for subsequent layouts.
+    if (self.scalesPageToFit && self.zoomPercent == 100) {
+        UIScrollView *scrollView = self.scrollView;
         CGFloat contentWidth = scrollView.contentSize.width;
         CGFloat boundsWidth = CGRectGetWidth(scrollView.bounds);
-        if (contentWidth > 1.0 && boundsWidth > 1.0) {
-            zoomValue = MIN(1.0, MAX(0.25, boundsWidth / contentWidth));
+        if (self.fittedPageURL != self.pageURL) {
+            self.fittedPageURL = self.pageURL;
+            self.unscaledOverflowWidth = 0;
+        }
+        if (!self.unscaledOverflowWidth && boundsWidth > 1 && contentWidth > boundsWidth + 1 && current > 0) {
+            self.unscaledOverflowWidth = contentWidth / current;
+        }
+        if (boundsWidth > 1 && self.unscaledOverflowWidth > boundsWidth) {
+            zoomValue = MAX(0.25, boundsWidth / self.unscaledOverflowWidth);
         }
     }
 
     SEL pageZoomSelector = NSSelectorFromString(@"setPageZoom:");
     if ([self.runtimeWebView respondsToSelector:pageZoomSelector]) {
-        ((void (*)(id, SEL, double))objc_msgSend)(self.runtimeWebView, pageZoomSelector, zoomValue);
+        if ([self.runtimeWebView respondsToSelector:getter] && fabs(current - zoomValue) < 0.0001) return;
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(self.runtimeWebView, pageZoomSelector, zoomValue);
         return;
     }
 
-    NSString *script = zoomValue == 1.0
-        ? @"document.documentElement.style.zoom=''; document.body.style.zoom='';"
-        : [NSString stringWithFormat:@"document.documentElement.style.zoom='%0.4f'; document.body.style.zoom='%0.4f';", zoomValue, zoomValue];
+    // Older WebKit fallback. Scaling both the root and body squares the zoom.
+    NSString *script = [NSString stringWithFormat:
+        @"(()=>{const root=document.documentElement, key=Symbol.for('com.hhq365.tvbro.zoom'), z=%.4f;"
+         "if (!root) return;"
+         "if (z===1) { if (key in root) {root.style.zoom=root[key];delete root[key];} return; }"
+         "if (!(key in root)) root[key]=root.style.zoom;"
+         "if (root.style.zoom!==String(z)) root.style.zoom=String(z);})()", zoomValue];
     [self stringByEvaluatingJavaScriptFromString:script];
+}
+
+- (void)publishPageURL {
+    NSURL *url = self.currentURL;
+    if (!url || [url isEqual:self.pageURL]) return;
+    if (self.pageURL && !self.embeddedPlayback && [BrowserAdFilterHost(url) isEqualToString:@"youtube.com"]) {
+        // Same-document history changes do not run document-start scripts.
+        [self evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.()" completion:^(__unused id result) {}];
+    }
+    self.pageURL = url;
+    if ([self.delegate respondsToSelector:@selector(webViewDidChangePageURL:)]) {
+        [self.delegate webViewDidChangePageURL:self];
+    }
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    if (context != &BrowserPageURLContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    // pushState / replaceState don't get navigation delegate callbacks. For
+    // full navigations wait for commit so a redirect cannot start a player.
+    if (!self.isLoading && self.pageURL) [self publishPageURL];
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
     self.loading = YES;
+    self.pageURL = nil;
+    self.blockedAdCount = 0;
     if ([self.delegate respondsToSelector:@selector(webViewDidStartLoad:)]) {
         [self.delegate webViewDidStartLoad:self];
     }
 }
 
+- (void)webView:(id)webView didCommitNavigation:(id)navigation {
+    [self updateContentFilteringForURL:self.currentURL];
+    [self publishPageURL];
+}
+
 - (void)webView:(id)webView didFinishNavigation:(id)navigation {
     self.loading = NO;
+    [self publishPageURL];
     self.lastTitle = [self title];
     self.lastRequest = [self request];
-    [self installYouTubeRequestCaptureHook];
+    if (!self.embeddedPlayback) [self installYouTubeRequestCaptureHook];
     [self applyPageScalingIfNeeded];
     if ([self.delegate respondsToSelector:@selector(webViewDidFinishLoad:)]) {
         [self.delegate webViewDidFinishLoad:self];
@@ -987,6 +1196,8 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error {
     self.loading = NO;
+    [self updateContentFilteringForURL:self.currentURL];
+    if (!self.embeddedPlayback) [self publishPageURL];
     if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
         [self.delegate webView:self didFailLoadWithError:error];
     }
@@ -1036,9 +1247,12 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
             [self.delegate respondsToSelector:@selector(webView:offerDownload:)]) {
             decisionHandler(0);
             self.loading = NO;
+            [self updateContentFilteringForURL:self.currentURL];
             [self.delegate webView:self offerDownload:response.URL];
             return;
         }
+        // Server redirects can change the final host before document parsing.
+        [self updateContentFilteringForURL:response.URL];
     }
     decisionHandler(1);
 }
@@ -1056,7 +1270,9 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
             decisionHandler(0);
             return;
         }
-        if (targetFrame != nil && [targetFrame respondsToSelector:mainFrameSelector]) {
+        if (!targetFrame) {
+            isMainFrameRequest = NO; // New window, leave the originating tab alone.
+        } else if ([targetFrame respondsToSelector:mainFrameSelector]) {
             isMainFrameRequest = ((BOOL (*)(id, SEL))objc_msgSend)(targetFrame, mainFrameSelector);
         }
     }
@@ -1068,6 +1284,10 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 
     if (shouldAllow && isMainFrameRequest && request != nil) {
         self.lastRequest = request;
+        // Also covers link clicks and WebKit back/forward navigations.
+        [self updateContentFilteringForURL:request.URL];
+    } else if (!shouldAllow && isMainFrameRequest) {
+        [self updateContentFilteringForURL:self.currentURL];
     }
 
     if (decisionHandler != nil) {

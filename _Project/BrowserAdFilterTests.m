@@ -1,0 +1,208 @@
+#import <XCTest/XCTest.h>
+#import "Browser/BrowserWebView.h"
+
+// Load local HTML under a test origin.
+@protocol BrowserFixtureLoader
+- (id)loadHTMLString:(NSString *)html baseURL:(NSURL *)baseURL;
+@end
+
+@interface BrowserAdFilterTests : XCTestCase <BrowserWebViewDelegate>
+@property (nonatomic) XCTestExpectation *loaded;
+@end
+
+@implementation BrowserAdFilterTests
+
+- (void)setUp {
+    [super setUp];
+    self.continueAfterFailure = NO;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    id saved = [defaults objectForKey:@"TVBlockAds"];
+    NSDictionary *overrides = [defaults dictionaryForKey:@"TVBlockAdsByHost"];
+    [self addTeardownBlock:^{
+        if (saved) [defaults setObject:saved forKey:@"TVBlockAds"];
+        else [defaults removeObjectForKey:@"TVBlockAds"];
+        if (overrides) [defaults setObject:overrides forKey:@"TVBlockAdsByHost"];
+        else [defaults removeObjectForKey:@"TVBlockAdsByHost"];
+    }];
+    [defaults setBool:YES forKey:@"TVBlockAds"];
+    [defaults removeObjectForKey:@"TVBlockAdsByHost"];
+}
+
+- (void)webViewDidFinishLoad:(id)webView {
+    [self.loaded fulfill];
+}
+
+- (BrowserWebView *)webViewForPlayback:(BOOL)playback {
+    BrowserWebView *view = playback ? [[BrowserWebView alloc] initForEmbeddedPlaybackWithUserAgent:@"TVBroTest"] :
+        [[BrowserWebView alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    view.frame = CGRectMake(0, 0, 1280, 720);
+    [view layoutIfNeeded];
+    view.delegate = self;
+    self.loaded = [self expectationWithDescription:@"Initial navigation after rule compilation"];
+    [view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]]];
+    [self waitForExpectationsWithTimeout:10 handler:nil];
+    return view;
+}
+
+- (void)loadHTML:(NSString *)html inView:(BrowserWebView *)view url:(NSString *)url {
+    self.loaded = [self expectationWithDescription:@"Local HTML fixture"];
+    id<BrowserFixtureLoader> runtime = [view valueForKey:@"runtimeWebView"];
+    [runtime loadHTMLString:html baseURL:[NSURL URLWithString:url]];
+    [self waitForExpectationsWithTimeout:10 handler:nil];
+}
+
+- (void)loadPlayerFixture:(BrowserWebView *)view url:(NSString *)url {
+    NSString *html = @"<!doctype html><ytd-ad-slot-renderer>Ad</ytd-ad-slot-renderer>"
+        "<div id='movie_player'><video></video><button class='ytp-skip-ad-button' onclick='clicks++'>Skip</button></div>"
+        "<script>let clicks=0;const player=document.querySelector('#movie_player'),btn=document.querySelector('button');"
+        "function tick(){document.querySelector('video').dispatchEvent(new Event('timeupdate'));return clicks}</script>";
+    [self loadHTML:html inView:view url:url];
+}
+
+- (void)testYouTubeWatchPlayerIsHiddenBeforeFirstPaintWithoutBlockingAds {
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"TVBlockAds"];
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    // Sample during parsing so a mask applied after navigation finishes cannot pass.
+    NSString *html = @"<!doctype html><div id='movie_player' style='width:640px;height:360px'>Playback error</div>"
+        "<script>function measure(){const p=document.getElementById('movie_player'),r=p.getBoundingClientRect();"
+        "return [getComputedStyle(p).opacity,r.width,r.height].join(',')}"
+        "window.firstMeasurement=measure()</script>";
+    [self loadHTML:html inView:tab url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:@"window.firstMeasurement"], @"0,640,360");
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"const p=document.getElementById('movie_player');p.replaceWith(p.cloneNode(true));measure()"], @"0,640,360");
+}
+
+- (void)testYouTubeWatchMaskLeavesOtherPlayersVisible {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    NSString *opacity = @"getComputedStyle(document.getElementById('movie_player')).opacity";
+    for (NSString *url in @[@"https://www.youtube.com.example.org/watch?v=d1cjv4So_Ys",
+                            @"https://www.youtube.com/watch?v=short",
+                            @"https://www.youtube.com/results?search_query=demo",
+                            @"https://www.youtube.com/embed/d1cjv4So_Ys"]) {
+        [self loadPlayerFixture:tab url:url];
+        XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:opacity], @"1", @"%@", url);
+    }
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadPlayerFixture:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:opacity], @"1");
+}
+
+- (void)testYouTubeCoverFollowsSameDocumentNavigation {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    for (NSString *path in @[@"/results?search_query=demo", @"/watch?v=YE7VzlLtp-4"]) {
+        NSString *navigate = [NSString stringWithFormat:@"history.pushState({},'', '%@')", path];
+        [tab stringByEvaluatingJavaScriptFromString:navigate];
+        NSString *opacity = [path hasPrefix:@"/watch"] ? @"0" : @"1";
+        NSPredicate *updated = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+            return [[tab stringByEvaluatingJavaScriptFromString:
+                @"getComputedStyle(document.getElementById('movie_player')).opacity"] isEqualToString:opacity];
+        }];
+        [self expectationForPredicate:updated evaluatedWithObject:tab handler:nil];
+        [self waitForExpectationsWithTimeout:3 handler:nil];
+    }
+}
+
+- (void)testBlockedRequestCountIsPerPageAndTab {
+    BrowserWebView *first = [self webViewForPlayback:NO];
+    BrowserWebView *second = [self webViewForPlayback:NO];
+    NSString *url = @"https://www.youtube.com/watch";
+    NSString *ad = @"<img src='/pagead/one.png'>";
+    [self loadHTML:[ad stringByAppendingString:@"<img src='/pagead/two.png'><ytd-ad-slot-renderer>Ad</ytd-ad-slot-renderer>"]
+            inView:first url:url];
+    XCTAssertEqual(first.blockedAdCount, 2u);
+    XCTAssertEqual(second.blockedAdCount, 0u);
+    [self loadHTML:ad inView:second url:url];
+    XCTAssertEqual(second.blockedAdCount, 1u);
+    XCTAssertEqual(first.blockedAdCount, 2u);
+    [self loadPlayerFixture:first url:url];
+    XCTAssertEqual(first.blockedAdCount, 0u);
+    XCTAssertEqual(second.blockedAdCount, 1u);
+    [BrowserWebView setAdBlockingEnabled:NO forURL:[NSURL URLWithString:url]];
+    [second updateContentFiltering];
+    XCTAssertEqual(second.blockedAdCount, 0u);
+}
+
+- (void)testTabFilterCanBeDisabledAndIsScopedToYouTube {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    NSString *hidden = @"Number(getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display === 'none')";
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com.example.org/watch"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:hidden], @"0");
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com/watch"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:hidden], @"1");
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"TVBlockAds"];
+    [tab updateContentFiltering];
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com/watch"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:hidden], @"0");
+}
+
+- (void)testSiteOverrideMatchesOnlyTheHTTPHostAndCanReturnToDefault {
+    NSURL *site = [NSURL URLWithString:@"https://Example.ORG.:8443/one"];
+    [BrowserWebView setAdBlockingEnabled:NO forURL:site];
+    XCTAssertFalse([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"http://example.org/two"]]);
+    XCTAssertTrue([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://video.example.org/"]]);
+    XCTAssertTrue([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://example.org.test/"]]);
+    XCTAssertTrue([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"ftp://example.org/"]]);
+    [BrowserWebView setAdBlockingEnabled:YES forURL:[NSURL URLWithString:@"ftp://example.org/"]];
+    XCTAssertFalse([BrowserWebView adBlockingEnabledForURL:site]);
+    [BrowserWebView setAdBlockingEnabled:YES forURL:site];
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"TVBlockAds"];
+    XCTAssertFalse([BrowserWebView adBlockingEnabledForURL:site]);
+    [BrowserWebView setAdBlockingEnabled:YES forURL:site];
+    XCTAssertTrue([BrowserWebView adBlockingEnabledForURL:site]);
+    XCTAssertFalse([BrowserWebView adBlockingEnabledForURL:nil]);
+}
+
+- (void)testYouTubeSiteOverrideAlsoDisablesPlayerSkip {
+    [BrowserWebView setAdBlockingEnabled:NO forURL:[NSURL URLWithString:@"https://youtu.be/d1cjv4So_Ys"]];
+    XCTAssertFalse([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://m.youtube.com/"]]);
+    XCTAssertFalse([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://youtube.com/"]]);
+    XCTAssertTrue([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://www.youtube.com.example.org/"]]);
+    BrowserWebView *player = [self webViewForPlayback:YES];
+    [self loadPlayerFixture:player url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTAssertNotEqualObjects([player stringByEvaluatingJavaScriptFromString:
+        @"getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display"], @"none");
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:@"player.classList.add('ad-showing');tick()"], @"0");
+}
+
+- (void)testTabSwitchesRulesOnCrossSiteNavigationWithGlobalFilteringOff {
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"TVBlockAds"];
+    [BrowserWebView setAdBlockingEnabled:YES forURL:[NSURL URLWithString:@"https://www.youtube.com/"]];
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:tab url:@"https://example.org/"];
+    XCTAssertFalse([[tab valueForKey:@"adRulesInstalled"] boolValue]);
+    [self loadPlayerFixture:tab url:@"https://m.youtube.com/watch"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display"], @"none");
+    [self loadPlayerFixture:tab url:@"https://example.org/"];
+    XCTAssertFalse([[tab valueForKey:@"adRulesInstalled"] boolValue]);
+}
+
+- (void)testPlayerOnlySkipsWhenButtonBecomesAvailable {
+    BrowserWebView *player = [self webViewForPlayback:YES];
+    [self loadPlayerFixture:player url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:
+        @"getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display"], @"none");
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:@"tick()"], @"0");
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:
+        @"player.classList.add('ad-showing');btn.disabled=true;tick()"], @"0");
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:@"btn.disabled=false;btn.hidden=true;tick()"], @"0");
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:@"btn.hidden=false;btn.style.opacity=0;tick()"], @"0");
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:@"btn.style.opacity=1;tick();tick()"], @"1");
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:
+        @"player.classList.remove('ad-showing');tick();player.classList.add('ad-showing');tick()"], @"2");
+    [self loadPlayerFixture:player url:@"https://www.youtube.com.example.org/embed/d1cjv4So_Ys"];
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:@"player.classList.add('ad-showing');tick()"], @"0");
+}
+
+- (void)testDisabledPlayerLeavesAdsAlone {
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"TVBlockAds"];
+    BrowserWebView *player = [self webViewForPlayback:YES];
+    [self loadPlayerFixture:player url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTAssertNotEqualObjects([player stringByEvaluatingJavaScriptFromString:
+        @"getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display"], @"none");
+    XCTAssertEqualObjects([player stringByEvaluatingJavaScriptFromString:@"player.classList.add('ad-showing');tick()"], @"0");
+}
+
+@end

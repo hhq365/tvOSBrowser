@@ -7,6 +7,29 @@ static UIColor *BarColor(uint32_t rgb) {
                             blue:(rgb & 255) / 255.0 alpha:1];
 }
 
+// Draw both states at the screen's native scale and tint them with the button.
+static UIImage *AdBlockIcon(BOOL enabled) {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(64, 62)];
+    UIImage *image = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+        NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
+        center.alignment = NSTextAlignmentCenter;
+        [@"ads" drawInRect:CGRectMake(0, -4, 64, 44) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:37 weight:UIFontWeightRegular],
+            NSParagraphStyleAttributeName: center
+        }];
+        UIBezierPath *slash = [UIBezierPath bezierPath];
+        [slash moveToPoint:CGPointMake(2, 37)];
+        [slash addLineToPoint:CGPointMake(61, 1.5)];
+        slash.lineWidth = 3;
+        [slash stroke];
+        [(enabled ? @"ON" : @"OFF") drawInRect:CGRectMake(0, 38, 64, 24) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:20 weight:UIFontWeightHeavy],
+            NSParagraphStyleAttributeName: center
+        }];
+    }];
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
 // Keep dimmed actions in the focus order so navigation distances stay stable.
 @interface BrowserTVButton : UIButton
 @property (nonatomic, copy) NSString *action;
@@ -14,6 +37,8 @@ static UIColor *BarColor(uint32_t rgb) {
 @property (nonatomic) NSInteger tabIndex;
 @property (nonatomic) BOOL unavailable;
 @property (nonatomic) BOOL currentTab;
+@property (nonatomic) BOOL shortcut;
+@property (nonatomic) BOOL blockingAds;
 @property (nonatomic) UIView *divider;
 - (void)applyAppearance;
 @end
@@ -26,6 +51,18 @@ static UIColor *BarColor(uint32_t rgb) {
 
 - (void)applyAppearance {
     BOOL focused = self.isFocused;
+    if (self.shortcut) {
+        self.transform = focused ? CGAffineTransformMakeScale(1.10, 1.10) : CGAffineTransformIdentity;
+        self.backgroundColor = focused ? BarColor(0xF2F8FF) : UIColor.clearColor;
+        self.layer.zPosition = focused ? 1 : 0;
+        UIColor *color = focused ? BarColor(0x102332) : BarColor(0xF4F7FA);
+        if ([self.action isEqualToString:@"ads"]) {
+            color = self.blockingAds ? BarColor(focused ? 0x067947 : 0x59E6A0) :
+                                    BarColor(focused ? 0x4D5967 : 0xACB3BB);
+        }
+        self.tintColor = [color colorWithAlphaComponent:self.unavailable ? 0.38 : 1];
+        return;
+    }
     self.backgroundColor = focused ? BarColor(0x003E4F) :
         (self.currentTab || !self.tabID ? BarColor(0x1B1B1B) : BarColor(0x272727));
     self.layer.borderColor = BarColor(focused ? 0xA5D0FF : 0x5A5A5A).CGColor;
@@ -57,11 +94,21 @@ static UIColor *BarColor(uint32_t rgb) {
 @end
 
 @interface BrowserTVBar ()
+@property (nonatomic) UIView *topBar;
+@property (nonatomic) UIView *quickBar;
+@property (nonatomic) UILabel *zoomLabel;
+@property (nonatomic) UILabel *adBadge;
+@property (nonatomic) UIImage *adsOnIcon;
+@property (nonatomic) UIImage *adsOffIcon;
+@property (nonatomic) UILabel *shortcutHint;
+@property (nonatomic) NSArray<NSString *> *shortcuts;
+@property (nonatomic) UIFocusGuide *toShortcuts;
+@property (nonatomic) UIFocusGuide *toTabs;
+@property (nonatomic, weak) BrowserTVButton *lastShortcut;
 @property (nonatomic) NSDictionary<NSString *, BrowserTVButton *> *buttons;
 @property (nonatomic) NSArray<NSArray<NSString *> *> *groups;
 @property (nonatomic) NSArray<BrowserTabViewModel *> *tabs;
 @property (nonatomic) NSArray<BrowserTVButton *> *tabButtons;
-@property (nonatomic) NSArray<BrowserTVButton *> *closeButtons;
 @property (nonatomic) UIActivityIndicatorView *spinner;
 @property (nonatomic) UIFocusGuide *stripGuide;
 @property (nonatomic) NSLayoutConstraint *stripGuideStart;
@@ -77,15 +124,26 @@ static UIColor *BarColor(uint32_t rgb) {
 
 + (NSArray<NSString *> *)hiddenActions {
     return [NSUserDefaults.standardUserDefaults stringArrayForKey:@"TVBarHiddenActions"] ?:
-        @[@"history", @"find", @"settings"];
+        @[@"find"];
+}
+
++ (NSArray<NSString *> *)topActions {
+    return @[@"history", @"bookmarks", @"downloads", @"settings", @"site", @"bookmark", @"videos", @"find"];
+}
+
++ (NSUInteger)topActionCount {
+    return self.topActions.count;
 }
 
 + (NSArray<NSString *> *)actionOrder {
-    NSArray *standard = @[@"back", @"forward", @"reload", @"home", @"site", @"bookmark",
-                          @"videos", @"bookmarks", @"downloads", @"history", @"find", @"settings"];
+    NSArray *bottom = @[@"back", @"forward", @"reload", @"home"];
+    NSArray *standard = [self.topActions arrayByAddingObjectsFromArray:bottom];
     NSArray *saved = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"TVBarOrder"];
     if (saved.count != standard.count || ![[NSSet setWithArray:saved] isEqualToSet:[NSSet setWithArray:standard]]) return standard;
-    return saved;
+    // Keep the user's relative order when migrating a single toolbar to two rows.
+    NSPredicate *isBottom = [NSPredicate predicateWithFormat:@"SELF IN %@", bottom];
+    return [[saved filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:isBottom]]
+            arrayByAddingObjectsFromArray:[saved filteredArrayUsingPredicate:isBottom]];
 }
 
 + (void)saveActionOrder:(NSArray<NSString *> *)order {
@@ -98,14 +156,60 @@ static UIColor *BarColor(uint32_t rgb) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    self.backgroundColor = BarColor(0x272727);
+    self.backgroundColor = UIColor.clearColor;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.layer.shadowOpacity = 0.24;
-    self.layer.shadowRadius = 12;
-    self.layer.shadowOffset = CGSizeMake(0, 6);
+    _topBar = [UIView new];
+    _topBar.backgroundColor = [BarColor(0x24272B) colorWithAlphaComponent:0.98];
+    _topBar.layer.shadowOpacity = 0.24;
+    _topBar.layer.shadowRadius = 12;
+    _topBar.layer.shadowOffset = CGSizeMake(0, 6);
+    [self addSubview:_topBar];
+    _quickBar = [UIView new];
+    _quickBar.layer.cornerRadius = 30;
+    _quickBar.layer.cornerCurve = kCACornerCurveContinuous;
+    _quickBar.backgroundColor = [BarColor(0x121921) colorWithAlphaComponent:0.94];
+    _quickBar.layer.borderWidth = 1;
+    _quickBar.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.21].CGColor;
+    _quickBar.layer.shadowOpacity = 0.36;
+    _quickBar.layer.shadowRadius = 22;
+    _quickBar.layer.shadowOffset = CGSizeMake(0, 8);
+    [self addSubview:_quickBar];
+    _zoomLabel = [UILabel new];
+    _zoomLabel.textAlignment = NSTextAlignmentCenter;
+    _zoomLabel.textColor = BarColor(0xD5E2EF);
+    _zoomLabel.font = [UIFont monospacedDigitSystemFontOfSize:27 weight:UIFontWeightSemibold];
+    _zoomLabel.accessibilityIdentifier = @"TVBar.zoomPercent";
+    [_quickBar addSubview:_zoomLabel];
+    _adBadge = [UILabel new];
+    _adBadge.hidden = YES;
+    _adBadge.isAccessibilityElement = NO;
+    _adBadge.textAlignment = NSTextAlignmentCenter;
+    _adBadge.font = [UIFont monospacedDigitSystemFontOfSize:22 weight:UIFontWeightSemibold];
+    _adBadge.adjustsFontSizeToFitWidth = YES;
+    _adBadge.backgroundColor = BarColor(0xE4EAF0);
+    _adBadge.textColor = BarColor(0x16212C);
+    _adBadge.layer.borderColor = BarColor(0x657281).CGColor;
+    _adBadge.layer.borderWidth = 1.5;
+    _adBadge.layer.cornerRadius = 17;
+    _adBadge.layer.zPosition = 2;
+    _adBadge.clipsToBounds = YES;
+    [_quickBar addSubview:_adBadge];
+    _shortcutHint = [UILabel new];
+    _shortcutHint.backgroundColor = [BarColor(0x121921) colorWithAlphaComponent:0.92];
+    _shortcutHint.textColor = UIColor.whiteColor;
+    _shortcutHint.font = [UIFont systemFontOfSize:25 weight:UIFontWeightMedium];
+    _shortcutHint.textAlignment = NSTextAlignmentCenter;
+    _shortcutHint.layer.cornerRadius = 15;
+    _shortcutHint.clipsToBounds = YES;
+    _shortcutHint.hidden = YES;
+    [_quickBar addSubview:_shortcutHint];
     _activeIndex = NSNotFound;
     NSDictionary *items = @{
-        @"menu": @[@"xmark", @"Close bar"], @"back": @[@"arrow.left", @"Back"],
+        @"menu": @[@"xmark", @"Close toolbar"], @"voice": @[@"mic.fill", @"Dictate a search"],
+        @"closeTab": @[@"xmark", @"Close current tab"], @"back": @[@"arrow.left", @"Back"],
+        @"zoomIn": @[@"plus.magnifyingglass", @"Zoom in"], @"zoomOut": @[@"minus.magnifyingglass", @"Zoom out"],
+        @"ads": @[@"", @"Block ads"],
+        @"fullscreen": @[@"arrow.up.left.and.arrow.down.right", @"Full screen"],
         @"forward": @[@"arrow.right", @"Forward"], @"reload": @[@"arrow.clockwise", @"Reload"],
         @"home": @[@"house", @"Home"], @"site": @[@"slider.horizontal.3", @"Site settings"],
         @"address": @[@"", @"Search or enter address"], @"bookmark": @[@"star", @"Bookmark this page"],
@@ -119,6 +223,11 @@ static UIColor *BarColor(uint32_t rgb) {
         buttons[key] = [self buttonForAction:key icon:items[key][0] label:items[key][1]];
     }
     _buttons = buttons;
+    UILongPressGestureRecognizer *holdClose = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(closeOptions:)];
+    holdClose.allowedPressTypes = @[@(UIPressTypeSelect)];
+    [_buttons[@"closeTab"] addGestureRecognizer:holdClose];
+    _adsOffIcon = AdBlockIcon(NO);
+    _adsOnIcon = AdBlockIcon(YES);
     BrowserTVButton *address = _buttons[@"address"];
     address.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     address.titleLabel.font = [UIFont systemFontOfSize:32 weight:UIFontWeightRegular];
@@ -128,13 +237,26 @@ static UIColor *BarColor(uint32_t rgb) {
 
     // Down from a button beyond the last tab should still enter the tab strip.
     _stripGuide = [UIFocusGuide new];
-    [self addLayoutGuide:_stripGuide];
-    _stripGuideStart = [_stripGuide.leadingAnchor constraintEqualToAnchor:self.leadingAnchor];
+    [_topBar addLayoutGuide:_stripGuide];
+    _stripGuideStart = [_stripGuide.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor];
+    // Two guides bridge the empty page even if a tab and the dock don't overlap.
+    _toShortcuts = [UIFocusGuide new];
+    _toTabs = [UIFocusGuide new];
+    [self addLayoutGuide:_toShortcuts];
+    [self addLayoutGuide:_toTabs];
     [NSLayoutConstraint activateConstraints:@[
         _stripGuideStart,
-        [_stripGuide.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [_stripGuide.topAnchor constraintEqualToAnchor:self.topAnchor constant:132],
-        [_stripGuide.heightAnchor constraintEqualToConstant:78]
+        [_stripGuide.trailingAnchor constraintEqualToAnchor:_topBar.trailingAnchor],
+        [_stripGuide.topAnchor constraintEqualToAnchor:_topBar.topAnchor constant:132],
+        [_stripGuide.heightAnchor constraintEqualToConstant:78],
+        [_toShortcuts.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_toShortcuts.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_toShortcuts.topAnchor constraintEqualToAnchor:_topBar.bottomAnchor constant:8],
+        [_toShortcuts.heightAnchor constraintEqualToConstant:40],
+        [_toTabs.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_toTabs.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_toTabs.bottomAnchor constraintEqualToAnchor:_quickBar.topAnchor constant:-8],
+        [_toTabs.heightAnchor constraintEqualToConstant:40]
     ]];
     [self prepareToOpen];
     return self;
@@ -154,14 +276,14 @@ static UIColor *BarColor(uint32_t rgb) {
     button.divider.hidden = YES;
     [button addSubview:button.divider];
     if (icon.length) {
-        BOOL tab = [action isEqualToString:@"tab"] || [action isEqualToString:@"closeTab"];
+        BOOL tab = [action isEqualToString:@"tab"];
         UIImageSymbolConfiguration *style = [UIImageSymbolConfiguration configurationWithPointSize:tab ? 26 : 34
                                                                                            weight:UIImageSymbolWeightMedium];
         [button setImage:[UIImage systemImageNamed:icon withConfiguration:style] forState:UIControlStateNormal];
     }
     [button addTarget:self action:@selector(activate:) forControlEvents:UIControlEventPrimaryActionTriggered];
     [button applyAppearance];
-    [self addSubview:button];
+    [self.topBar addSubview:button];
     return button;
 }
 
@@ -169,6 +291,9 @@ static UIColor *BarColor(uint32_t rgb) {
     [super layoutSubviews];
     CGFloat width = CGRectGetWidth(self.bounds);
     if (width <= 0) return;
+    self.topBar.bounds = CGRectMake(0, 0, width, self.barHeight);
+    self.topBar.center = CGPointMake(width/2, self.barHeight/2);
+    [self layoutShortcuts];
     CGFloat inset = width * 0.03, gutter = 22;
     CGFloat available = width - 2 * inset;
     NSMutableArray *groups = [NSMutableArray array];
@@ -202,28 +327,74 @@ static UIColor *BarColor(uint32_t rgb) {
     CGFloat tabWidth = MIN(400, floor((available - 80) / MAX(1, self.tabs.count)) - 10);
     x = inset;
     for (NSUInteger i = 0; i < self.tabs.count; i++) {
-        self.tabButtons[i].frame = CGRectMake(x, 132, tabWidth - 60, 78);
-        self.closeButtons[i].frame = CGRectMake(x + tabWidth - 60, 132, 60, 78);
+        self.tabButtons[i].frame = CGRectMake(x, 132, tabWidth, 78);
         x += tabWidth + 10;
     }
     self.buttons[@"newTab"].frame = CGRectMake(x, 132, 80, 78);
     if (self.stripGuideStart.constant != x + 80) self.stripGuideStart.constant = x + 80;
 }
 
+- (void)layoutShortcuts {
+    CGFloat x = 14, height = 80;
+    for (NSString *key in self.shortcuts) {
+        BrowserTVButton *button = self.buttons[key];
+        if (button.hidden) continue;
+        CGFloat w = 90;
+        button.bounds = CGRectMake(0, 0, w, height);
+        button.center = CGPointMake(x + w/2, 14 + height/2);
+        if ([key isEqualToString:@"ads"] && !self.adBadge.hidden) {
+            CGFloat width = MIN(w, MAX(34, ceil(self.adBadge.intrinsicContentSize.width) + 14));
+            self.adBadge.frame = CGRectMake(x + w + 12 - width, -9, width, 34);
+        }
+        x += w + 10;
+        if ([key isEqualToString:@"zoomIn"]) {
+            self.zoomLabel.frame = CGRectMake(x, 14, 88, height);
+            x += 98;
+        }
+    }
+    CGFloat trayWidth = x + 4;
+    self.quickBar.bounds = CGRectMake(0, 0, trayWidth, height + 28);
+    self.quickBar.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetHeight(self.bounds) -
+        MAX(42, self.safeAreaInsets.bottom) - (height + 28)/2);
+    CGFloat hintWidth = MIN(trayWidth, ceil(self.shortcutHint.intrinsicContentSize.width) + 44);
+    self.shortcutHint.frame = CGRectMake((trayWidth - hintWidth)/2, -66, hintWidth, 52);
+}
+
+- (void)setBarsVisible:(BOOL)visible {
+    self.topBar.transform = visible ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, -self.barHeight);
+    self.quickBar.transform = visible ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, 250);
+}
+
 - (void)prepareToOpen {
     NSArray *order = [BrowserTVBar actionOrder];
-    self.groups = @[@[@"menu"], [order subarrayWithRange:NSMakeRange(0, 4)],
+    self.groups = @[@[@"menu"], [@[@"voice"] arrayByAddingObjectsFromArray:[order subarrayWithRange:NSMakeRange(0, 4)]],
                     @[order[4], @"address", order[5]],
-                    [[order subarrayWithRange:NSMakeRange(6, order.count - 6)] arrayByAddingObject:@"more"]];
+                    [[order subarrayWithRange:NSMakeRange(6, BrowserTVBar.topActionCount - 6)] arrayByAddingObject:@"more"]];
+    NSArray *nav = [order subarrayWithRange:NSMakeRange(BrowserTVBar.topActionCount, 3)];
+    self.shortcuts = [[@[@"closeTab"] arrayByAddingObjectsFromArray:nav]
+                      arrayByAddingObjectsFromArray:@[@"zoomIn", @"zoomOut", @"ads", @"fullscreen", order.lastObject]];
     NSArray *hidden = [BrowserTVBar hiddenActions];
     for (NSString *key in self.buttons) {
-        self.buttons[key].hidden = [hidden containsObject:key] &&
-            ![@[@"menu", @"address", @"more", @"newTab"] containsObject:key];
+        BrowserTVButton *button = self.buttons[key];
+        button.hidden = [hidden containsObject:key] && [order containsObject:key];
+        if ([self.shortcuts containsObject:key] && !button.shortcut) {
+            button.shortcut = YES;
+            button.layer.cornerRadius = 19;
+            [self.quickBar addSubview:button];
+            [button applyAppearance];
+        }
     }
+    [self updateShortcutGuide];
     NSString *initial = [NSUserDefaults.standardUserDefaults stringForKey:@"TVBarInitialFocus"];
     self.focusTarget = [initial isEqualToString:@"last"] ? self.lastFocused :
         self.buttons[[initial isEqualToString:@"back"] ? @"back" : @"address"];
     [self setNeedsLayout];
+}
+
+- (void)updateShortcutGuide {
+    BrowserTVButton *target = self.lastShortcut;
+    if (!target || target.hidden) target = self.buttons[@"back"];
+    self.toShortcuts.preferredFocusEnvironments = @[target.hidden ? self.buttons[@"zoomIn"] : target];
 }
 
 - (UIView *)preferredItem {
@@ -247,17 +418,14 @@ static UIColor *BarColor(uint32_t rgb) {
 
 - (BrowserTVButton *)createTab {
     BrowserTVButton *button = [self buttonForAction:@"tab" icon:@"globe" label:nil];
-    button.layer.maskedCorners = kCALayerMinXMinYCorner;
+    button.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     button.imageView.contentMode = UIViewContentModeScaleAspectFit;
     button.titleLabel.font = [UIFont systemFontOfSize:28 weight:UIFontWeightMedium];
-    button.accessibilityHint = @"Hold Select or press Down for tab options.";
+    button.accessibilityHint = @"Hold Select for tab options. Press Down for page controls.";
     UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(tabOptions:)];
     hold.allowedPressTypes = @[@(UIPressTypeSelect)];
     [button addGestureRecognizer:hold];
-    UITapGestureRecognizer *down = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tabOptions:)];
-    down.allowedPressTypes = @[@(UIPressTypeDownArrow)];
-    [button addGestureRecognizer:down];
     return button;
 }
 
@@ -266,45 +434,39 @@ static UIColor *BarColor(uint32_t rgb) {
                address:(NSString *)address
                canBack:(BOOL)back
             canForward:(BOOL)forward
-               loading:(BOOL)loading {
+               loading:(BOOL)loading
+           zoomPercent:(NSInteger)zoom
+            adBlocking:(BOOL)adBlocking
+        blockedAdCount:(NSUInteger)count {
     // Reuse by model identity so loading a title or reordering a tab never steals focus.
     if (self.activeIndex != index || ![self.tabs isEqualToArray:tabs]) [self endPreview];
     NSMutableArray *titles = [NSMutableArray array];
-    NSMutableArray *closes = [NSMutableArray array];
     for (NSUInteger i = 0; i < tabs.count; i++) {
         BrowserTabViewModel *tab = tabs[i];
         NSUInteger old = [self.tabs indexOfObjectIdenticalTo:tab];
-        BOOL existing = old < self.tabButtons.count;
-        BrowserTVButton *title = existing ? self.tabButtons[old] : [self createTab];
-        BrowserTVButton *close = existing ? self.closeButtons[old] :
-            [self buttonForAction:@"closeTab" icon:@"xmark" label:nil];
-        close.layer.maskedCorners = kCALayerMaxXMinYCorner;
+        BrowserTVButton *title = old < self.tabButtons.count ? self.tabButtons[old] : [self createTab];
         NSString *name = tab.title.length ? tab.title : @"New tab";
         [title setTitle:name forState:UIControlStateNormal];
+        [title setTitleColor:BarColor(i == index ? 0xA5D0FF : 0xF8F9FA) forState:UIControlStateNormal];
         title.accessibilityLabel = name;
         title.accessibilityTraits = UIAccessibilityTraitButton | (i == index ? UIAccessibilityTraitSelected : 0);
-        close.accessibilityLabel = [@"Close " stringByAppendingString:name];
-        for (BrowserTVButton *button in @[title, close]) {
-            button.tabIndex = i;
-            button.tabID = tab.identifier;
-            button.currentTab = i == index;
-            [button applyAppearance];
-        }
+        title.tabIndex = i;
+        title.tabID = tab.identifier;
+        title.currentTab = i == index;
+        [title applyAppearance];
         [titles addObject:title];
-        [closes addObject:close];
     }
     BrowserTVButton *previousTarget = self.focusTarget;
-    for (NSUInteger i = 0; i < self.tabButtons.count; i++) {
-        if (![titles containsObject:self.tabButtons[i]]) {
-            [self.tabButtons[i] removeFromSuperview];
-            [self.closeButtons[i] removeFromSuperview];
-        }
+    for (BrowserTVButton *button in self.tabButtons) {
+        if (![titles containsObject:button]) [button removeFromSuperview];
     }
     self.tabs = tabs.copy;
     self.activeIndex = index;
     self.tabButtons = titles;
-    self.closeButtons = closes;
+    self.buttons[@"closeTab"].accessibilityValue = (NSUInteger)index < titles.count ? self.activeTabButton.accessibilityLabel : nil;
+    self.buttons[@"closeTab"].accessibilityHint = tabs.count > 1 ? @"Hold Select to close other tabs." : nil;
     self.stripGuide.preferredFocusEnvironments = @[self.activeTabButton];
+    self.toTabs.preferredFocusEnvironments = @[self.activeTabButton];
     if (previousTarget && !previousTarget.superview) {
         self.focusTarget = self.activeTabButton;
         self.lastFocused = self.focusTarget;
@@ -315,8 +477,18 @@ static UIColor *BarColor(uint32_t rgb) {
     [self updateAddress];
     self.buttons[@"back"].unavailable = !back;
     self.buttons[@"forward"].unavailable = !forward;
-    [self.buttons[@"back"] applyAppearance];
-    [self.buttons[@"forward"] applyAppearance];
+    self.buttons[@"zoomIn"].unavailable = !address.length || zoom >= 200;
+    self.buttons[@"zoomOut"].unavailable = !address.length || zoom <= 50;
+    self.buttons[@"fullscreen"].unavailable = !address.length;
+    self.zoomLabel.text = [NSString stringWithFormat:@"%ld%%", (long)zoom];
+    self.zoomLabel.alpha = address.length ? 1 : 0.5;
+    BrowserTVButton *ads = self.buttons[@"ads"];
+    ads.blockingAds = adBlocking;
+    // Focused buttons resolve a different compound state on tvOS.
+    [ads setImage:adBlocking ? self.adsOnIcon : self.adsOffIcon forState:UIControlStateNormal];
+    NSString *host = [NSURL URLWithString:address].host;
+    ads.accessibilityLabel = host.length ? [@"Block ads on " stringByAppendingString:host] : @"Ad blocking settings";
+    [self updateBlockedAdCount:count];
     BOOL saved = NO;
     for (NSArray *entry in [NSUserDefaults.standardUserDefaults arrayForKey:@"FAVORITES"]) {
         if ([entry isKindOfClass:NSArray.class] && [entry.firstObject isEqual:address]) {
@@ -336,6 +508,21 @@ static UIColor *BarColor(uint32_t rgb) {
             forState:UIControlStateNormal];
     if (loading) [self.spinner startAnimating];
     else [self.spinner stopAnimating];
+    for (NSString *key in self.shortcuts) [self.buttons[key] applyAppearance];
+    if (self.lastShortcut.focused) self.shortcutHint.text = self.lastShortcut.accessibilityLabel;
+    [self setNeedsLayout];
+}
+
+- (void)updateBlockedAdCount:(NSUInteger)count {
+    BrowserTVButton *ads = self.buttons[@"ads"];
+    self.adBadge.hidden = !ads.blockingAds || !count || !self.address.length;
+    if (self.adBadge.hidden) {
+        ads.accessibilityValue = ads.blockingAds ? @"On" : @"Off";
+        return;
+    }
+    self.adBadge.text = @(count).stringValue;
+    ads.accessibilityValue = count == 1 ? @"On, 1 blocked request" :
+        [NSString stringWithFormat:@"On, %lu blocked requests", (unsigned long)count];
     [self setNeedsLayout];
 }
 
@@ -358,23 +545,36 @@ static UIColor *BarColor(uint32_t rgb) {
 }
 
 - (void)tabOptions:(UIGestureRecognizer *)gesture {
-    if (gesture.state != ([gesture isKindOfClass:UILongPressGestureRecognizer.class] ?
-                          UIGestureRecognizerStateBegan : UIGestureRecognizerStateEnded)) return;
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
     BrowserTVButton *tab = (BrowserTVButton *)gesture.view;
     if (tab.isFocused && self.onAction) self.onAction(@"tabMenu", tab.tabIndex);
+}
+
+- (void)closeOptions:(UIGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan && gesture.view.focused && self.tabs.count > 1 && self.onAction) {
+        self.onAction(@"closeOthers", NSNotFound);
+    }
 }
 
 - (void)didUpdateFocusInContext:(UIFocusUpdateContext *)context
        withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
     [super didUpdateFocusInContext:context withAnimationCoordinator:coordinator];
     UIView *next = context.nextFocusedView;
-    if (![next isKindOfClass:BrowserTVButton.class] || next.superview != self) {
+    self.shortcutHint.hidden = YES;
+    if (![next isKindOfClass:BrowserTVButton.class] || ![next isDescendantOfView:self]) {
         [self endPreview];
         return;
     }
     BrowserTVButton *item = (BrowserTVButton *)next;
     self.lastFocused = item;
     self.focusTarget = item;
+    if (item.shortcut) {
+        self.lastShortcut = item;
+        self.shortcutHint.text = item.accessibilityLabel;
+        self.shortcutHint.hidden = [item.action isEqualToString:@"ads"];
+        [self updateShortcutGuide];
+        [self setNeedsLayout];
+    }
     if (!item.tabID || item.tabIndex == self.activeIndex) {
         [self endPreview];
         return;
@@ -416,9 +616,8 @@ static UIColor *BarColor(uint32_t rgb) {
     NSDictionary *actions = @{@"l": @"address", @"t": @"newTab", @"w": @"closeTab", @"r": @"reload",
                               @"f": @"find", @"d": @"bookmark", @"[": @"back", @"]": @"forward"};
     NSString *action = actions[command.input];
-    NSInteger index = self.lastFocused.tabID ? self.lastFocused.tabIndex : self.activeIndex;
     if (self.onAction && !self.buttons[action].unavailable) {
-        self.onAction(action, [action isEqualToString:@"closeTab"] ? index : NSNotFound);
+        self.onAction(action, NSNotFound);
     }
 }
 

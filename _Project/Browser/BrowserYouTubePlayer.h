@@ -1,0 +1,92 @@
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+
+// YouTube shares offsets as seconds or a duration such as 1h2m30s.
+static inline NSInteger BrowserYouTubeStartSeconds(NSString * _Nullable value) {
+    if (!value.length || value.length > 12) return 0;
+    NSRegularExpression *duration = [NSRegularExpression
+        regularExpressionWithPattern:@"\\A(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s?)?\\z"
+        options:0 error:NULL];
+    NSTextCheckingResult *match = [duration firstMatchInString:value options:0 range:NSMakeRange(0, value.length)];
+    if (!match) return 0;
+    NSInteger seconds = 0;
+    for (NSUInteger i = 1; i <= 3; i++) {
+        NSRange digits = [match rangeAtIndex:i];
+        seconds *= 60;
+        if (digits.location != NSNotFound) seconds += [value substringWithRange:digits].integerValue;
+    }
+    return seconds;
+}
+
+static inline NSString * _Nullable BrowserYouTubeVideoID(NSURL * _Nullable url, NSInteger * _Nullable startSeconds) {
+    if (![url.scheme.lowercaseString isEqualToString:@"https"] || url.user || url.password ||
+        (url.port && url.port.integerValue != 443)) return nil;
+
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSString *host = parts.host.lowercaseString;
+    NSArray<NSString *> *path = [parts.path componentsSeparatedByString:@"/"];
+    NSString *videoID = nil;
+    if ([host isEqualToString:@"youtu.be"] && path.count == 2) {
+        videoID = path.lastObject;
+    } else if ([@[@"www.youtube.com", @"youtube.com", @"m.youtube.com"] containsObject:host]) {
+        if (path.count == 3 && [@[@"shorts", @"live"] containsObject:path[1]]) {
+            videoID = path.lastObject;
+        } else if (![parts.path isEqualToString:@"/watch"]) {
+            return nil;
+        }
+    } else {
+        return nil;
+    }
+
+    NSInteger start = 0;
+    for (NSURLQueryItem *item in parts.queryItems) {
+        if ([item.name isEqualToString:@"v"]) {
+            if (videoID || !item.value.length) return nil;
+            videoID = item.value;
+        } else if (startSeconds && ([item.name isEqualToString:@"t"] || [item.name isEqualToString:@"start"])) {
+            start = BrowserYouTubeStartSeconds(item.value);
+        }
+    }
+    if (videoID.length != 11 ||
+        [videoID rangeOfString:@"[^a-zA-Z0-9_-]" options:NSRegularExpressionSearch].location != NSNotFound) return nil;
+    if (startSeconds) *startSeconds = start;
+    return videoID;
+}
+
+static inline NSURLRequest * _Nullable BrowserYouTubePlayerRequest(NSURL * _Nullable url,
+                                                                  NSString * _Nullable bundleID) {
+    NSInteger start = 0;
+    NSString *videoID = BrowserYouTubeVideoID(url, &start);
+    if (!videoID || !bundleID.length) return nil;
+    // Rebuild from the validated ID and offset only. Identify the app on this request alone.
+    NSString *player = [NSString stringWithFormat:@"https://www.youtube.com/embed/%@?playsinline=1&autoplay=1", videoID];
+    if (start) player = [player stringByAppendingFormat:@"&start=%ld", (long)start];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:player]];
+    [request setValue:[@"https://" stringByAppendingString:bundleID.lowercaseString] forHTTPHeaderField:@"Referer"];
+    return request;
+}
+
+// Keep the normal watch page (including its playlist and timestamp) in history.
+static inline NSURL * _Nonnull BrowserYouTubeWatchURL(NSURL * _Nonnull url) {
+    if ([url.path isEqualToString:@"/watch"]) return url;
+    NSString *videoID = BrowserYouTubeVideoID(url, NULL);
+    if (!videoID) return url;
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    parts.host = @"www.youtube.com";
+    parts.path = @"/watch";
+    NSURLQueryItem *video = [NSURLQueryItem queryItemWithName:@"v" value:videoID];
+    parts.queryItems = [@[video] arrayByAddingObjectsFromArray:parts.queryItems ?: @[]];
+    return parts.URL ?: url;
+}
+
+// Convert document coordinates once. Scrolling then only needs the native offset.
+static inline CGRect BrowserYouTubePlayerFrame(NSArray<NSNumber *> * _Nullable metrics, CGFloat viewWidth) {
+    if (![metrics isKindOfClass:NSArray.class] || metrics.count < 5 || !isfinite(viewWidth) || viewWidth <= 0) return CGRectZero;
+    for (NSUInteger i = 0; i < 5; i++) {
+        if (![metrics[i] isKindOfClass:NSNumber.class] || !isfinite(metrics[i].doubleValue)) return CGRectZero;
+    }
+    if (metrics[2].doubleValue <= 0 || metrics[3].doubleValue <= 0 || metrics[4].doubleValue <= 0) return CGRectZero;
+    CGFloat scale = viewWidth / metrics[4].doubleValue;
+    return CGRectMake(metrics[0].doubleValue * scale, metrics[1].doubleValue * scale,
+                      metrics[2].doubleValue * scale, metrics[3].doubleValue * scale);
+}

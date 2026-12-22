@@ -11,6 +11,8 @@
 #import "BrowserTVPanel.h"
 #import "BrowserTVSearch.h"
 #import "BrowserTVMedia.h"
+#import "BrowserYouTubePlayer.h"
+#import "BrowserYouTubePlayerView.h"
 #import "BrowserDownloads.h"
 #import "BrowserMenuCoordinator.h"
 #import "BrowserDOMInteractionService.h"
@@ -46,7 +48,8 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 @property (nonatomic) BrowserTVMedia *media;
 @property (nonatomic) UIImageView *preview;
 @property (nonatomic) NSInteger previewIndex;
-@property (nonatomic) BOOL videoMode;
+@property (nonatomic, weak) BrowserWebView *videoWebView;
+@property (nonatomic, weak) UILabel *videoHint;
 @property (nonatomic) BOOL didOpenInitialTab;
 @property (nonatomic) BOOL scrollViewAllowBounces;
 @property (nonatomic, getter=isTopBarFocusActive) BOOL topBarFocusActive;
@@ -117,6 +120,10 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
                                                object:nil];
 
     [self installTVControls];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleApplicationDidBecomeActive:)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
     self.previewIndex = NSNotFound;
     [self.tabCoordinator restoreInitialStateOrCreateFirstTab];
 }
@@ -137,8 +144,13 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
 #pragma mark - Notifications
 
+- (void)handleApplicationDidBecomeActive:(NSNotification *)notification {
+    [self scheduleYouTubePlayerForActivePage];
+}
+
 - (void)handleApplicationWillResignActive:(NSNotification *)notification {
     (void)notification;
+    [self.webview.youTubePlayer suspend];
     [self.remoteInputController cancelHeldPress];
     [self.tabCoordinator persistSession];
 }
@@ -212,8 +224,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGRect bounds = self.view.bounds;
-    self.tvBar.bounds = CGRectMake(0, 0, CGRectGetWidth(bounds), self.tvBar.barHeight);
-    self.tvBar.center = CGPointMake(CGRectGetMidX(bounds), self.tvBar.barHeight / 2);
+    self.tvBar.frame = bounds;
     self.homeView.frame = self.browserContainerView.bounds;
     self.preview.frame = self.browserContainerView.bounds;
     self.webview.frame = self.browserContainerView.bounds;
@@ -244,6 +255,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (void)browserTabCoordinatorRefreshControls {
+    if (self.videoWebView && self.videoWebView != self.webview) [self exitVideoMode];
     NSString *address = self.webview.request.URL.absoluteString ?: self.viewModel.activeTab.URLString;
     BOOL home = [address isEqualToString:@"about:blank"];
     BOOL homeChanged = self.homeView.hidden == home;
@@ -254,28 +266,36 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     }
     if (!self.preview.hidden) [self.browserContainerView bringSubviewToFront:self.preview];
     self.homeView.userInteractionEnabled = !self.topBarFocusActive;
+    if (homeChanged && self.topBarFocusActive) {
+        self.browserContainerView.transform = CGAffineTransformMakeTranslation(0, home ? 54 : self.tvBar.barHeight);
+    }
     [self.tvBar updateWithTabs:self.viewModel.tabs activeIndex:self.viewModel.activeTabIndex
                       address:home ? @"" : address canBack:self.webview.canGoBack
-                   canForward:self.webview.canGoForward loading:self.webview.isLoading];
+                   canForward:self.webview.canGoForward loading:self.webview.isLoading
+                  zoomPercent:home ? 100 : self.webview.zoomPercent
+                   adBlocking:[BrowserWebView adBlockingEnabledForURL:self.webview.request.URL]
+               blockedAdCount:self.webview.blockedAdCount];
     [self.remoteInputController refreshInteractionState];
     if (homeChanged) [self setNeedsFocusUpdate];
+    // A preview can finish loading before its tab becomes active.
+    [self scheduleYouTubePlayerForActivePage];
 }
 
 - (void)activateTopBarFocusMode {
     if (self.topBarFocusActive || self.presentedViewController || self.tabOverviewController.visible) return;
-    self.videoMode = NO;
+    [self exitVideoMode];
     self.topBarFocusActive = YES;
     [self browserTabCoordinatorRefreshControls];
     [self.tvBar prepareToOpen];
     [self.view bringSubviewToFront:self.tvBar];
-    CGFloat height = self.tvBar.barHeight;
-    if (self.tvBar.hidden) self.tvBar.transform = CGAffineTransformMakeTranslation(0, -height);
+    CGFloat height = self.homeView.hidden ? self.tvBar.barHeight : 54;
+    if (self.tvBar.hidden) [self.tvBar setBarsVisible:NO];
     self.tvBar.hidden = NO;
     self.tvBar.userInteractionEnabled = YES;
     [self.view layoutIfNeeded];
     [UIView animateWithDuration:0.23 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
         self.browserContainerView.transform = CGAffineTransformMakeTranslation(0, height);
-        self.tvBar.transform = CGAffineTransformIdentity;
+        [self.tvBar setBarsVisible:YES];
     } completion:^(__unused BOOL finished) {
         if (self.topBarFocusActive) [self setNeedsFocusUpdate];
     }];
@@ -291,7 +311,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     self.homeView.userInteractionEnabled = YES;
     [self.remoteInputController refreshInteractionState];
     [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
-        self.tvBar.transform = CGAffineTransformMakeTranslation(0, -self.tvBar.barHeight);
+        [self.tvBar setBarsVisible:NO];
         self.browserContainerView.transform = CGAffineTransformIdentity;
     } completion:^(__unused BOOL finished) {
         if (!self.topBarFocusActive) self.tvBar.hidden = YES;
@@ -299,15 +319,18 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     [self setNeedsFocusUpdate];
 }
 
-- (void)showSearch:(BOOL)find {
+- (void)showSearch:(BOOL)find dictation:(BOOL)dictation {
     if (find) [self deactivateTopBarFocusMode];
     BrowserTVSearch *search = [[BrowserTVSearch alloc] initWithWebView:self.webview navigationService:self.navigationService findInPage:find];
     __weak typeof(self) weakSelf = self;
     search.onRequest = ^(NSURLRequest *request) {
         [weakSelf deactivateTopBarFocusMode];
-        [weakSelf.webview loadRequest:request];
+        NSURL *watch = BrowserYouTubeWatchURL(request.URL);
+        [weakSelf.webview loadRequest:[watch isEqual:request.URL] ? request : [NSURLRequest requestWithURL:watch]];
     };
-    [self presentViewController:search animated:YES completion:nil];
+    [self presentViewController:search animated:!dictation completion:^{
+        if (dictation) [search beginDictationInput];
+    }];
 }
 
 - (void)showPanel:(NSString *)section {
@@ -328,15 +351,33 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
 - (void)performTVAction:(NSString *)action value:(NSString *)value tab:(NSInteger)index {
     if (self.presentedViewController) return;
-    if ([action isEqualToString:@"menu"] || [action isEqualToString:@"fullscreen"]) {
+    if ([action isEqualToString:@"menu"]) {
         [self deactivateTopBarFocusMode];
+    } else if ([action isEqualToString:@"fullscreen"]) {
+        [self deactivateTopBarFocusMode];
+        if (self.homeView.hidden && [self.media expandVideoInWebView:self.webview]) [self enterVideoMode];
+    } else if ([action isEqualToString:@"zoomIn"] || [action isEqualToString:@"zoomOut"]) {
+        self.webview.zoomPercent += [action isEqualToString:@"zoomIn"] ? 10 : -10;
+        [self browserTabCoordinatorRefreshControls];
+    } else if ([action isEqualToString:@"ads"]) {
+        NSURL *url = self.webview.request.URL;
+        if (!url.host.length || ![@[@"http", @"https"] containsObject:url.scheme.lowercaseString]) {
+            [self showPanel:@"settings"];
+            return;
+        }
+        [BrowserWebView setAdBlockingEnabled:![BrowserWebView adBlockingEnabledForURL:url] forURL:url];
+        [self.tabCoordinator updateContentFiltering];
+        [self browserTabCoordinatorRefreshControls];
+        [self.webview reload];
     } else if ([action isEqualToString:@"back"]) {
         if (self.webview.canGoBack) [self.webview goBack];
     } else if ([action isEqualToString:@"forward"]) {
         if (self.webview.canGoForward) [self.webview goForward];
     } else if ([action isEqualToString:@"reload"]) {
         if (self.webview.isLoading) [self.webview stopLoading];
-        else [self.webview reload];
+        else {
+            [self.webview reload];
+        }
     } else if ([action isEqualToString:@"home"]) {
         [self deactivateTopBarFocusMode];
         [self loadHomePage];
@@ -352,8 +393,10 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
         if (self.topBarFocusActive) [self.tvBar focusTabs];
     } else if ([action isEqualToString:@"closeTab"]) {
         [self.tvBar endPreview];
-        [self.tabCoordinator closeTabAtIndex:index];
+        [self.tabCoordinator closeTabAtIndex:self.viewModel.activeTabIndex];
         [self.tvBar focusTabs];
+    } else if ([action isEqualToString:@"closeOthers"]) {
+        [self confirmCloseOtherTabs];
     } else if ([action isEqualToString:@"tab"]) {
         [self.tvBar endPreview];
         if (index != self.viewModel.activeTabIndex) [self.tabCoordinator switchToTabAtIndex:index];
@@ -364,8 +407,8 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
         [self deactivateTopBarFocusMode];
         if ([action isEqualToString:@"openNew"]) [self.tabCoordinator createNewTabWithRequest:request];
         else [self.webview loadRequest:request];
-    } else if ([action isEqualToString:@"address"] || [action isEqualToString:@"find"]) {
-        [self showSearch:[action isEqualToString:@"find"]];
+    } else if ([@[@"address", @"voice", @"find"] containsObject:action]) {
+        [self showSearch:[action isEqualToString:@"find"] dictation:[action isEqualToString:@"voice"]];
     } else if ([action isEqualToString:@"searchEngine"]) {
         [self chooseSearchEngine];
     } else if ([action isEqualToString:@"advanced"]) {
@@ -378,7 +421,8 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
         [self deactivateTopBarFocusMode];
         [self.media showVideosInWebView:self.webview from:self];
     } else if ([action isEqualToString:@"videoMode"]) {
-        [self enterVideoMode];
+        if ([self.media hasVideoInWebView:self.webview]) [self enterVideoMode];
+        else [self performTVAction:@"videos" value:nil tab:NSNotFound];
     } else if ([action isEqualToString:@"bookmark"] && !self.webview.request.URL.host.length) {
         [self showPanel:@"bookmarks"];
     } else {
@@ -405,13 +449,23 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
         [host.tabCoordinator createNewTabLoadingHomePage:YES];
         if (host.viewModel.tabs.count > count) [host.tabCoordinator moveTabAtIndex:count toIndex:index + 1];
     });
-    if (self.viewModel.tabs.count > 1) add(@"Close other tabs", ^{
-        [host.tabCoordinator switchToTabAtIndex:index];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)confirmCloseOtherTabs {
+    BrowserTabViewModel *keep = self.viewModel.activeTab;
+    if (!keep || self.viewModel.tabs.count < 2) return;
+    // tvOS restores focus to the presenting control on either dismissal path.
+    [self.tvBar focusTabs];
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:keep.title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) host = self;
+    [menu addAction:[UIAlertAction actionWithTitle:@"Close other tabs" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        if (host.viewModel.activeTab != keep) return;
         for (NSInteger i = host.viewModel.tabs.count - 1; i >= 0; i--) {
-            if (host.viewModel.tabs[i] != tab) [host.tabCoordinator closeTabAtIndex:i];
+            if (host.viewModel.tabs[i] != keep) [host.tabCoordinator closeTabAtIndex:i];
         }
-    });
-    add(@"Close tab", ^{ [host.tabCoordinator closeTabAtIndex:index]; });
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
@@ -471,11 +525,13 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (void)showHintsAlert {
-    NSString *tips = @"Back opens or closes the toolbar. Hold Back for page history.\n"
+    NSString *tips = @"Back shows or hides both toolbars. Hold Back for page history.\n"
                      "Use the clickpad to move the pointer. Hold Select for page or link actions.\n"
                      "Double-click Select to switch between scrolling and the pointer.\n"
-                     "In the tab strip, hold Select for tab options.\n"
-                     "Play/Pause controls page video. Use More → Video controls to seek.";
+                     "Press Down for tabs, then Down again for page controls. Hold Select on a tab for options.\n"
+                     "The top × hides the toolbar. The bottom × closes the current tab. Hold it to close other tabs.\n"
+                     "Use ADS ON/OFF to switch ad blocking for the current site.\n"
+                     "In Video controls, press Up for full screen and Back to return to the page.";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Remote controls" message:tips preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -492,7 +548,15 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
         return;
     }
 
+    if ([self.webview.youTubePlayer selectAtPoint:point]) {
+        if (self.webview.youTubePlayer.isFullScreen) [self enterVideoMode];
+        return;
+    }
     CGPoint domPoint = [self browserDOMPointForCursor];
+    if ([self.media expandVideoForControlAtPoint:domPoint inWebView:self.webview usingDOMService:self.domInteractionService]) {
+        [self enterVideoMode];
+        return;
+    }
     [self.pageActionCoordinator handlePageSelectionAtDOMPoint:domPoint webView:self.webview];
 }
 
@@ -635,10 +699,6 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     [self.tabCoordinator switchToTabAtIndex:tabIndex];
 }
 
-- (void)browserTabOverviewControllerCloseTabAtIndex:(NSInteger)tabIndex {
-    [self.tabCoordinator closeTabAtIndex:tabIndex];
-}
-
 #pragma mark - BrowserPageActionCoordinatorHost
 
 - (void)browserPageActionCoordinatorPresentViewController:(UIViewController *)viewController {
@@ -647,6 +707,23 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
 - (BOOL)browserPageActionCoordinatorCreateNewTabWithRequest:(NSURLRequest *)request {
     return [self.tabCoordinator createNewTabWithRequest:request];
+}
+
+- (void)scheduleYouTubePlayerForActivePage {
+    BrowserWebView *page = self.webview;
+    NSURL *url = page.pageURL;
+    NSURLRequest *request = BrowserYouTubePlayerRequest(url, NSBundle.mainBundle.bundleIdentifier);
+    if (!request) return;
+
+    // A preview may have finished loading in a background tab. Only the current
+    // committed watch page may create a player, never a redirect or preview.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (page != self.webview || ![page.pageURL isEqual:url] || ![page.request.URL isEqual:url] ||
+            !self.viewIfLoaded.window || self.tabOverviewController.visible ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        if (page.youTubePlayer) [page.youTubePlayer resumeLayout];
+        else [BrowserYouTubePlayerView attachRequest:request toPage:page];
+    });
 }
 
 #pragma mark - BrowserRemoteInputControllerHost
@@ -679,18 +756,13 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     [self.tabOverviewController dismiss];
 }
 
-- (void)browserRemoteInputControllerHandleTabOverviewAlternateAction {
-    [self.tabOverviewController handleAlternateAction];
-}
-
 - (void)browserRemoteInputControllerHandlePrimaryAction {
     [self browserHandlePrimaryAction];
 }
 
 - (void)browserRemoteInputControllerHandleMenuPress {
-    if (self.videoMode) {
-        self.videoMode = NO;
-        [self.webview stringByEvaluatingJavaScriptFromString:@"if(document.fullscreenElement) document.exitFullscreen()"];
+    if (self.videoWebView) {
+        [self exitVideoMode];
         [self.remoteInputController refreshInteractionState];
     } else if (self.topBarFocusActive) {
         [self deactivateTopBarFocusMode];
@@ -702,7 +774,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (void)browserRemoteInputControllerHandleLongMenuPress {
-    if (self.videoMode) {
+    if (self.videoWebView) {
         [self browserRemoteInputControllerHandleMenuPress];
         return;
     }
@@ -716,7 +788,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (BOOL)browserRemoteInputControllerVideoActive {
-    return self.videoMode;
+    return self.videoWebView != nil;
 }
 
 - (void)browserRemoteInputControllerHandleContextPress {
@@ -739,20 +811,24 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     }
     add(@"Scroll mode", ^{ [host.remoteInputController setCursorModeEnabled:NO]; });
     add(@"Page videos", ^{ [host.media showVideosInWebView:host.webview from:host]; });
-    add(@"Find in page", ^{ [host showSearch:YES]; });
+    add(@"Find in page", ^{ [host showSearch:YES dictation:NO]; });
     add(@"Toolbar", ^{ [host activateTopBarFocusMode]; });
     [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
 }
 
+- (void)exitVideoMode {
+    BrowserWebView *webView = self.videoWebView;
+    self.videoWebView = nil;
+    [self.videoHint removeFromSuperview];
+    if (webView) [self.media exitFullscreenInWebView:webView];
+}
+
 - (void)enterVideoMode {
     [self deactivateTopBarFocusMode];
-    if (![self.media hasVideoInWebView:self.webview]) {
-        [self.media showVideosInWebView:self.webview from:self];
-        return;
-    }
-    self.videoMode = YES;
+    self.videoWebView = self.webview;
     [self.remoteInputController refreshInteractionState];
+    if ([self.media usesPlayerControlsInWebView:self.videoWebView]) return;
     UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(140, CGRectGetHeight(self.view.bounds) - 165, CGRectGetWidth(self.view.bounds) - 280, 78)];
     hint.backgroundColor = [UIColor colorWithWhite:0.09 alpha:0.92];
     hint.textColor = UIColor.whiteColor;
@@ -761,6 +837,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     hint.text = @"Select   Play / Pause      ← →   Skip 10s      ↑   Full screen      ↓   Mute      Back   Exit controls";
     hint.layer.cornerRadius = 18;
     hint.clipsToBounds = YES;
+    self.videoHint = hint;
     [self.view addSubview:hint];
     [UIView animateWithDuration:0.4 delay:4 options:UIViewAnimationOptionAllowUserInteraction animations:^{
         hint.alpha = 0;
@@ -769,13 +846,13 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
 - (void)browserRemoteInputControllerHandleVideoPress:(UIPressType)type {
     if (![self.media controlVideoInWebView:self.webview press:type]) {
-        self.videoMode = NO;
+        [self exitVideoMode];
         [self.remoteInputController refreshInteractionState];
     }
 }
 
 - (void)browserRemoteInputControllerHandlePlayPausePress {
-    if (self.videoMode) {
+    if (self.videoWebView) {
         [self browserRemoteInputControllerHandleVideoPress:UIPressTypePlayPause];
     } else if (![self.media controlVideoInWebView:self.webview press:UIPressTypePlayPause]) {
         [self browserRemoteInputControllerHandleMenuPress];
@@ -794,6 +871,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     if (webPoint.y < 0) {
         return @"false";
     }
+    if ([self.webview.youTubePlayer hoverAtPoint:webPoint]) return @"true";
     CGPoint domPoint = [self browserDOMPointForCursor];
     return [self.pageActionCoordinator hoverStateAtDOMPoint:domPoint webView:self.webview];
 }
@@ -827,11 +905,29 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (void)webViewDidStartLoad:(id)webView {
+    [[webView youTubePlayer] removeFromSuperview];
     [self.tabCoordinator webViewDidStartLoad:webView];
     if (webView == self.webview) {
-        self.videoMode = NO;
+        [self exitVideoMode];
         [self browserTabCoordinatorRefreshControls];
     }
+}
+
+- (void)webViewDidChangeBlockedAdCount:(BrowserWebView *)webView {
+    if (webView == self.webview) [self.tvBar updateBlockedAdCount:webView.blockedAdCount];
+}
+
+- (void)webViewDidChangePageURL:(BrowserWebView *)webView {
+    BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
+    if (!tab) return;
+    NSURLRequest *request = BrowserYouTubePlayerRequest(webView.pageURL, NSBundle.mainBundle.bundleIdentifier);
+    if (!request && !webView.youTubePlayer) return;
+    if (webView.youTubePlayer && ![webView.youTubePlayer.request.URL isEqual:request.URL]) {
+        if (webView == self.videoWebView) [self exitVideoMode];
+        [webView.youTubePlayer removeFromSuperview];
+    }
+    if (!webView.isLoading) tab.URLString = webView.pageURL.absoluteString;
+    if (webView == self.webview) [self scheduleYouTubePlayerForActivePage];
 }
 
 - (void)webViewDidFinishLoad:(id)webView {
@@ -906,7 +1002,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
         [alertController addAction:[UIAlertAction actionWithTitle:@"Enter a URL or Search"
                                                             style:UIAlertActionStyleDefault
                                                           handler:^(__unused UIAlertAction *action) {
-            [weakSelf showSearch:NO];
+            [weakSelf showSearch:NO dictation:NO];
         }]];
     }
     [alertController addAction:[UIAlertAction actionWithTitle:nil style:UIAlertActionStyleCancel handler:nil]];
@@ -917,6 +1013,9 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     [self.remoteInputController handlePressesBegan:presses withEvent:event];
+    // We handle both Back and hold-Back on release. Passing the initial press
+    // up the responder chain also lets tvOS dismiss the app on a web page.
+    if (presses.anyObject.type == UIPressTypeMenu && !self.presentedViewController) return;
     [super pressesBegan:presses withEvent:event];
 }
 

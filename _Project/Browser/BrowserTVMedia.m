@@ -1,90 +1,72 @@
 #import "BrowserTVMedia.h"
+#import "BrowserDOMInteractionService.h"
 #import "BrowserNativeVideoPlayerViewController.h"
 #import "BrowserWebView.h"
+#import "BrowserYouTubePlayerView.h"
 
 @implementation BrowserTVMedia
 
-// Only internal command names and a numeric identifier enter the script. Keep
-// identifiers in a per-page WeakMap so reordering/removing videos is safe.
+// The bundled function receives only internal command names and numeric IDs.
+- (NSString *)mediaScript {
+    static NSString *source;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *url = [NSBundle.mainBundle URLForResource:@"BrowserTVMedia" withExtension:@"js"];
+        NSString *media = url ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil] : nil;
+        if (media.length) {
+            // Keep player adapters local to the evaluation, away from page globals.
+            source = [NSString stringWithFormat:@"(() => { %@\n%@\nreturn tvBroMedia; })()",
+                      BrowserDOMInteractionService.pagePlayerScript, media];
+        }
+    });
+    return source;
+}
+
 - (NSString *)run:(NSString *)command videoID:(NSInteger)videoID inWebView:(BrowserWebView *)webView {
-    NSString *script = [NSString stringWithFormat:
-        @"(function(command,id){"
-         "const videos=[];"
-         "function collect(doc){"
-           "if(!doc)return;"
-           "for(const v of doc.querySelectorAll('video'))videos.push(v);"
-           "for(const frame of doc.querySelectorAll('iframe,frame')){"
-             "try{collect(frame.contentDocument);}catch(_){}"
-           "}"
-         "}"
-         "collect(document);"
-         "if(!videos.length)return '0';"
-         "if(command==='has')return '1';"
-         "const key=Symbol.for('com.hhq365.tvbro.video');"
-         "const state=window[key]||(window[key]={ids:new WeakMap(),next:Date.now(),selected:0});"
-         "function uid(v){"
-           "if(!state.ids.has(v))state.ids.set(v,++state.next);"
-           "return state.ids.get(v);"
-         "}"
-         "const playing=v=>!v.paused&&!v.ended;"
-         "if(command==='list')return JSON.stringify(videos.map(v=>{"
-           "const source=v.querySelector('source[src]');"
-           "const url=v.currentSrc||v.src||(source&&source.src)||'';"
-           "return {id:uid(v),playing:playing(v),"
-             "title:(v.title||v.getAttribute('aria-label')||v.ownerDocument.title||'Video').slice(0,120),"
-             "url:/^https?:[/][/]/i.test(url)?url:'',"
-             "duration:v.duration===Infinity?'Live':Number.isFinite(v.duration)?"
-                "Math.floor(v.duration/60)+':'+String(Math.floor(v.duration)%%60).padStart(2,'0'):''};"
-         "}));"
-         "let video=videos.find(v=>uid(v)===(id||state.selected));"
-         "if(id&&!video)return '0';"
-         "if(!video){"
-           "let best=-1;"
-           "for(const v of videos){"
-             "const r=v.getBoundingClientRect();"
-             "const area=Math.max(0,Math.min(r.right,innerWidth)-Math.max(r.left,0))*"
-                        "Math.max(0,Math.min(r.bottom,innerHeight)-Math.max(r.top,0));"
-             "const score=area+(playing(v)?innerWidth*innerHeight+1:0);"
-             "if(score>best){video=v;best=score;}"
-           "}"
-         "}"
-         "const doc=video.ownerDocument;"
-         "const attempt=result=>{if(result&&result.catch)result.catch(()=>{});};"
-         "try{"
-           "switch(command){"
-             "case 'select':"
-               "state.selected=id;"
-               "for(const v of videos)if(v!==video&&playing(v))v.pause();"
-               "attempt(video.play());break;"
-             "case 'toggle':if(playing(video))video.pause();else attempt(video.play());break;"
-             "case 'back':case 'forward':{"
-               "const ranges=video.seekable;"
-               "const lo=ranges.length?ranges.start(0):0;"
-               "const hi=ranges.length?ranges.end(ranges.length-1):video.duration;"
-               "const target=video.currentTime+(command==='back'?-10:10);"
-               "video.currentTime=Math.max(lo,Number.isFinite(hi)?Math.min(hi,target):target);break;"
-             "}"
-             "case 'mute':video.muted=!video.muted;break;"
-             "case 'fullscreen':"
-               "if(doc.fullscreenElement)attempt(doc.exitFullscreen());"
-               "else if(doc.webkitFullscreenElement)doc.webkitExitFullscreen();"
-               "else if(video.webkitDisplayingFullscreen)video.webkitExitFullscreen();"
-               "else if(video.requestFullscreen)attempt(video.requestFullscreen());"
-               "else if(video.webkitRequestFullscreen)video.webkitRequestFullscreen();"
-               "else if(video.webkitEnterFullscreen)video.webkitEnterFullscreen();"
-               "break;"
-           "}"
-         "}catch(_){if(command==='select')return '0';}"
-         "return '1';"
-        "})('%@',%ld)", command, (long)videoID];
+    NSString *source = self.mediaScript;
+    if (!source.length) return nil;
+    NSString *script = [NSString stringWithFormat:@"(%@)('%@',%ld)", source, command, (long)videoID];
     return [webView stringByEvaluatingJavaScriptFromString:script];
 }
 
 - (BOOL)hasVideoInWebView:(BrowserWebView *)webView {
+    if (webView.youTubePlayer) return YES;
     return [[self run:@"has" videoID:0 inWebView:webView] isEqualToString:@"1"];
 }
 
+- (BOOL)usesPlayerControlsInWebView:(BrowserWebView *)webView {
+    if (webView.youTubePlayer) return YES;
+    return [[self run:@"playerControls" videoID:0 inWebView:webView] isEqualToString:@"1"];
+}
+
+- (BOOL)expandVideoInWebView:(BrowserWebView *)webView {
+    if (webView.youTubePlayer) {
+        webView.youTubePlayer.fullScreen = YES;
+        return webView.youTubePlayer.isFullScreen;
+    }
+    return [[self run:@"expand" videoID:0 inWebView:webView] isEqualToString:@"1"];
+}
+
+- (BOOL)expandVideoForControlAtPoint:(CGPoint)point inWebView:(BrowserWebView *)webView
+                     usingDOMService:(BrowserDOMInteractionService *)dom {
+    // Resolve the icon and its video in the same evaluation, including same-origin frames.
+    NSString *source = self.mediaScript;
+    if (!source.length) return NO;
+    NSString *body = [NSString stringWithFormat:@"return (%@)('expandButton', 0, resolvedElement);", source];
+    NSString *result = [dom evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:body];
+    return [result isEqualToString:@"1"];
+}
+
+- (void)exitFullscreenInWebView:(BrowserWebView *)webView {
+    if (webView.youTubePlayer) {
+        webView.youTubePlayer.fullScreen = NO;
+        return;
+    }
+    [self run:@"exit" videoID:0 inWebView:webView];
+}
+
 - (BOOL)controlVideoInWebView:(BrowserWebView *)webView press:(UIPressType)press {
+    if (webView.youTubePlayer) return [webView.youTubePlayer control:press];
     NSString *command;
     switch (press) {
         case UIPressTypePlayPause:
@@ -109,14 +91,18 @@
         preferredStyle:UIAlertControllerStyleAlert];
     __weak UIViewController *presenter = host;
     NSInteger videoID = [video[@"id"] integerValue];
-    [options addAction:[UIAlertAction actionWithTitle:@"Play on page" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *action) {
-            if ([[self run:@"select" videoID:videoID inWebView:webView] isEqualToString:@"1"]) {
-                if (self.onVideoMode) self.onVideoMode();
-            } else {
-                [self showVideosInWebView:webView from:presenter];
-            }
-        }]];
+    void (^addPageAction)(NSString *, NSString *) = ^(NSString *label, NSString *command) {
+        [options addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                if ([[self run:command videoID:videoID inWebView:webView] isEqualToString:@"1"]) {
+                    if (self.onVideoMode) self.onVideoMode();
+                } else {
+                    [self showVideosInWebView:webView from:presenter];
+                }
+            }]];
+    };
+    addPageAction(@"Play on page", @"select");
+    addPageAction(@"Full screen on page", @"expand");
     if (direct) {
         [options addAction:[UIAlertAction actionWithTitle:@"Open in native player" style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *action) {
@@ -140,19 +126,28 @@
 }
 
 - (void)showVideosInWebView:(BrowserWebView *)webView from:(UIViewController *)host {
-    NSString *result = [self run:@"list" videoID:0 inWebView:webView];
+    NSString *result = webView.youTubePlayer ? nil : [self run:@"list" videoID:0 inWebView:webView];
     NSData *data = [result dataUsingEncoding:NSUTF8StringEncoding];
     id videos = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     UIAlertController *picker = [UIAlertController alertControllerWithTitle:@"Page videos"
         message:nil preferredStyle:UIAlertControllerStyleAlert];
     __weak UIViewController *presenter = host;
+    if (webView.youTubePlayer) {
+        [picker addAction:[UIAlertAction actionWithTitle:@"Full screen" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                if ([self expandVideoInWebView:webView] && self.onVideoMode) self.onVideoMode();
+            }]];
+        [picker addAction:[UIAlertAction actionWithTitle:@"Reload YouTube player" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) { [webView.youTubePlayer reloadPlayer]; }]];
+    }
+    NSUInteger number = 0;
     if ([videos isKindOfClass:NSArray.class]) {
         for (NSDictionary *video in videos) {
             if (![video isKindOfClass:NSDictionary.class] || ![video[@"id"] isKindOfClass:NSNumber.class] ||
                 [video[@"id"] integerValue] <= 0) continue;
             NSString *name = [video[@"title"] isKindOfClass:NSString.class] ? video[@"title"] : @"Video";
             NSString *duration = [video[@"duration"] isKindOfClass:NSString.class] ? video[@"duration"] : @"";
-            NSString *title = [NSString stringWithFormat:@"%lu. %@%@%@", (unsigned long)picker.actions.count + 1,
+            NSString *title = [NSString stringWithFormat:@"%lu. %@%@%@", (unsigned long)++number,
                 [video[@"playing"] isEqual:@YES] ? @"▶ " : @"",
                 duration.length ? [duration stringByAppendingString:@"  "] : @"", name];
             [picker addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault

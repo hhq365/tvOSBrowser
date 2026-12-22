@@ -314,11 +314,11 @@ static BOOL IsPageURL(NSURL *url) {
     [self action:@"help" title:@"Remote controls" icon:@"questionmark.circle"];
 }
 
-- (void)toggle:(NSString *)key title:(NSString *)title {
+- (void)toggle:(NSString *)key title:(NSString *)title subtitle:(NSString *)subtitle {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     BOOL enabled = [defaults boolForKey:key];
     __weak typeof(self) panel = self;
-    [self row:title icon:enabled ? @"checkmark.square.fill" : @"square" subtitle:nil select:^{
+    [self row:title icon:enabled ? @"checkmark.square.fill" : @"square" subtitle:subtitle select:^{
         [defaults setBool:!enabled forKey:key];
         [panel rebuild];
     }];
@@ -339,8 +339,8 @@ static BOOL IsPageURL(NSURL *url) {
         panel.preferences.dontShowDashboardOnLaunch = show;
         [panel rebuild];
     }];
-    [self toggle:@"TVBlockAds" title:@"Block common ad domains"];
-    [self toggle:@"TVBlockPopups" title:@"Block pop-ups"];
+    [self toggle:@"TVBlockAds" title:@"Block ads" subtitle:@"Default for sites without a custom ad setting"];
+    [self toggle:@"TVBlockPopups" title:@"Block pop-ups" subtitle:nil];
     if (IsPageURL(self.pageURL)) [self action:@"setHome" title:@"Set this page as home" icon:@"house"];
     NSString *home = self.preferences.homePageURLString;
     if (home.length) {
@@ -361,7 +361,7 @@ static BOOL IsPageURL(NSURL *url) {
 
 - (void)buildLayout {
     self.heading.text = @"Customize toolbar";
-    self.hint.text = @"Select to show or hide   ·   Press → to move a button";
+    self.hint.text = @"Select to show or hide   ·   Press → to move within the row";
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSArray *hidden = [BrowserTVBar hiddenActions];
     NSArray *focuses = @[@"address", @"back", @"last"];
@@ -413,6 +413,7 @@ static BOOL IsPageURL(NSURL *url) {
     for (NSInteger offset = -1; offset <= 1; offset += 2) {
         NSInteger destination = position + offset;
         if ((NSUInteger)destination >= order.count) continue;
+        if ((position < BrowserTVBar.topActionCount) != (destination < BrowserTVBar.topActionCount)) continue;
         NSString *label = offset < 0 ? @"Move left" : @"Move right";
         [alert addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             NSMutableArray *changed = order.mutableCopy;

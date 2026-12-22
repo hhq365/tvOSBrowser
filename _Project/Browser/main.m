@@ -11,6 +11,7 @@
 
 int main(int argc, char * argv[]) {
 	@autoreleasepool {
+	    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"TVBlockAds": @YES}];
 	    return UIApplicationMain(argc, argv, nil, NSStringFromClass([AppDelegate class]));
 	}
 }

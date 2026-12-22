@@ -7,6 +7,26 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
 
 @implementation BrowserDOMInteractionService
 
++ (NSString *)pagePlayerScript {
+    static NSString *source;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableString *adapters = [NSMutableString string];
+        for (NSString *name in @[@"BrowserDPlayer", @"BrowserVideoJS"]) {
+            NSURL *url = [NSBundle.mainBundle URLForResource:name withExtension:@"js"];
+            NSString *script = url ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil] : nil;
+            if (script.length) [adapters appendFormat:@"%@\n", script];
+        }
+        [adapters appendString:
+            @"function tvBroPagePlayer(root,video){"
+             "if(root.matches('.video-js') && typeof tvBroVideoJS==='function') return tvBroVideoJS(root,video);"
+             "if(root.matches('.dplayer') && typeof tvBroDPlayer==='function') return tvBroDPlayer(root,video);"
+             "}"];
+        source = [adapters copy];
+    });
+    return source;
+}
+
 - (CGPoint)DOMPointForCursorOrigin:(CGPoint)cursorOrigin
                             inView:(UIView *)containerView
                            webView:(BrowserWebView *)webView {
@@ -137,14 +157,19 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
         return @"false";
     }
 
-    return [self evaluateResolvedElementJavaScriptAtPoint:point
-                                                  webView:webView
-                                                     body:@"var candidate = interactiveElement || resolvedElement;"
-                                                          "while (candidate) {"
-                                                              "if (candidate.matches && candidate.matches(interactiveSelector)) { return 'true'; }"
-                                                              "candidate = candidate.parentElement;"
-                                                          "}"
-                                                          "return 'false';"];
+    static NSString *body;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        body = [NSString stringWithFormat:
+            @"%@\n"
+             "const player = resolvedElement?.closest('.dplayer,.video-js');"
+             "if (player) {"
+                 "tvBroPagePlayer(player)?.show(x,y);"
+                 "interactiveElement = closestMatch(resolveElement(document,x,y),interactiveSelector);"
+             "}"
+             "return interactiveElement ? 'true' : 'false';", BrowserDOMInteractionService.pagePlayerScript];
+    });
+    return [self evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:body];
 }
 
 - (NSString *)javaScriptEscapedString:(NSString *)string {

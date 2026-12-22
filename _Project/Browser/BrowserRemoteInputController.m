@@ -32,6 +32,7 @@ static UIImage *BrowserPointerCursor(void) {
 @property (nonatomic) CFTimeInterval manualScrollLastTimestamp;
 @property (nonatomic) CFTimeInterval manualScrollLastMovementTimestamp;
 @property (nonatomic) BOOL pageOwnsSelect;
+@property (nonatomic) BOOL videoOwnsSelect;
 @property (nonatomic) CFTimeInterval lastSelectPressTimestamp;
 @property (nonatomic) BOOL awaitingSecondSelectPress;
 @property (nonatomic) CFTimeInterval menuBegan;
@@ -179,6 +180,8 @@ static UIImage *BrowserPointerCursor(void) {
 // root and a button. Only a press that began on the page may click the DOM.
 - (void)handleGlobalSelectPress:(UIPress *)press {
     if (press.phase == UIPressPhaseBegan) {
+        self.videoOwnsSelect = [self.host browserRemoteInputControllerVideoActive] &&
+            ![self.host browserRemoteInputControllerPresentedViewController];
         self.pageOwnsSelect = !self.hasNativeFocus && ![self.host browserRemoteInputControllerTabOverviewVisible];
         self.contextTriggered = NO;
         if (self.pageOwnsSelect && self.cursorModeEnabled) {
@@ -335,13 +338,21 @@ static UIImage *BrowserPointerCursor(void) {
         [self cancelHeldPress];
         self.heldArrow = press.type;
         self.arrowSteps = 0;
-        [self stepArrow];
-        if (video && !horizontal) return;
+        if (video && !horizontal) {
+            [self stepArrow];
+            return;
+        }
+        // The first step runs page JavaScript and pumps the run loop. A key-up
+        // delivered during that evaluation must cancel the pending repeat too.
         __weak typeof(self) weakSelf = self;
-        self.arrowTimer = [NSTimer scheduledTimerWithTimeInterval:video ? 0.32 : 0.055 repeats:YES block:^(__unused NSTimer *timer) {
+        NSTimer *repeat = [NSTimer timerWithTimeInterval:video ? 0.32 : 0.055 repeats:YES block:^(__unused NSTimer *timer) {
             [weakSelf stepArrow];
         }];
-        self.arrowTimer.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.35];
+        self.arrowTimer = repeat;
+        [self stepArrow];
+        if (self.arrowTimer != repeat) return;
+        repeat.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.35];
+        [[NSRunLoop mainRunLoop] addTimer:repeat forMode:NSDefaultRunLoopMode];
     }
 }
 
@@ -370,7 +381,11 @@ static UIImage *BrowserPointerCursor(void) {
         return YES;
     }
     if ([self.host browserRemoteInputControllerVideoActive]) {
-        if (press.type == UIPressTypeSelect) [self.host browserRemoteInputControllerHandleVideoPress:press.type];
+        // A toolbar button can enter video mode during this very Select.
+        if (press.type == UIPressTypeSelect && self.videoOwnsSelect) {
+            self.videoOwnsSelect = NO;
+            [self.host browserRemoteInputControllerHandleVideoPress:press.type];
+        }
         return YES;
     }
     if (self.hasNativeFocus) return NO;

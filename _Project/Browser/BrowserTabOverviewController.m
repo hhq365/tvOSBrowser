@@ -57,9 +57,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
 - (NSInteger)activeTabDisplayItemIndex;
 - (nullable BrowserTabViewModel *)tabForDisplayItemIndex:(NSInteger)displayItemIndex;
 - (void)handleSelectionForDisplayItemIndex:(NSInteger)displayItemIndex;
-- (void)handleCloseRequestForDisplayItemIndex:(NSInteger)displayItemIndex;
-- (void)handleAlternateAction;
-- (void)reloadPresentedOverviewIfNeeded;
 - (void)overviewViewControllerDidDisappear:(BrowserTabOverviewViewController *)viewController;
 
 @end
@@ -79,7 +76,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
 @property (nonatomic) UIImageView *addIconView;
 @property (nonatomic) UILabel *titleLabel;
 @property (nonatomic) UILabel *urlLabel;
-@property (nonatomic) UILabel *hintLabel;
 @property (nonatomic) BOOL addCard;
 @property (nonatomic) BOOL activeTab;
 
@@ -129,13 +125,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
         _urlLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
         _urlLabel.numberOfLines = 2;
         [_cardBackgroundView addSubview:_urlLabel];
-
-        _hintLabel = [[UILabel alloc] initWithFrame:CGRectMake(30.0, kTabCardHeight - 44.0, kTabCardWidth - 60.0, 24.0)];
-        _hintLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.58];
-        _hintLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
-        _hintLabel.textAlignment = NSTextAlignmentRight;
-        _hintLabel.hidden = YES;
-        [_cardBackgroundView addSubview:_hintLabel];
     }
     return self;
 }
@@ -153,7 +142,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
     self.addIconBackdropView.hidden = NO;
     self.titleLabel.text = @"New Tab";
     self.urlLabel.text = @"Open the home page";
-    self.hintLabel.hidden = YES;
     [self updateAppearance];
 }
 
@@ -165,8 +153,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
     self.addIconBackdropView.hidden = YES;
     self.titleLabel.text = tab.title.length > 0 ? tab.title : @"New Tab";
     self.urlLabel.text = tab.URLString.length > 0 ? tab.URLString : @"Home page";
-    self.hintLabel.text = @"Play/Pause to Close";
-    self.hintLabel.hidden = !self.isFocused;
     [self updateAppearance];
 }
 
@@ -188,7 +174,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
     self.layer.shadowOpacity = (focused || self.activeTab) ? 0.78 : 0.0;
     self.layer.shadowRadius = focused ? 18.0 : 12.0;
     self.transform = focused ? CGAffineTransformMakeScale(1.06, 1.06) : CGAffineTransformIdentity;
-    self.hintLabel.hidden = self.addCard || !focused;
 }
 
 @end
@@ -198,7 +183,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
 - (instancetype)initWithOverviewController:(BrowserTabOverviewController *)overviewController;
 - (void)reload;
 - (void)updateCardAtTabIndex:(NSInteger)tabIndex;
-- (void)handleAlternateAction;
 
 @end
 
@@ -263,7 +247,7 @@ static CGFloat const kTabCardURLHeight = 64.0;
 
     UILabel *subtitleLabel = [UILabel new];
     subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    subtitleLabel.text = @"Switch tabs, open a new one, or close the focused tab.";
+    subtitleLabel.text = @"Use × on the bottom toolbar to close the current tab.";
     subtitleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.6];
     subtitleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     [panelView.contentView addSubview:subtitleLabel];
@@ -290,7 +274,7 @@ static CGFloat const kTabCardURLHeight = 64.0;
 
     UILabel *footerLabel = [UILabel new];
     footerLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    footerLabel.text = @"Select: Open   Play/Pause: Close Focused Tab   Menu: Dismiss";
+    footerLabel.text = @"Select to open     Menu to dismiss";
     footerLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.62];
     footerLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
     footerLabel.textAlignment = NSTextAlignmentCenter;
@@ -369,15 +353,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
     }
 }
 
-- (void)handleAlternateAction {
-    NSInteger focusedItemIndex = [self currentFocusedItemIndex];
-    if (focusedItemIndex == NSNotFound || focusedItemIndex >= self.overviewController.viewModel.tabs.count) {
-        return;
-    }
-    self.preferredFocusItemIndex = focusedItemIndex;
-    [self.overviewController handleCloseRequestForDisplayItemIndex:focusedItemIndex];
-}
-
 - (NSInteger)currentFocusedItemIndex {
     for (NSIndexPath *indexPath in self.collectionView.indexPathsForVisibleItems) {
         UICollectionViewCell *cell = [self.collectionView cellForItemAtIndexPath:indexPath];
@@ -431,10 +406,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
     UIPress *press = presses.anyObject;
     if (press != nil && press.type == UIPressTypeMenu) {
         [self.overviewController dismiss];
-        return;
-    }
-    if (press != nil && press.type == UIPressTypePlayPause) {
-        [self handleAlternateAction];
         return;
     }
     [super pressesEnded:presses withEvent:event];
@@ -502,7 +473,7 @@ static CGFloat const kTabCardURLHeight = 64.0;
 }
 
 - (void)reload {
-    [self reloadPresentedOverviewIfNeeded];
+    [self.presentedOverviewViewController reload];
 }
 
 - (void)updateCardAtIndex:(NSInteger)tabIndex {
@@ -535,24 +506,6 @@ static CGFloat const kTabCardURLHeight = 64.0;
 
     [self.host browserTabOverviewControllerSwitchToTabAtIndex:displayItemIndex];
     [self dismiss];
-}
-
-- (void)handleCloseRequestForDisplayItemIndex:(NSInteger)displayItemIndex {
-    NSInteger tabIndex = displayItemIndex;
-    if (tabIndex < 0 || tabIndex >= self.viewModel.tabs.count || self.viewModel.tabs.count <= 1) {
-        return;
-    }
-
-    [self.host browserTabOverviewControllerCloseTabAtIndex:tabIndex];
-    [self reloadPresentedOverviewIfNeeded];
-}
-
-- (void)handleAlternateAction {
-    [self.presentedOverviewViewController handleAlternateAction];
-}
-
-- (void)reloadPresentedOverviewIfNeeded {
-    [self.presentedOverviewViewController reload];
 }
 
 - (void)overviewViewControllerDidDisappear:(BrowserTabOverviewViewController *)viewController {

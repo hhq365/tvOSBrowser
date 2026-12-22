@@ -1,4 +1,83 @@
 #import <XCTest/XCTest.h>
+#import "Browser/BrowserYouTubePlayer.h"
+
+@interface BrowserYouTubePlayerTests : XCTestCase
+@end
+
+@implementation BrowserYouTubePlayerTests
+
+- (void)testYouTubeWatchURLKeepsPageContext {
+    NSURL *watch = [NSURL URLWithString:@"https://www.youtube.com/watch?list=example&v=d1cjv4So_Ys&index=3#comments"];
+    XCTAssertEqualObjects(BrowserYouTubeWatchURL(watch), watch);
+    for (NSString *base in @[@"https://www.youtube.com/shorts/", @"https://youtube.com/live/", @"https://youtu.be/"]) {
+        NSURL *link = [NSURL URLWithString:[base stringByAppendingString:@"d1cjv4So_Ys?t=1m2s&list=example"]];
+        XCTAssertEqualObjects(BrowserYouTubeWatchURL(link).absoluteString,
+                              @"https://www.youtube.com/watch?v=d1cjv4So_Ys&t=1m2s&list=example", @"%@", link);
+    }
+}
+
+- (void)testYouTubePlayerFrameScalesDocumentCoordinates {
+    NSArray *box = @[@16, @320, @1280, @720, @1920];
+    CGRect frame = BrowserYouTubePlayerFrame(box, 960);
+    XCTAssertTrue(CGRectEqualToRect(frame, CGRectMake(8, 160, 640, 360)));
+    XCTAssertTrue(CGRectEqualToRect(BrowserYouTubePlayerFrame(box, 0), CGRectZero));
+    for (NSArray *invalid in @[@[], @[@0, @0, @0, @720, @1920], @[@0, @0, @1280, @720, @0],
+                               @[@0, @(NAN), @1280, @720, @1920]]) {
+        XCTAssertTrue(CGRectEqualToRect(BrowserYouTubePlayerFrame(invalid, 960), CGRectZero), @"%@", invalid);
+    }
+}
+
+- (void)testYouTubePlayerRequestIdentifiesAppAndDropsUnrelatedParameters {
+    for (NSString *link in @[
+        @"https://www.youtube.com/watch?list=example&v=d1cjv4So_Ys&index=3#comments",
+        @"https://youtube.com:443/watch?v=d1cjv4So_Ys",
+        @"https://m.youtube.com/watch?v=d1cjv4So_Ys",
+        @"https://www.youtube.com/shorts/d1cjv4So_Ys?feature=share",
+        @"https://youtube.com/live/d1cjv4So_Ys",
+        @"https://youtu.be/d1cjv4So_Ys?si=example",
+    ]) {
+        NSURLRequest *request = BrowserYouTubePlayerRequest([NSURL URLWithString:link], @"com.Example.TVBro");
+        XCTAssertEqualObjects(request.URL.absoluteString,
+                              @"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1", @"%@", link);
+        XCTAssertEqualObjects([request valueForHTTPHeaderField:@"Referer"], @"https://com.example.tvbro");
+    }
+}
+
+- (void)testYouTubePlayerStartTime {
+    NSString *base = @"https://youtu.be/YE7VzlLtp-4?";
+    NSString *player = @"https://www.youtube.com/embed/YE7VzlLtp-4?playsinline=1&autoplay=1";
+    NSDictionary *offsets = @{@"t=91": @"&start=91", @"start=32": @"&start=32", @"t=1h2m3s": @"&start=3723",
+                              @"t=2m": @"&start=120", @"t=-2": @"", @"t=9oops": @"", @"t=0": @""};
+    for (NSString *query in offsets) {
+        NSURL *link = [NSURL URLWithString:[base stringByAppendingString:query]];
+        NSURLRequest *request = BrowserYouTubePlayerRequest(link, @"com.example.tvbro");
+        XCTAssertEqualObjects(request.URL.absoluteString, [player stringByAppendingString:offsets[query]], @"%@", query);
+    }
+}
+
+- (void)testYouTubePlayerRejectsAmbiguousOrNonVideoURLs {
+    for (NSString *link in @[
+        @"http://www.youtube.com/watch?v=d1cjv4So_Ys",
+        @"https://youtube.com.example.org/watch?v=d1cjv4So_Ys",
+        @"https://user@youtube.com/watch?v=d1cjv4So_Ys",
+        @"https://youtube.com:444/watch?v=d1cjv4So_Ys",
+        @"https://www.youtube.com/embed/d1cjv4So_Ys",
+        @"https://www.youtube.com/results?search_query=blender",
+        @"https://www.youtube.com/watch?v=d1cjv4So_Ys&v=YE7VzlLtp-4",
+        @"https://www.youtube.com/watch?v=&v=d1cjv4So_Ys",
+        @"https://www.youtube.com/watch?v=d1cjv4So%2FYs",
+        @"https://www.youtube.com/shorts/d1cjv4So_Ys/extra",
+        @"https://youtu.be/d1cjv4So_Ys?v=YE7VzlLtp-4",
+        @"https://youtu.be/short",
+    ]) {
+        NSURL *url = [NSURL URLWithString:link];
+        XCTAssertNil(BrowserYouTubePlayerRequest(url, @"com.example.tvbro"), @"%@", link);
+        XCTAssertEqualObjects(BrowserYouTubeWatchURL(url), url, @"%@", link);
+    }
+    XCTAssertNil(BrowserYouTubePlayerRequest([NSURL URLWithString:@"https://youtu.be/d1cjv4So_Ys"], nil));
+}
+
+@end
 
 @interface BrowserRemoteTests : XCTestCase
 @end
@@ -22,7 +101,8 @@
     self.continueAfterFailure = NO;
     XCUIApplication *app = [XCUIApplication new];
     app.launchArguments = @[@"-BrowserSession", @"{tabs=({URLString=\"about:blank\";});activeTabIndex=0;}",
-                            @"-TVBarOrder", @"()", @"-TVBarInitialFocus", @"address", @"-TVBarHiddenActions", @"(history,find,settings)",
+                            @"-TVBarOrder", @"()", @"-TVBarInitialFocus", @"address", @"-TVBarHiddenActions", @"(find)",
+                            @"-HISTORY", @"()", @"-FAVORITES", @"()",
                             @"-DontShowDashboardOnLaunch", @"NO", @"-homepage", @"about:blank"];
     [app launch];
     XCUIElement *address = app.buttons[@"TVBar.address"];
@@ -49,17 +129,20 @@
     [self press:XCUIRemoteButtonDown];
     XCTAssertTrue(tabs.firstMatch.hasFocus);
     [self press:XCUIRemoteButtonRight];
-    XCTAssertTrue(app.buttons[@"TVBar.closeTab"].hasFocus);
-    [self press:XCUIRemoteButtonRight];
     XCTAssertTrue(app.buttons[@"TVBar.newTab"].hasFocus);
     [self press:XCUIRemoteButtonSelect];
     XCTAssertEqual(tabs.count, 2u);
     XCTAssertTrue([tabs elementBoundByIndex:1].hasFocus);
     [self capture:@"tabs"];
+    XCTAssertEqual([app.buttons matchingIdentifier:@"TVBar.closeTab"].count, 1u);
+    [self press:XCUIRemoteButtonLeft];
+    XCTAssertTrue(tabs.firstMatch.hasFocus);
+    [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue([tabs elementBoundByIndex:1].hasFocus);
     [self press:XCUIRemoteButtonMenu];
     [self press:XCUIRemoteButtonMenu];
     XCTAssertTrue(address.hasFocus);
-    for (int i = 0; i < 5; i++) [self press:XCUIRemoteButtonRight];
+    for (int i = 0; i < 3; i++) [self press:XCUIRemoteButtonRight];
     XCTAssertTrue(app.buttons[@"TVBar.more"].hasFocus);
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue(app.cells.firstMatch.hasFocus);
@@ -78,18 +161,173 @@
     XCTAssertTrue([app.cells elementBoundByIndex:1].hasFocus);
 }
 
+- (XCUIApplication *)launchWithHTML:(NSString *)html {
+    NSString *base64 = [[html dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    NSString *session = [NSString stringWithFormat:@"{tabs=({URLString=\"data:text/html;base64,%@\";});activeTabIndex=0;}", base64];
+    XCUIApplication *app = [XCUIApplication new];
+    app.launchArguments = @[@"-BrowserSession", session, @"-TVBarOrder", @"()", @"-TVBarInitialFocus", @"address",
+                            @"-TVBarHiddenActions", @"(find)",
+                            @"-DontShowDashboardOnLaunch", @"NO", @"-homepage", @"about:blank"];
+    [app launch];
+    return app;
+}
+
+- (void)testMicrophoneOpensKeyboardAndTopCloseHidesBothRows {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [XCUIApplication new];
+    app.launchArguments = @[@"-BrowserSession", @"{tabs=({URLString=\"about:blank\";});activeTabIndex=0;}",
+                            @"-TVBarOrder", @"()", @"-TVBarInitialFocus", @"address",
+                            @"-TVBarHiddenActions", @"(find)", @"-DontShowDashboardOnLaunch", @"NO"];
+    [app launch];
+    XCUIElement *voice = app.buttons[@"TVBar.voice"];
+    XCTAssertTrue([voice waitForExistenceWithTimeout:6]);
+    for (int i = 0; i < 6; i++) [self press:XCUIRemoteButtonLeft];
+    XCTAssertTrue(voice.hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.keyboards.firstMatch waitForExistenceWithTimeout:4], @"%@", app.debugDescription);
+    [self capture:@"dictation"];
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue(app.textFields[@"Search or enter address"].hasFocus);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue(voice.hasFocus);
+    [self press:XCUIRemoteButtonLeft];
+    XCTAssertTrue(app.buttons[@"TVBar.menu"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertFalse(voice.exists);
+    XCTAssertFalse(app.buttons[@"TVBar.closeTab"].exists);
+}
+
+- (void)testBottomCloseTargetsCurrentTabAndRestoresHomeAfterLastTab {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:@"<title>First page</title><button>First page loaded</button>"];
+    XCTAssertTrue([app.buttons[@"First page loaded"] waitForExistenceWithTimeout:8]);
+    XCUIElementQuery *tabs = [app.buttons matchingIdentifier:@"TVBar.tab"];
+    XCUIElement *close = app.buttons[@"TVBar.closeTab"];
+    [self press:XCUIRemoteButtonDown];
+    [self press:XCUIRemoteButtonRight];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertEqual(tabs.count, 2u);
+    [self press:XCUIRemoteButtonLeft];
+    XCTAssertTrue(tabs.firstMatch.hasFocus);
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(app.buttons[@"TVBar.back"].hasFocus);
+    [self press:XCUIRemoteButtonLeft];
+    XCTAssertTrue(close.hasFocus);
+    XCTAssertEqualObjects(close.value, [tabs elementBoundByIndex:1].label);
+    XCTAssertGreaterThan(CGRectGetMinY(close.frame), CGRectGetMaxY(tabs.firstMatch.frame));
+    [self capture:@"closeTab"];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertEqual(tabs.count, 1u);
+    XCTAssertTrue(tabs.firstMatch.hasFocus);
+    XCTAssertTrue(app.buttons[@"First page loaded"].exists);
+    XCTAssertEqualObjects(close.value, tabs.firstMatch.label);
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(close.hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertEqual(tabs.count, 1u);
+    XCTAssertTrue(tabs.firstMatch.hasFocus);
+    XCTAssertFalse(app.buttons[@"First page loaded"].exists);
+    XCTAssertEqualObjects(app.buttons[@"TVBar.address"].value, @"");
+}
+
+- (void)testHoldingBottomCloseConfirmsBeforeClosingOtherTabs {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [XCUIApplication new];
+    NSString *session = @"{tabs=({URLString=\"about:blank\";title=Left;},{URLString=\"about:blank\";},"
+                         "{URLString=\"about:blank\";title=Right;});activeTabIndex=1;}";
+    app.launchArguments = @[@"-BrowserSession", session,
+                            @"-TVBarOrder", @"()", @"-TVBarInitialFocus", @"back",
+                            @"-TVBarHiddenActions", @"(find)", @"-DontShowDashboardOnLaunch", @"NO"];
+    [app launch];
+    XCUIElementQuery *tabs = [app.buttons matchingIdentifier:@"TVBar.tab"];
+    XCTAssertTrue([app.buttons[@"TVBar.back"] waitForExistenceWithTimeout:6]);
+    XCTAssertEqual(tabs.count, 3u);
+    NSString *currentTitle = [tabs elementBoundByIndex:1].label;
+    [self press:XCUIRemoteButtonLeft];
+    XCUIElement *close = app.buttons[@"TVBar.closeTab"];
+    XCTAssertTrue(close.hasFocus);
+    XCUIElement *confirm = [app.sheets.buttons matchingIdentifier:@"Close other tabs"].firstMatch;
+    [XCUIRemote.sharedRemote pressButton:XCUIRemoteButtonSelect forDuration:0.85];
+    XCTAssertTrue([confirm waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertEqual(tabs.count, 3u);
+    XCTAssertTrue([tabs elementBoundByIndex:1].hasFocus);
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(close.hasFocus);
+    [XCUIRemote.sharedRemote pressButton:XCUIRemoteButtonSelect forDuration:0.85];
+    XCTAssertTrue([confirm waitForExistenceWithTimeout:3]);
+    // tvOS focuses Cancel to the left of the destructive action.
+    [self press:XCUIRemoteButtonRight];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertEqual(tabs.count, 1u);
+    XCTAssertEqualObjects(tabs.firstMatch.label, currentTitle);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"hasFocus == YES"]
+              evaluatedWithObject:tabs.firstMatch handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testAdBadgeCountsBlockedRequestsAndHidesOnNewTab {
+    self.continueAfterFailure = NO;
+    NSMutableString *html = [NSMutableString stringWithString:@"<title>Ad filter</title>"];
+    for (int i = 0; i < 10; i++) {
+        [html appendFormat:@"<img src='https://www.youtube.com/pagead/tvbro-test-%d.png'>", i];
+    }
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCUIElement *ads = app.buttons[@"TVBar.ads"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"value == %@", @"On, 10 blocked requests"]
+              evaluatedWithObject:ads handler:nil];
+    [self waitForExpectationsWithTimeout:8 handler:nil];
+    [self capture:@"adCount"];
+    [self press:XCUIRemoteButtonDown];
+    [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.newTab"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertEqualObjects(ads.value, @"On");
+}
+
+- (void)testQuickBarNavigationZoomAndFullScreen {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:
+        @"<title>Page controls</title><button>Video page</button><video playsinline width='480' height='270'></video>"];
+    XCTAssertTrue([app.buttons[@"Video page"] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(app.buttons[@"TVBar.address"].hasFocus);
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(app.buttons[@"TVBar.tab"].hasFocus);
+    [self press:XCUIRemoteButtonDown];
+    [self capture:@"quickBar"];
+    XCTAssertTrue(app.buttons[@"TVBar.back"].hasFocus);
+    for (int i = 0; i < 3; i++) [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.zoomIn"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertEqualObjects(app.staticTexts[@"TVBar.zoomPercent"].label, @"110%");
+    [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.zoomOut"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertEqualObjects(app.staticTexts[@"TVBar.zoomPercent"].label, @"100%");
+    [self press:XCUIRemoteButtonUp];
+    XCTAssertTrue(app.buttons[@"TVBar.tab"].hasFocus);
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(app.buttons[@"TVBar.zoomOut"].hasFocus);
+    [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.ads"].hasFocus);
+    [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.fullscreen"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
+    XCTAssertFalse(app.buttons[@"TVBar.fullscreen"].exists);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:3]);
+}
+
 // A page-sized target detects a second Select leaking through the tab button.
 // Keep the fixture offline so this test also exercises a fresh simulator.
 - (void)testTabSelectionDoesNotClickThrough {
     self.continueAfterFailure = NO;
     NSString *html = @"<title>Pointer test</title><button style='position:fixed;inset:0' "
                       "onclick='this.innerText=\"Activated\"'>Ready</button>";
-    NSString *base64 = [[html dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
-    NSString *session = [NSString stringWithFormat:@"{tabs=({URLString=\"data:text/html;base64,%@\";});activeTabIndex=0;}", base64];
-    XCUIApplication *app = [XCUIApplication new];
-    app.launchArguments = @[@"-BrowserSession", session, @"-TVBarInitialFocus", @"address",
-                            @"-DontShowDashboardOnLaunch", @"NO"];
-    [app launch];
+    XCUIApplication *app = [self launchWithHTML:html];
     XCUIElement *tab = app.buttons[@"TVBar.tab"];
     XCTAssertTrue([tab waitForExistenceWithTimeout:5]);
     XCTAssertTrue([app.buttons[@"Ready"] waitForExistenceWithTimeout:5]);
@@ -100,6 +338,239 @@
     XCTAssertFalse([app.buttons[@"Activated"] waitForExistenceWithTimeout:1]);
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.buttons[@"Activated"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testFullScreenOnPageUsesChosenVideo {
+    self.continueAfterFailure = NO;
+    NSString *html = @"<!doctype html><title>Choose a video</title>"
+                      "<style>.player{position:relative;width:320px;height:180px}"
+                      ".player video{width:100%;height:100%}button{position:absolute;inset:12px auto auto 12px}</style>"
+                      "<video title='First' playsinline width='480' height='270'></video>"
+                      "<div class='player'><video title='Second' playsinline></video><button>Small</button></div>"
+                      "<script>const video=document.querySelector('.player video');"
+                      "new ResizeObserver(()=>{document.querySelector('button').textContent="
+                      "video.clientWidth===innerWidth && video.clientHeight===innerHeight?'Second expanded':'Small';"
+                      "}).observe(video);</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Small"] waitForExistenceWithTimeout:15]);
+    [self press:XCUIRemoteButtonRight];
+    [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.videos"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCUIElement *second = [app.alerts.buttons matchingIdentifier:@"2. Second"].firstMatch;
+    XCTAssertTrue([second waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonDown];
+    [self press:XCUIRemoteButtonSelect];
+    XCUIElement *expand = [app.alerts.buttons matchingIdentifier:@"Full screen on page"].firstMatch;
+    XCTAssertTrue([expand waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonDown];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Second expanded"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"Small"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testDPlayerUsesWebFullScreenAndPlayerControls {
+    self.continueAfterFailure = NO;
+    // Position the bottom-right control under the initial pointer. Only the
+    // player's web API should change the layout, even after a second Select.
+    NSString *html = @"<!doctype html><title>DPlayer web API</title>"
+                      "<style>.dplayer{position:fixed;right:calc(50% - 16px);bottom:calc(50% - 16px);width:320px;height:180px}"
+                      ".dplayer-fulled{inset:0;width:100%;height:100%}video{width:100%;height:100%}"
+                      "button{position:absolute;right:0;bottom:0;width:180px;height:80px}</style>"
+                      "<div class='dplayer'><video playsinline class='dplayer-video-current'></video>"
+                      "<div class='dplayer-controller'><div class='dplayer-full'>"
+                      "<button class='dplayer-icon dplayer-full-icon'>Ready</button></div></div></div>"
+                      "<script>const container=document.querySelector('.dplayer'),video=container.querySelector('video');"
+                      "const button=container.querySelector('button'),calls=[];"
+                      "function record(name){calls.push(name);button.textContent=calls.join(' ')}"
+                      "function setFull(mode,on){"
+                      " if(mode!=='web')return record('Wrong mode');"
+                      " container.classList.toggle('dplayer-fulled',on);"
+                      " document.body.classList.toggle('dplayer-web-fullscreen-fix',on);"
+                      " if(video.clientWidth!==(on?innerWidth:320)||video.clientHeight!==(on?innerHeight:180))return record('Wrong size');"
+                      " record(on?'Web':'Cancel')}"
+                      "window.a_dp={container,video,toggle(){record('Toggle')},fullScreen:{"
+                      " request(mode){setFull(mode,true)},cancel(mode){setFull(mode,false)},"
+                      " isFullScreen(mode){return mode==='web'&&container.classList.contains('dplayer-fulled')}}};"
+                      "button.onclick=()=>record('Browser');"
+                      "const styles=new MutationObserver(()=>{"
+                      " if(container.style.position==='fixed'||video.style.position==='fixed') record('Inline CSS')});"
+                      "for(const el of [container,video]){"
+                      " el.requestFullscreen=el.webkitRequestFullscreen=el.webkitEnterFullscreen=button.onclick;"
+                      " styles.observe(el,{attributes:true,attributeFilter:['style']})}</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Ready"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Web"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Web Toggle"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"Web Toggle Cancel"] waitForExistenceWithTimeout:3]);
+    XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
+}
+
+- (void)testDPlayerFullScreenButtonUsesItsOwnVideo {
+    self.continueAfterFailure = NO;
+    // The larger video would win automatic selection. Put a DPlayer control
+    // under the initial pointer and report the smaller video's actual size.
+    NSString *html = @"<!doctype html><title>DPlayer controls</title>"
+                      "<style>.dplayer{position:fixed;left:calc(50% - 160px);top:calc(50% - 90px);width:320px;height:180px}"
+                      ".dplayer video,button,span,svg{display:block;width:100%;height:100%}"
+                      ".dplayer:not(.dplayer-show-controller) .dplayer-setting-icon{display:none}"
+                      "button{position:absolute;inset:0;padding:0}</style>"
+                      "<video playsinline width='640' height='360'></video>"
+                      "<div class='dplayer'><video playsinline class='dplayer-video-current'></video>"
+                      "<div class='dplayer-controller'><div class='dplayer-full'>"
+                      "<button class='dplayer-icon dplayer-full-icon'><span class='dplayer-icon-content'><svg></svg></span></button>"
+                      "</div><button class='dplayer-setting-icon' onclick='this.remove();report()'>Settings control</button></div></div>"
+                      "<script>const video=document.querySelector('.dplayer-video-current'),btn=document.querySelector('.dplayer-full-icon');"
+                      "let leaked=false;"
+                      "function report(){const r=video.getBoundingClientRect();"
+                      " const full=r.width===innerWidth && r.height===innerHeight;"
+                      " const inline=r.width===320 && r.height===180;"
+                      " const ready=document.querySelector('.dplayer-setting-icon');"
+                      " btn.setAttribute('aria-label',leaked?'Site clicked':ready?'DPlayer ready':full?'DPlayer expanded':inline?'DPlayer inline':'Unexpected size')}"
+                      "btn.onclick=()=>{leaked=true;report()};new ResizeObserver(report).observe(video);report();</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCUIElement *settings = app.buttons[@"Settings control"];
+    XCTAssertTrue([app.buttons[@"DPlayer ready"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue([settings waitForExistenceWithTimeout:2]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"DPlayer inline"] waitForExistenceWithTimeout:3]);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        [self press:XCUIRemoteButtonSelect];
+        XCTAssertTrue([app.buttons[@"DPlayer expanded"] waitForExistenceWithTimeout:3]);
+        [self press:XCUIRemoteButtonMenu];
+        XCTAssertTrue([app.buttons[@"DPlayer inline"] waitForExistenceWithTimeout:3]);
+        XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
+    }
+}
+
+- (void)testVideoJSProgressPaddingSendsPointerToSeekBar {
+    // The initial pointer falls inside the padding, below the thin seek bar.
+    NSString *html = @"<!doctype html><div class='video-js'>"
+                      "<div class='vjs-progress-control' style='position:fixed;inset:35% 0'>"
+                      "<div class='vjs-progress-holder' role='slider' tabindex='0' style='height:4px'></div></div></div>"
+                      "<button>Before seek</button>"
+                      "<script>document.querySelector('.vjs-progress-holder').onmousedown=e=>{"
+                      " if(Math.abs(e.clientX-innerWidth/2)<innerWidth/10)document.querySelector('button').textContent='Seek received'"
+                      "}</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Before seek"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Seek received"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testVideoJSUsesFullWindowAndPlayerControls {
+    self.continueAfterFailure = NO;
+    // Put the icon span under the initial pointer. The offline player's clock
+    // only changes through its API, so no network or decoder timing is involved.
+    NSString *html = @"<!doctype html><title>Video.js controls</title>"
+                      "<style>.video-js{position:fixed;right:calc(50% - 16px);bottom:calc(50% - 16px);width:320px;height:180px}"
+                      ".vjs-fullscreen{inset:0;width:100%;height:100%}video,span{display:block;width:100%;height:100%}"
+                      "button{position:absolute;right:0;bottom:0;width:200px;height:90px;padding:0}</style>"
+                      "<div id='movie' class='video-js'><video playsinline class='vjs-tech'></video>"
+                      "<div class='vjs-control-bar'><button class='vjs-fullscreen-control vjs-control vjs-button'>"
+                      "<span class='vjs-icon-placeholder'></span></button></div></div>"
+                      "<script>const root=document.getElementById('movie'),video=root.querySelector('video'),icon=root.querySelector('span');"
+                      "let full=false,active=false,paused=true,muted=false,time=12,leaked=false;"
+                      "const listeners=new Map();"
+                      "Object.defineProperties(video,{currentTime:{get:()=>time},paused:{get:()=>paused},muted:{get:()=>muted}});"
+                      "function report(){"
+                      " const locked=document.body.classList.contains('vjs-full-window'),overflow=document.documentElement.style.overflow;"
+                      " const mode=player.isFullWindow&&locked&&overflow==='hidden'&&full&&active&&video.clientWidth===innerWidth&&video.clientHeight===innerHeight?'Window':"
+                      " !player.isFullWindow&&!locked&&!overflow&&!full&&video.clientWidth===320&&video.clientHeight===180?'Inline':'Incomplete';"
+                      " icon.textContent=leaked?'Browser fullscreen':[mode,time,paused?'paused':'playing',muted?'muted':'audible'].join(' ')}"
+                      "const player=root.player={el:()=>root,isDisposed:()=>false,isFullWindow:false,"
+                      " on(name,fn){listeners.set(name,fn)},off(name,fn){if(listeners.get(name)===fn)listeners.delete(name)},"
+                      " enterFullWindow(){this.isFullWindow=true;document.documentElement.style.overflow='hidden';document.body.classList.add('vjs-full-window');report()},"
+                      " exitFullWindow(){if(!this.isFullWindow)leaked=true;this.isFullWindow=false;delete root.player;"
+                      " document.body.classList.remove('vjs-full-window');listeners.get('exitFullWindow')?.();setTimeout(report,0)},"
+                      " isFullscreen(on){if(on!==undefined){full=on;this.trigger('fullscreenchange')}return full},"
+                      " trigger(event){if(event==='fullscreenchange')root.classList.toggle('vjs-fullscreen',full);report()},"
+                      " userActive(on){if(on!==undefined){active=on;report()}return active},reportUserActivity(){},"
+                      " paused:()=>paused,play(){paused=false;report();return Promise.resolve()},pause(){paused=true;this.exitFullWindow()},"
+                      " currentTime(t){if(t!==undefined){time=t;report()}return time},"
+                      " muted(on){if(on!==undefined){muted=on;report()}return muted}};"
+                      "window.videojs={getPlayer:id=>id===root.id?player:null};"
+                      "const reject=()=>{leaked=true;report()};icon.parentElement.onclick=player.requestFullscreen=reject;"
+                      "for(const el of [root,video])el.requestFullscreen=el.webkitRequestFullscreen=el.webkitEnterFullscreen=reject;"
+                      "report()</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Inline 12 paused audible"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Window 12 paused audible"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    [self press:XCUIRemoteButtonRight];
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue([app.buttons[@"Window 22 playing muted"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"Inline 22 playing muted"] waitForExistenceWithTimeout:3]);
+    XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
+    // The site now exposes the player only via getPlayer(). It exits on pause
+    // without removing the video or restoring overflow. Up must re-enter.
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Window 22 playing muted"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Inline 22 paused muted"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonUp];
+    XCTAssertTrue([app.buttons[@"Window 22 paused muted"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"Inline 22 paused muted"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testVideoFullScreenAndNativeFallback {
+    self.continueAfterFailure = NO;
+    // Report the actual video rectangle through WebKit accessibility. Simulate
+    // an unavailable native player so this exercises the in-page fallback too.
+    NSString *html = @"<!doctype html><title>Offline video</title>"
+                      "<style>body{background:#eee}.player{position:relative;width:320px;height:180px}"
+                      "video{width:100%;height:100%;background:#085765}"
+                      "button{position:absolute;top:16px;left:16px;z-index:2147483647}</style>"
+                      "<div class='player'><video playsinline></video><button></button></div>"
+                      "<script>const video=document.querySelector('video'), label=document.querySelector('button');"
+                      "let denied=false;"
+                      "function report(){"
+                      " const r=video.getBoundingClientRect();"
+                      " const full=Math.abs(r.width-innerWidth)<2 && Math.abs(r.height-innerHeight)<2;"
+                      " const inline=r.width===320 && r.height===180;"
+                      " label.textContent=(full?'Expanded':inline?'Inline':'Other')+(denied?' after rejection':'');"
+                      "}"
+                      "video.requestFullscreen=()=>{denied=true;report();return Promise.reject(new Error('Unavailable'))};"
+                      "video.webkitRequestFullscreen=video.webkitEnterFullscreen=()=>{denied=true;report();throw Error('Unavailable')};"
+                      "new ResizeObserver(report).observe(video);report();</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Inline"] waitForExistenceWithTimeout:15]);
+    XCTAssertTrue(app.buttons[@"TVBar.address"].hasFocus);
+    for (int i = 0; i < 3; i++) [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.more"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCUIElement *full = [app.cells containingType:XCUIElementTypeStaticText identifier:@"Full screen"].firstMatch;
+    for (int i = 0; i < 12 && !(full.exists && full.hasFocus); i++) [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(full.hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Expanded"] waitForExistenceWithTimeout:4]);
+    XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
+    [self capture:@"videoExpanded"];
+
+    [self press:XCUIRemoteButtonUp];
+    XCTAssertTrue([app.buttons[@"Inline"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonUp];
+    XCTAssertTrue([app.buttons[@"Expanded after rejection"] waitForExistenceWithTimeout:4]);
+    [self capture:@"videoFallback"];
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertEqual(app.state, XCUIApplicationStateRunningForeground);
+    XCTAssertTrue([app.buttons[@"Inline after rejection"] waitForExistenceWithTimeout:3]);
+    XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
+    [self capture:@"videoRestored"];
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:3]);
 }
 
 @end

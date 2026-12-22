@@ -4,6 +4,7 @@
 #import "BrowserNavigationService.h"
 #import "BrowserVideoPlaybackCoordinator.h"
 #import "BrowserWebView.h"
+#import "BrowserYouTubePlayer.h"
 
 static UIColor *BrowserPageActionTextColor(void) {
     if (@available(tvOS 13, *)) {
@@ -42,8 +43,7 @@ static UIColor *BrowserPageActionTextColor(void) {
     return [self.domInteractionService evaluateHoverStateJavaScriptAtPoint:point webView:webView];
 }
 
-- (BOOL)handleTargetBlankLinkAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView {
-    NSDictionary *linkInfo = [self.domInteractionService linkInfoAtDOMPoint:point webView:webView];
+- (BOOL)handleTargetBlankLink:(NSDictionary *)linkInfo {
     NSString *href = [linkInfo[@"href"] isKindOfClass:[NSString class]] ? linkInfo[@"href"] : @"";
     NSString *target = [linkInfo[@"target"] isKindOfClass:[NSString class]] ? linkInfo[@"target"] : @"";
 
@@ -196,10 +196,19 @@ static UIColor *BrowserPageActionTextColor(void) {
 }
 
 - (BOOL)handlePageSelectionAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView {
+    NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:point webView:webView];
+    NSString *href = [link[@"href"] isKindOfClass:NSString.class] ? link[@"href"] : nil;
+    NSURL *url = href.length ? [NSURL URLWithString:href] : nil;
+    if (BrowserYouTubeVideoID(url, NULL)) {
+        // Preserve the list in history and the complete watch URL in the tab.
+        [webView loadRequest:[NSURLRequest requestWithURL:BrowserYouTubeWatchURL(url)]];
+        return YES;
+    }
+
     if ([self.videoPlaybackCoordinator handleSelectPressForVideoAtCursor]) {
         return YES;
     }
-    if ([self handleTargetBlankLinkAtDOMPoint:point webView:webView]) {
+    if ([self handleTargetBlankLink:link]) {
         return YES;
     }
 
@@ -227,6 +236,11 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                                  webView:webView
                                                                     body:@"var target = editableElement || interactiveElement || resolvedElement;"
                                                                          "if (!target) { return 'false'; }"
+                                                                         // A remote step can span the entire Video.js seek bar.
+                                                                         // Forward clicks on its padding to the site's own slider.
+                                                                         "if (resolvedElement?.matches('.video-js .vjs-progress-control')) {"
+                                                                             "target = resolvedElement.querySelector('.vjs-progress-holder') || target;"
+                                                                         "}"
                                                                          "try { if (target.focus) { target.focus(); } } catch (error) {}"
                                                                          "function dispatchPointerLikeEvent(type, constructorName) {"
                                                                              "try {"

@@ -2,6 +2,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@class BrowserYouTubePlayerView;
+
 @protocol BrowserWebViewDelegate <NSObject>
 
 @optional
@@ -9,6 +11,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)webView:(id _Nonnull)webView shouldStartLoadWithRequest:(NSURLRequest * _Nullable)request navigationType:(NSInteger)navigationType;
 - (BOOL)webView:(id _Nonnull)webView shouldCreateNewTabWithRequest:(NSURLRequest * _Nullable)request navigationType:(NSInteger)navigationType;
 - (void)webViewDidStartLoad:(id _Nonnull)webView;
+- (void)webViewDidChangePageURL:(id)webView;
+- (void)webViewDidChangeBlockedAdCount:(id)webView;
 - (void)webViewDidFinishLoad:(id _Nonnull)webView;
 - (void)webView:(id _Nonnull)webView didFailLoadWithError:(NSError * _Nonnull)error;
 
@@ -17,28 +21,42 @@ NS_ASSUME_NONNULL_BEGIN
 @interface BrowserWebView : UIView
 
 @property (nullable, nonatomic, weak) id<BrowserWebViewDelegate> delegate;
+@property (nullable, nonatomic, weak) BrowserYouTubePlayerView *youTubePlayer;
 @property (nullable, nonatomic, readonly, strong) NSURLRequest *request;
+// The committed top-level page, including same-document history changes.
+@property (nullable, nonatomic, readonly, copy) NSURL *pageURL;
 @property (nullable, nonatomic, readonly, strong) UIScrollView *scrollView;
 @property (nullable, nonatomic, readonly, copy) NSString *title;
 @property (nonatomic, readonly, getter=canGoBack) BOOL canGoBack;
 @property (nonatomic, readonly, getter=canGoForward) BOOL canGoForward;
 @property (nonatomic, readonly, getter=isLoading) BOOL loading;
+@property (nonatomic, readonly) NSUInteger blockedAdCount;
 @property (nonatomic) BOOL scalesPageToFit;
+// Per-tab page zoom, independent of the text-size preference. 100 restores automatic fitting.
+@property (nonatomic) NSInteger zoomPercent;
 
 - (instancetype)initWithCoder:(NSCoder *)coder NS_DESIGNATED_INITIALIZER;
 - (instancetype)initWithUserAgent:(NSString * _Nullable)userAgent
       allowsInlineMediaPlayback:(BOOL)allowsInlineMediaPlayback NS_DESIGNATED_INITIALIZER;
+// For an embedded player only, never a browsing tab.
+- (instancetype)initForEmbeddedPlaybackWithUserAgent:(NSString *)userAgent NS_DESIGNATED_INITIALIZER;
 
 - (void)loadRequest:(NSURLRequest * _Nullable)request;
+// HTTP(S) hosts inherit the global setting until overridden. Setting the
+// current default removes the override.
++ (BOOL)adBlockingEnabledForURL:(nullable NSURL *)url;
++ (void)setAdBlockingEnabled:(BOOL)enabled forURL:(NSURL *)url;
 - (void)updateContentFiltering;
 - (void)stopLoading;
 - (void)reload;
 - (void)goBack;
 - (void)goForward;
 - (nullable NSString *)stringByEvaluatingJavaScriptFromString:(NSString * _Nonnull)script;
+- (void)evaluateJavaScript:(NSString *)script completion:(void (^)(id _Nullable result))completion;
 - (NSString * _Nonnull)runtimeMediaPreferenceReport;
 - (void)setUserAgent:(NSString * _Nullable)userAgent;
 - (void)pauseAllMediaPlayback;
+- (void)setMediaPlaybackSuspended:(BOOL)suspended;
 
 + (nullable NSData *)cookieDataRepresentation;
 + (NSArray<NSHTTPCookie *> * _Nonnull)allCookies;

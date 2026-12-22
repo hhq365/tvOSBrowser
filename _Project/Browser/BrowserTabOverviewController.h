@@ -13,7 +13,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)browserTabOverviewControllerPresentViewController:(UIViewController *)viewController;
 - (void)browserTabOverviewControllerCreateNewTabLoadingHomePage:(BOOL)loadHomePage;
 - (void)browserTabOverviewControllerSwitchToTabAtIndex:(NSInteger)tabIndex;
-- (void)browserTabOverviewControllerCloseTabAtIndex:(NSInteger)tabIndex;
 
 @end
 
@@ -32,7 +31,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)dismiss;
 - (void)reload;
 - (void)updateCardAtIndex:(NSInteger)tabIndex;
-- (void)handleAlternateAction;
 - (BOOL)containsPoint:(CGPoint)viewPoint;
 - (BOOL)handleSelectionAtPoint:(CGPoint)viewPoint;
 

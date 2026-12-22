@@ -27,6 +27,10 @@
 		D9B0034B2D67F2C3001D58A1 /* BrowserTVHome.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0034A2D67F2C3001D58A1 /* BrowserTVHome.m */; };
 		D9B0044B2D67F2C3001D58A1 /* BrowserDownloads.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0044A2D67F2C3001D58A1 /* BrowserDownloads.m */; };
 		D9B0054B2D67F2C3001D58A1 /* BrowserTVMedia.m in Sources */ = {isa = PBXBuildFile; fileRef = D9B0054A2D67F2C3001D58A1 /* BrowserTVMedia.m */; };
+		D9B0054D2D67F2C3001D58A1 /* BrowserTVMedia.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B0054C2D67F2C3001D58A1 /* BrowserTVMedia.js */; };
+		D9B0054F2D67F2C3001D58A1 /* BrowserDPlayer.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B0054E2D67F2C3001D58A1 /* BrowserDPlayer.js */; };
+		D9B005512D67F2C3001D58A1 /* BrowserVideoJS.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B005502D67F2C3001D58A1 /* BrowserVideoJS.js */; };
+		9AD1020E5FC3D22376005004 /* BrowserYouTubePlayerView.m in Sources */ = {isa = PBXBuildFile; fileRef = 9AD1020E5FC3D22376005003 /* BrowserYouTubePlayerView.m */; };
 		A1B49A4E2D680900001D58A1 /* BrowserNavigationService.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A4D2D680900001D58A1 /* BrowserNavigationService.m */; };
 		A1B49A552D68143D001D58A1 /* BrowserMenuCoordinator.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A542D68143D001D58A1 /* BrowserMenuCoordinator.m */; };
 		A1B49A582D6828D4001D58A1 /* BrowserSessionStore.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A572D6828D4001D58A1 /* BrowserSessionStore.m */; };
@@ -52,6 +56,9 @@
 		B002B8701BAE420500C744AF /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = B002B86E1BAE420500C744AF /* Main.storyboard */; };
 		B002B8721BAE420500C744AF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B002B8711BAE420500C744AF /* Assets.xcassets */; };
 		FCFA00000000000000000001 /* BrowserRemoteTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000002 /* BrowserRemoteTests.m */; };
+		FCFA00000000000000000012 /* BrowserWebView.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A622D6A3800001D58A1 /* BrowserWebView.m */; };
+		FCFA00000000000000000013 /* BrowserAdFilterTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000014 /* BrowserAdFilterTests.m */; };
+		FCFA00000000000000000015 /* BrowserZoomTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000016 /* BrowserZoomTests.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -83,6 +90,12 @@
 		D9B0034A2D67F2C3001D58A1 /* BrowserTVHome.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTVHome.m; sourceTree = "<group>"; };
 		D9B0044A2D67F2C3001D58A1 /* BrowserDownloads.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserDownloads.m; sourceTree = "<group>"; };
 		D9B0054A2D67F2C3001D58A1 /* BrowserTVMedia.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserTVMedia.m; sourceTree = "<group>"; };
+		D9B0054C2D67F2C3001D58A1 /* BrowserTVMedia.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserTVMedia.js; sourceTree = "<group>"; };
+		D9B0054E2D67F2C3001D58A1 /* BrowserDPlayer.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserDPlayer.js; sourceTree = "<group>"; };
+		D9B005502D67F2C3001D58A1 /* BrowserVideoJS.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserVideoJS.js; sourceTree = "<group>"; };
+		9AD1020E5FC3D22376005001 /* BrowserYouTubePlayer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserYouTubePlayer.h; sourceTree = "<group>"; };
+		9AD1020E5FC3D22376005002 /* BrowserYouTubePlayerView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserYouTubePlayerView.h; sourceTree = "<group>"; };
+		9AD1020E5FC3D22376005003 /* BrowserYouTubePlayerView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserYouTubePlayerView.m; sourceTree = "<group>"; };
 		A1B49A4C2D680900001D58A1 /* BrowserNavigationService.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserNavigationService.h; sourceTree = "<group>"; };
 		A1B49A4D2D680900001D58A1 /* BrowserNavigationService.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserNavigationService.m; sourceTree = "<group>"; };
 		A1B49A532D68143D001D58A1 /* BrowserMenuCoordinator.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserMenuCoordinator.h; sourceTree = "<group>"; };
@@ -127,6 +140,8 @@
 		B002B8731BAE420500C744AF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B0F6B4611BAEBF9900E2F26B /* ../README.mdown */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = net.daringfireball.markdown; path = ../README.mdown; sourceTree = "<group>"; };
 		FCFA00000000000000000002 /* BrowserRemoteTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserRemoteTests.m; sourceTree = "<group>"; };
+		FCFA00000000000000000014 /* BrowserAdFilterTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserAdFilterTests.m; sourceTree = "<group>"; };
+		FCFA00000000000000000016 /* BrowserZoomTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserZoomTests.m; sourceTree = "<group>"; };
 		FCFA00000000000000000003 /* BrowserUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = BrowserUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -276,6 +291,12 @@
 			children = (
 				D9B005492D67F2C3001D58A1 /* BrowserTVMedia.h */,
 				D9B0054A2D67F2C3001D58A1 /* BrowserTVMedia.m */,
+				D9B0054C2D67F2C3001D58A1 /* BrowserTVMedia.js */,
+				D9B0054E2D67F2C3001D58A1 /* BrowserDPlayer.js */,
+				D9B005502D67F2C3001D58A1 /* BrowserVideoJS.js */,
+				9AD1020E5FC3D22376005001 /* BrowserYouTubePlayer.h */,
+				9AD1020E5FC3D22376005002 /* BrowserYouTubePlayerView.h */,
+				9AD1020E5FC3D22376005003 /* BrowserYouTubePlayerView.m */,
 				A1B49A752D6C1000001D58A1 /* BrowserNativeVideoAssetLoader.h */,
 				A1B49A732D6C1000001D58A1 /* BrowserNativeVideoAssetLoader.m */,
 				A1B49A702D6B7000001D58A1 /* BrowserYouTubeExtractor.h */,
@@ -301,6 +322,8 @@
 				B0F6B4611BAEBF9900E2F26B /* ../README.mdown */,
 				B002B8641BAE420500C744AF /* Browser */,
 				FCFA00000000000000000002 /* BrowserRemoteTests.m */,
+				FCFA00000000000000000014 /* BrowserAdFilterTests.m */,
+				FCFA00000000000000000016 /* BrowserZoomTests.m */,
 				B002B8631BAE420500C744AF /* Products */,
 				9675E1FA20855F6500A4A84A /* Frameworks */,
 			);
@@ -442,6 +465,9 @@
 				3A2A7C2221E790000083CB13 /* multi-tab.png in Resources */,
 				3A2A7C2421E790000083CB13 /* plus.png in Resources */,
 				B002B8721BAE420500C744AF /* Assets.xcassets in Resources */,
+				D9B0054D2D67F2C3001D58A1 /* BrowserTVMedia.js in Resources */,
+				D9B0054F2D67F2C3001D58A1 /* BrowserDPlayer.js in Resources */,
+				D9B005512D67F2C3001D58A1 /* BrowserVideoJS.js in Resources */,
 				B002B8701BAE420500C744AF /* Main.storyboard in Resources */,
 				3A2A7C1821E7805D0083CB13 /* right-arrow-forward.png in Resources */,
 				3A2A7C1E21E7842F0083CB13 /* menu-2.png in Resources */,
@@ -502,6 +528,7 @@
 				D9B0034B2D67F2C3001D58A1 /* BrowserTVHome.m in Sources */,
 				D9B0044B2D67F2C3001D58A1 /* BrowserDownloads.m in Sources */,
 				D9B0054B2D67F2C3001D58A1 /* BrowserTVMedia.m in Sources */,
+				9AD1020E5FC3D22376005004 /* BrowserYouTubePlayerView.m in Sources */,
 				B002B86D1BAE420500C744AF /* ViewController.m in Sources */,
 				B002B86A1BAE420500C744AF /* AppDelegate.m in Sources */,
 				B002B8671BAE420500C744AF /* main.m in Sources */,
@@ -513,6 +540,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				FCFA00000000000000000001 /* BrowserRemoteTests.m in Sources */,
+				FCFA00000000000000000012 /* BrowserWebView.m in Sources */,
+				FCFA00000000000000000013 /* BrowserAdFilterTests.m in Sources */,
+				FCFA00000000000000000015 /* BrowserZoomTests.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

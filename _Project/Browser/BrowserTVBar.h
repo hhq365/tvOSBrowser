@@ -11,13 +11,19 @@
 
 + (NSArray<NSString *> *)hiddenActions;
 + (NSArray<NSString *> *)actionOrder;
++ (NSUInteger)topActionCount;
 + (void)saveActionOrder:(NSArray<NSString *> *)order;
 - (void)updateWithTabs:(NSArray<BrowserTabViewModel *> *)tabs
            activeIndex:(NSInteger)index
                address:(NSString *)address
                canBack:(BOOL)back
             canForward:(BOOL)forward
-               loading:(BOOL)loading;
+               loading:(BOOL)loading
+           zoomPercent:(NSInteger)zoom
+            adBlocking:(BOOL)adBlocking
+        blockedAdCount:(NSUInteger)count;
+- (void)updateBlockedAdCount:(NSUInteger)count;
+- (void)setBarsVisible:(BOOL)visible;
 - (void)prepareToOpen;
 - (void)focusTabs;
 - (void)endPreview;

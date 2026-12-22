@@ -14,27 +14,53 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 
 | Input | Result |
 | --- | --- |
-| Back or Menu | Close the active panel or leave video or scroll mode. During normal browsing, toggle the toolbar. |
+| Back or Menu | Close the active panel or leave video or scroll mode. During normal browsing, toggle both toolbars. |
 | Hold Back | Go back in the active tab if the system passes the hold through to the app. |
 | Swipe or use the directional buttons | Move the pointer on web pages or navigate focused controls. At a page edge, keep moving to scroll. |
 | Select | Activate a button or click the page. |
 | Hold Select over a link | Open in the same tab, open in another tab or download the link. |
 | Double-click Select on a web page | Switch between the pointer and scroll mode. |
 | Down from the address bar | Enter the tab strip. Pause on another tab for a preview, then press Select to switch. |
-| Down or hold Select on a tab | Move the tab, insert one to its right, close other tabs or close this tab. |
+| Down from the tab strip | Enter the bottom toolbar. Press Up to return to the active tab. |
+| Hold Select on a tab | Move the tab or insert a new one to its right. |
+| Top × | Hide both toolbars. |
+| Bottom × | Close the active tab. Hold Select and confirm to close the other tabs. |
 | Play/Pause | Toggle page video. With no accessible video, toggle the toolbar. |
 | Play/Pause or Right on a bookmark or history entry | Show options for the entry. |
 
 ## Browsing
 
-- Choose **+** for a new tab. Up to five tabs can stay open. Home shows saved and recent sites. An existing custom homepage takes precedence. Use **More → Settings → Reset home page** to restore the built-in page.
-- Choose the address bar to search or open a website. **Edit** fills in a suggestion. The system keyboard provides dictation where supported. Choose the search engine on the home page or in Settings.
+- Use Left and Right to move directly between tabs. Choose **+** for a new tab. Up to five tabs can stay open. Closing the last tab opens the home page.
+- Home shows saved and recent sites. An existing custom homepage takes precedence. Use **More → Settings → Reset home page** to restore the built-in page.
+- Choose the address bar to search or open a website. **Edit** fills in a suggestion. The microphone button opens the system keyboard directly. Hold the remote's Siri button to dictate where supported. Choose the search engine on the home page or in Settings.
+- The bottom toolbar has Close current tab, Back, Forward, Reload or Stop, page zoom, ad blocking, Full screen and Home. The **+** and **−** magnifiers adjust the active tab from 50% to 200% in steps of 10 percentage points. At 100% the page uses the usual fit setting. The YouTube player follows the video area as the page layout changes.
 - **More → Find in page** finds rendered text within individual text nodes in the main document. Use Previous and Next to wrap through matches.
-- **More → Settings → Customize toolbar** changes the starting focus. Select a button to hide or show it. Press Right to change its position. **Advanced settings** opens the existing controls for user agent, page scaling, video, cookies and cache.
-- The optional ad filter uses a small local list of common ad domains. Reload pages after changing it. The pop-up setting restricts scripted new windows.
-- **Page videos** lists accessible video elements. When using on-page video controls, Select toggles playback, Left and Right seek ten seconds, Down toggles mute, and Up requests full screen. Site policies and cross-origin frames can restrict playback. Direct HTTP or HTTPS video sources also offer the native player.
+- **Settings → Customize toolbar** changes the starting focus. Select a listed button to hide or show it. Press Right to move it within its row. **Advanced settings** opens the existing controls for user agent, page scaling, video, cookies and cache.
+- **Settings → Block ads** is on by default. It filters common ad domains in tabs and in the embedded YouTube player, and hides known YouTube ad cards. Reload open pages after changing the default. **Block pop-ups** separately restricts scripted new windows.
+- The bottom toolbar shows **ads ON** in green or **ads OFF** in gray. A badge counts requests WebKit blocked on the current page. Each tab counts separately. Loading a new page or reloading resets the count. The badge stays hidden at zero or when blocking is off.
+- Select **ads** on a web page to change just that site's setting and reload the page. Switching back to the default clears the site's override. YouTube links and the embedded player share one setting. On the built-in home page the button opens Settings.
 - **Downloads** accepts direct HTTP or HTTPS URLs with confirmation. Transfers run in the foreground without the browser's authenticated session. Files are stored in the app cache, which tvOS can reclaim. Downloading a playlist file does not save its media segments.
+
+## Full-screen video
+
+- On sites using Video.js (爱看机器人) or DPlayer (泥视频), move the pointer over the player and select its full-screen button. TV Bro uses Video.js full-window mode or DPlayer web full-screen mode to keep the site's controls and playback position. If the player cannot fill the screen, TV Bro expands it within the page.
+- For Video.js, you can also seek on the page by pointing at the progress bar and pressing **Select**. The clickable area includes the space immediately above and below the track within the control.
+- In full screen, **Select** toggles playback, **Left** and **Right** skip ten seconds, and **Down** toggles mute. **Back** restores the page and keeps paused videos paused.
+- **Full screen** in the bottom toolbar or **More** expands the current YouTube player. Elsewhere it expands the selected video, or chooses a playing video and then the largest visible one. The video stays in its original page with its current playback position and aspect ratio. On pages without a video this closes the toolbars.
+- For several videos, use **Page videos → select a video → Full screen on page**. This also works with `blob:` and Media Source Extensions when the video already plays in WebKit. TV Bro keeps the original player controls and subtitles where it can identify their container. Cross-origin frames and some custom players remain inaccessible.
+- In **More → Video controls**, **Up** requests the website's full-screen mode. If WebKit rejects or ignores the request, TV Bro expands the video with CSS. Press **Up** again to return to the inline layout, or **Back** to also leave video controls. Select toggles playback, Left and Right seek ten seconds and Down toggles mute.
+- For direct HTTP or HTTPS sources, **Open in native player** remains available separately.
+
+## YouTube
+
+Selecting a YouTube video opens its watch page. The [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality) starts in the video area so you can read the title, browse recommendations and scroll to the comments. Opening a link or restoring a watch page also starts inline. Inactive tabs and tab previews wait until you switch to them.
+
+Move the pointer over the video to show controls. Select the player's full-screen button or choose **Full screen** in TV Bro. Press **Back** to return to the watch page with the same playback position and pause state. In full screen, **Select** or **Play/Pause** toggles playback, **Left** and **Right** seek ten seconds and **Down** toggles mute. To go back to the video list, use the toolbar's back arrow or hold **Back** on the watch page.
+
+With **Block ads** enabled, TV Bro tries to press the embedded player's **Skip ad** button as soon as it becomes available. Ads without a skip button may still play.
+
+TV Bro recognizes watch, Shorts, live and youtu.be links and keeps a start time supplied through `t` or `start`. The player opens one video at a time. YouTube determines playback availability and quality. Choose **Page videos → Reload YouTube player** to retry.
 
 ## Simulator tests
 
-Run Product → Test with an Apple TV simulator selected. The BrowserUITests target covers toolbar and keyboard navigation, tab creation, nested panel focus restoration, and prevention of clicks passing through the toolbar into a web page. The UI tests use an offline session and attach screenshots to the Xcode test report.
+Run Product → Test with an Apple TV simulator selected. The BrowserUITests target covers navigation between both toolbars, keyboard entry, tab creation, nested panel focus restoration, clicks passing through the toolbar, full-screen fallback, restoring the inline video layout and YouTube request validation. Local WebKit fixtures exercise zoom after reloading, site-specific ad filtering and the skip button with the setting on and off. The UI tests use an offline session and attach screenshots to the Xcode test report.

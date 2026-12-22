@@ -109,6 +109,14 @@
     }
 }
 
+- (void)beginDictationInput {
+    // tvOS owns the microphone. Open the keyboard once and let the remote
+    // start dictation so Back can still dismiss the keyboard normally.
+    self.field.placeholder = @"Hold the Siri button to dictate, or type";
+    self.status.text = self.field.placeholder;
+    [self.field becomeFirstResponder];
+}
+
 - (NSArray<id<UIFocusEnvironment>> *)preferredFocusEnvironments {
     return self.field ? @[self.field] : [super preferredFocusEnvironments];
 }

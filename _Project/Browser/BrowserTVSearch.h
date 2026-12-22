@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface BrowserTVSearch : UIViewController
 
 @property (nonatomic, copy, nullable) void (^onRequest)(NSURLRequest *request);
+- (void)beginDictationInput;
 
 - (instancetype)initWithWebView:(BrowserWebView *)webView
               navigationService:(BrowserNavigationService *)service

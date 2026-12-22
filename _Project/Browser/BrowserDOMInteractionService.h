@@ -7,6 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface BrowserDOMInteractionService : NSObject
 
++ (NSString *)pagePlayerScript;
+
 - (CGPoint)DOMPointForCursorOrigin:(CGPoint)cursorOrigin
                             inView:(UIView *)containerView
                            webView:(BrowserWebView *)webView;
