@@ -227,7 +227,9 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
          "if(!p)return '';"
          "const opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y};"
          "const controls=document.querySelector('.player-controls-content');"
-         "if(controls && getComputedStyle(controls).visibility==='hidden')document.querySelector('#player-controls-a11y-toggle')?.click();"
+         // A normal tap lets YouTube auto-hide its overlay. The accessibility
+         // toggle pins it open, even across fullscreen changes in this web view.
+         "if(controls && getComputedStyle(controls).visibility==='hidden')controls.click();"
          "else p.dispatchEvent(new MouseEvent('mousemove',opts));"
          "if(!%d)return '';"
          "const hit=document.elementFromPoint(x,y);"
