@@ -1,6 +1,19 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 
+static BOOL const kBrowserYouTubeNativeExtractionEnabled = NO;
+
+static inline BOOL BrowserYouTubeIsListURL(NSURL * _Nullable url) {
+    if (![url.scheme.lowercaseString isEqualToString:@"https"] || url.user || url.password ||
+        (url.port && url.port.integerValue != 443) ||
+        ![@[@"www.youtube.com", @"youtube.com", @"m.youtube.com"] containsObject:url.host.lowercaseString]) return NO;
+
+    NSString *path = url.path;
+    return !path.length || [@[@"/", @"/results", @"/playlist", @"/feed"] containsObject:path] ||
+        [path hasPrefix:@"/feed/"] || [path hasPrefix:@"/@"] || [path hasPrefix:@"/channel/"] ||
+        [path hasPrefix:@"/c/"] || [path hasPrefix:@"/user/"];
+}
+
 // YouTube shares offsets as seconds or a duration such as 1h2m30s.
 static inline NSInteger BrowserYouTubeStartSeconds(NSString * _Nullable value) {
     if (!value.length || value.length > 12) return 0;

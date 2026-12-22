@@ -11,7 +11,7 @@
 + (void)attachRequest:(NSURLRequest *)request toPage:(BrowserWebView *)page;
 - (void)resumeLayout;
 - (void)suspend;
-- (BOOL)hoverAtPoint:(CGPoint)point;
+- (BOOL)hoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion;
 - (BOOL)selectAtPoint:(CGPoint)point;
 - (BOOL)control:(UIPressType)press;
 - (void)reloadPlayer;

@@ -4,6 +4,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @class BrowserYouTubePlayerView;
 
+FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
+
 @protocol BrowserWebViewDelegate <NSObject>
 
 @optional
@@ -12,6 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)webView:(id _Nonnull)webView shouldCreateNewTabWithRequest:(NSURLRequest * _Nullable)request navigationType:(NSInteger)navigationType;
 - (void)webViewDidStartLoad:(id _Nonnull)webView;
 - (void)webViewDidChangePageURL:(id)webView;
+- (void)webViewDidLoseContentProcess:(id)webView;
 - (void)webViewDidChangeBlockedAdCount:(id)webView;
 - (void)webViewDidFinishLoad:(id _Nonnull)webView;
 - (void)webView:(id _Nonnull)webView didFailLoadWithError:(NSError * _Nonnull)error;
@@ -49,6 +52,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)updateContentFiltering;
 - (void)stopLoading;
 - (void)reload;
+- (void)recoverTerminatedYouTubeListIfNeeded;
 - (void)goBack;
 - (void)goForward;
 - (nullable NSString *)stringByEvaluatingJavaScriptFromString:(NSString * _Nonnull)script;

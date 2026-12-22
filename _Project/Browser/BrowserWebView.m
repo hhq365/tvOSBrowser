@@ -1,9 +1,12 @@
 #import "BrowserWebView.h"
+#import "BrowserYouTubePlayer.h"
 #import "BrowserYouTubePlayerView.h"
 
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+
+NSErrorDomain const BrowserContentProcessErrorDomain = @"BrowserContentProcess";
 
 static NSString * const kBrowserWebViewClassName = @"WKWebView";
 static NSString * const kBrowserWebViewConfigurationClassName = @"WKWebViewConfiguration";
@@ -564,6 +567,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nullable, nonatomic) NSURL *fittedPageURL;
 @property (nullable, nonatomic, readwrite, copy) NSURL *pageURL;
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
+@property (nonatomic, copy) NSURL *terminatedPageURL;
+@property (nonatomic) NSTimeInterval lastListRecovery;
 
 @end
 
@@ -629,7 +634,13 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
     } else {
         BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
-        BrowserInstallUserScript(self.contentController, BrowserYouTubeRequestCaptureScript(), NO);
+        NSURL *url = [[NSBundle bundleForClass:BrowserWebView.class] URLForResource:@"BrowserYouTubeThumbnails" withExtension:@"js"];
+        NSString *thumbnails = url ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil] : nil;
+        if (thumbnails.length) BrowserInstallUserScript(self.contentController, thumbnails, YES);
+        // The official embedded player doesn't need to wrap page fetch/XHR.
+        if (kBrowserYouTubeNativeExtractionEnabled) {
+            BrowserInstallUserScript(self.contentController, BrowserYouTubeRequestCaptureScript(), NO);
+        }
     }
 
     id webViewObject = ((id (*)(id, SEL))objc_msgSend)((id)webViewClass, @selector(alloc));
@@ -1097,10 +1108,6 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     return BrowserPreviewString(report, 24000);
 }
 
-- (void)installYouTubeRequestCaptureHook {
-    [self stringByEvaluatingJavaScriptFromString:BrowserYouTubeRequestCaptureScript()];
-}
-
 - (void)setUserAgent:(NSString *)userAgent {
     _userAgent = [userAgent copy];
     SEL selector = NSSelectorFromString(@"setCustomUserAgent:");
@@ -1188,6 +1195,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    self.terminatedPageURL = nil;
     self.loading = YES;
     self.pageURL = nil;
     self.blockedAdCount = 0;
@@ -1206,7 +1214,6 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     [self publishPageURL];
     self.lastTitle = [self title];
     self.lastRequest = [self request];
-    if (!self.embeddedPlayback) [self installYouTubeRequestCaptureHook];
     [self applyPageScalingIfNeeded];
     if ([self.delegate respondsToSelector:@selector(webViewDidFinishLoad:)]) {
         [self.delegate webViewDidFinishLoad:self];
@@ -1231,6 +1238,33 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 - (void)webViewWebContentProcessDidTerminate:(id)webView {
     self.loading = NO;
+    if (self.embeddedPlayback || !BrowserYouTubeIsListURL(self.pageURL)) return;
+    self.terminatedPageURL = self.pageURL;
+    if ([self.delegate respondsToSelector:@selector(webViewDidLoseContentProcess:)]) {
+        [self.delegate webViewDidLoseContentProcess:self];
+    }
+}
+
+// Only the foreground tab may recover. A slow continuation request alone must
+// never cause a reload or discard the user's place in an infinite list.
+- (void)recoverTerminatedYouTubeListIfNeeded {
+    NSURL *url = self.terminatedPageURL;
+    if (!url) return;
+    self.terminatedPageURL = nil;
+    if (self.loading || ![url isEqual:self.pageURL] || ![url isEqual:self.currentURL]) return;
+
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.lastListRecovery && now - self.lastListRecovery < 60) {
+        if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
+            NSError *error = [NSError errorWithDomain:BrowserContentProcessErrorDomain code:1 userInfo:@{
+                NSLocalizedDescriptionKey: @"The YouTube list stopped responding again. Reload this page?"
+            }];
+            [self.delegate webView:self didFailLoadWithError:error];
+        }
+        return;
+    }
+    self.lastListRecovery = now;
+    [self reload];
 }
 
 - (NSURLRequest *)requestFromNavigationAction:(id)navigationAction {

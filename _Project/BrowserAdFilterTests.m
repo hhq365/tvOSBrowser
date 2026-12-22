@@ -6,6 +6,19 @@
 - (id)loadHTMLString:(NSString *)html baseURL:(NSURL *)baseURL;
 @end
 
+@interface BrowserWebView (ProcessLossTest)
+- (void)webViewWebContentProcessDidTerminate:(id)webView;
+@end
+
+// Count reloads without navigating the offline fixture to a real YouTube URL.
+@interface BrowserListFixture : BrowserWebView
+@property (nonatomic) NSUInteger reloadCount;
+@end
+
+@implementation BrowserListFixture
+- (void)reload { self.reloadCount++; }
+@end
+
 @interface BrowserAdFilterTests : XCTestCase <BrowserWebViewDelegate>
 @property (nonatomic) XCTestExpectation *loaded;
 @end
@@ -69,6 +82,54 @@
     [tab stringByEvaluatingJavaScriptFromString:
         @"document.head.innerHTML = \"<base href='/assets/'><link rel='shortcut icon' href='new.ico?v=2'>\""];
     XCTAssertEqualObjects([self pageIconURLStringForView:tab], @"https://example.org/assets/new.ico?v=2");
+}
+
+- (void)testYouTubeListRecoversOnlyOnceAndOnlyWhenReactivated {
+    BrowserListFixture *tab = [[BrowserListFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    [self loadHTML:@"<p>Videos</p>" inView:tab url:@"https://www.youtube.com/results?search_query=demo"];
+    id runtime = [tab valueForKey:@"runtimeWebView"];
+    [tab recoverTerminatedYouTubeListIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 0u);
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    XCTAssertEqual(tab.reloadCount, 0u);
+    [tab recoverTerminatedYouTubeListIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 1u);
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    [tab recoverTerminatedYouTubeListIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 1u);
+}
+
+- (void)testNavigatingAwayCancelsPendingListRecovery {
+    BrowserListFixture *tab = [[BrowserListFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    [self loadHTML:@"<p>Videos</p>" inView:tab url:@"https://www.youtube.com/"];
+    [tab webViewWebContentProcessDidTerminate:[tab valueForKey:@"runtimeWebView"]];
+    [self loadHTML:@"<p>New page</p>" inView:tab url:@"https://www.youtube.com/feed/subscriptions"];
+    [tab recoverTerminatedYouTubeListIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 0u);
+}
+
+- (void)testYouTubeScrollOnlyDefersNewListThumbnails {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    NSString *html = @"<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">"
+                      "<ytd-rich-item-renderer><img id='thumb' style='position:absolute;top:9000px'></ytd-rich-item-renderer>"
+                      "<img id='other'>";
+    NSString *assign = @"(()=>{const url='https://i.ytimg.com/vi/d1cjv4So_Ys/hq720.jpg';"
+                         "window.dispatchEvent(new Event('scroll'));"
+                         "document.getElementById('thumb').src=url;document.getElementById('other').src=url;"
+                         "return [!!document.getElementById('thumb').src,!!document.getElementById('other').src].join(',')})()";
+    [self loadHTML:html inView:tab url:@"https://www.youtube.com/results?search_query=demo"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:assign], @"false,true");
+    // A recycled card's replacement URL must win over its queued thumbnail.
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const img=document.getElementById('thumb');img.src='/new.png';return img.src})()"],
+        @"https://www.youtube.com/new.png");
+    for (NSString *url in @[@"https://www.youtube.com/watch?v=d1cjv4So_Ys",
+                            @"https://www.youtube.com.example.org/results"]) {
+        [self loadHTML:html inView:tab url:url];
+        XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:assign], @"true,true");
+    }
 }
 
 - (void)testPageIconFallbackUsesPageOriginAndSkipsBlankTab {

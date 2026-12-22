@@ -146,6 +146,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 #pragma mark - Notifications
 
 - (void)handleApplicationDidBecomeActive:(NSNotification *)notification {
+    [self recoverActiveListIfNeeded];
     [self scheduleYouTubePlayerForActivePage];
 }
 
@@ -279,6 +280,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     [self.remoteInputController refreshInteractionState];
     if (homeChanged) [self setNeedsFocusUpdate];
     // A preview can finish loading before its tab becomes active.
+    [self recoverActiveListIfNeeded];
     [self scheduleYouTubePlayerForActivePage];
 }
 
@@ -766,10 +768,6 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     return self.tabOverviewController.visible;
 }
 
-- (BOOL)browserRemoteInputControllerTabOverviewContainsPoint:(CGPoint)point {
-    return [self.tabOverviewController containsPoint:point];
-}
-
 - (BOOL)browserRemoteInputControllerHandleTabOverviewSelectionAtPoint:(CGPoint)point {
     return [self.tabOverviewController handleSelectionAtPoint:point];
 }
@@ -885,17 +883,21 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     [self showAdvancedMenu];
 }
 
-- (NSString *)browserRemoteInputControllerHoverStateAtCursorPoint:(CGPoint)point {
-    if (self.webview.request == nil) {
-        return @"false";
+- (void)browserRemoteInputControllerHoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion {
+    BrowserWebView *page = self.webview;
+    CGPoint webPoint = [self.view convertPoint:point toView:page];
+    if (!page.pageURL || !CGRectContainsPoint(page.bounds, webPoint)) {
+        completion(NO);
+        return;
     }
-    CGPoint webPoint = [self.view convertPoint:point toView:self.webview];
-    if (webPoint.y < 0) {
-        return @"false";
-    }
-    if ([self.webview.youTubePlayer hoverAtPoint:webPoint]) return @"true";
-    CGPoint domPoint = [self browserDOMPointForCursor];
-    return [self.pageActionCoordinator hoverStateAtDOMPoint:domPoint webView:self.webview];
+    NSURL *url = page.pageURL;
+    __weak typeof(self) weakSelf = self;
+    __weak BrowserWebView *source = page;
+    void (^finish)(BOOL) = ^(BOOL link) {
+        completion(link && weakSelf.webview == source && [source.pageURL isEqual:url]);
+    };
+    if ([page.youTubePlayer hoverAtPoint:webPoint completion:finish]) return;
+    [self.domInteractionService hoverAtViewPoint:webPoint webView:page completion:finish];
 }
 
 - (void)browserRemoteInputControllerSetWebInteractionEnabled:(BOOL)enabled {
@@ -907,6 +909,17 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 #pragma mark - BrowserWebViewDelegate
+
+- (void)recoverActiveListIfNeeded {
+    if (self.viewIfLoaded.window && !self.tabOverviewController.visible &&
+        UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+        [self.webview recoverTerminatedYouTubeListIfNeeded];
+    }
+}
+
+- (void)webViewDidLoseContentProcess:(BrowserWebView *)webView {
+    if (webView == self.webview) [self recoverActiveListIfNeeded];
+}
 
 - (void)webView:(id)webView offerDownload:(NSURL *)url {
     if (webView == self.webview && !self.presentedViewController) {
@@ -927,6 +940,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (void)webViewDidStartLoad:(id)webView {
+    if (webView == self.webview) [self.remoteInputController cancelHover];
     [[webView youTubePlayer] removeFromSuperview];
     [self.tabCoordinator webViewDidStartLoad:webView];
     if (webView == self.webview) {
@@ -960,6 +974,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 }
 
 - (void)webViewDidChangePageURL:(BrowserWebView *)webView {
+    if (webView == self.webview) [self.remoteInputController cancelHover];
     BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
     if (!tab) return;
     [self refreshTabIcon:webView];
@@ -1025,7 +1040,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
                                                                              message:error.localizedDescription
                                                                       preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
-    if (tab.requestURL.length > 1) {
+    if (tab.requestURL.length > 1 && ![error.domain isEqualToString:BrowserContentProcessErrorDomain]) {
         [alertController addAction:[UIAlertAction actionWithTitle:@"Search for This Address"
                                                             style:UIAlertActionStyleDefault
                                                           handler:^(__unused UIAlertAction *action) {

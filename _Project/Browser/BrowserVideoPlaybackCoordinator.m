@@ -4,9 +4,9 @@
 #import "BrowserNativeVideoPlayerViewController.h"
 #import "BrowserWebView.h"
 #import "BrowserYouTubeExtractor.h"
+#import "BrowserYouTubePlayer.h"
 
 static NSString * const kUserAgentDefaultsKey = @"UserAgent";
-static BOOL const kBrowserYouTubeNativeExtractionEnabled = NO;
 
 @interface BrowserVideoPlaybackCoordinator ()
 

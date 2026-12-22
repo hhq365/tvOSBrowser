@@ -1,6 +1,7 @@
 #import "BrowserDOMInteractionService.h"
 
 #import "BrowserWebView.h"
+#import "BrowserYouTubePlayer.h"
 
 static NSString * const kInteractiveElementSelector = @"a, button, input, textarea, select, option, label, summary, [role='button'], [onclick], [tabindex]";
 static NSString * const kEditableElementSelector = @"input, textarea, select, [contenteditable='true'], [contenteditable=''], [contenteditable]";
@@ -53,44 +54,33 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
 - (NSString *)evaluateResolvedElementJavaScriptAtPoint:(CGPoint)point
                                                 webView:(BrowserWebView *)webView
                                                    body:(NSString *)body {
-    if (webView == nil) {
-        return @"";
-    }
+    NSString *script = [self elementScriptAtPoint:point viewWidth:0 body:body];
+    return [webView stringByEvaluatingJavaScriptFromString:script] ?: @"";
+}
 
-    NSInteger pointX = (NSInteger)llround(point.x);
-    NSInteger pointY = (NSInteger)llround(point.y);
-    NSString *script = [NSString stringWithFormat:
+// Clicks already have DOM coordinates. For hover, convert the view point and
+// hit-test in the same WebKit task, even if the page is resizing or zoomed.
+- (NSString *)elementScriptAtPoint:(CGPoint)point viewWidth:(CGFloat)width body:(NSString *)body {
+    return [NSString stringWithFormat:
                         @"(function(){"
-                        "var x=%ld;"
-                        "var y=%ld;"
+                        "const width=%.6f,scale=width>0 && innerWidth>0 ? innerWidth/width : 1;"
+                        "var x=Math.round(%.6f*scale),y=Math.round(%.6f*scale);"
                         "var interactiveSelector=\"%@\";"
                         "var editableSelector=\"%@\";"
                         "function resolveElement(root, px, py) {"
-                            "if (!root || typeof root.elementFromPoint !== 'function') { return null; }"
-                            "var element = root.elementFromPoint(px, py);"
-                            "while (element) {"
-                                "if (element.shadowRoot && typeof element.shadowRoot.elementFromPoint === 'function') {"
-                                    "var shadowRect = element.getBoundingClientRect();"
-                                    "var shadowElement = resolveElement(element.shadowRoot, px - shadowRect.left, py - shadowRect.top);"
-                                    "if (shadowElement && shadowElement !== element) {"
-                                        "element = shadowElement;"
-                                        "continue;"
-                                    "}"
-                                "}"
-                                "if (element.tagName === 'IFRAME') {"
-                                    "try {"
-                                        "var frameRect = element.getBoundingClientRect();"
-                                        "var frameDocument = element.contentDocument;"
-                                        "var frameElement = resolveElement(frameDocument, px - frameRect.left, py - frameRect.top);"
-                                        "if (frameElement) {"
-                                            "element = frameElement;"
-                                            "continue;"
-                                        "}"
-                                    "} catch (error) {}"
-                                "}"
-                                "return element;"
+                            "let element=null;"
+                            "for(let depth=0;depth<16 && root?.elementFromPoint;depth++){"
+                                "const next=root.elementFromPoint(px,py);"
+                                "if(!next || next===element)break;"
+                                "element=next;"
+                                // Shadow roots use the viewport of their owner document.
+                                "if(element.shadowRoot){root=element.shadowRoot;continue;}"
+                                "if(element.tagName!=='IFRAME')break;"
+                                "const rect=element.getBoundingClientRect();"
+                                "px-=rect.left;py-=rect.top;"
+                                "try{root=element.contentDocument;}catch(e){break;}"
                             "}"
-                            "return null;"
+                            "return element;"
                         "}"
                         "function closestMatch(element, selector) {"
                             "while (element) {"
@@ -104,12 +94,10 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                         "var editableElement = closestMatch(resolvedElement, editableSelector);"
                         "%@"
                         "})()",
-                        (long)pointX,
-                        (long)pointY,
+                        width, point.x, point.y,
                         kInteractiveElementSelector,
                         kEditableElementSelector,
                         body];
-    return [webView stringByEvaluatingJavaScriptFromString:script] ?: @"";
 }
 
 - (NSString *)evaluateEditableElementJavaScriptAtPoint:(CGPoint)point
@@ -151,12 +139,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
     return [self evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:wrappedBody];
 }
 
-- (NSString *)evaluateHoverStateJavaScriptAtPoint:(CGPoint)point
-                                           webView:(BrowserWebView *)webView {
-    if (webView == nil) {
-        return @"false";
-    }
-
+- (void)hoverAtViewPoint:(CGPoint)point webView:(BrowserWebView *)webView completion:(void (^)(BOOL))completion {
     static NSString *body;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -167,9 +150,14 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                  "tvBroPagePlayer(player)?.show(x,y);"
                  "interactiveElement = closestMatch(resolveElement(document,x,y),interactiveSelector);"
              "}"
-             "return interactiveElement ? 'true' : 'false';", BrowserDOMInteractionService.pagePlayerScript];
+             "return !!interactiveElement;", BrowserDOMInteractionService.pagePlayerScript];
     });
-    return [self evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:body];
+    // A YouTube list needs only the link hit, never the DPlayer/Video.js controls.
+    NSString *hover = BrowserYouTubeIsListURL(webView.pageURL) ? @"return !!interactiveElement;" : body;
+    NSString *script = [self elementScriptAtPoint:point viewWidth:CGRectGetWidth(webView.bounds) body:hover];
+    [webView evaluateJavaScript:script completion:^(id result) {
+        completion([result isKindOfClass:NSNumber.class] && [result boolValue]);
+    }];
 }
 
 - (NSString *)javaScriptEscapedString:(NSString *)string {

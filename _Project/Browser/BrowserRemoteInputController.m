@@ -27,6 +27,9 @@ static UIImage *BrowserPointerCursor(void) {
 @property (nonatomic, readwrite) UITapGestureRecognizer *playPauseDoubleTapRecognizer;
 @property (nonatomic, readwrite, getter=isCursorModeEnabled) BOOL cursorModeEnabled;
 @property (nonatomic) CGPoint lastTouchLocation;
+@property (nonatomic) NSTimer *hoverTimer;
+@property (nonatomic) NSObject *hoverToken;
+@property (nonatomic) BOOL hoverPending;
 @property (nonatomic) CADisplayLink *manualScrollDisplayLink;
 @property (nonatomic) CGPoint manualScrollVelocity;
 @property (nonatomic) CFTimeInterval manualScrollLastTimestamp;
@@ -109,9 +112,11 @@ static UIImage *BrowserPointerCursor(void) {
     self.cursorView.hidden = !self.cursorModeEnabled ||
         [self.host browserRemoteInputControllerTabOverviewVisible] ||
         controlsActive;
+    if (self.cursorView.hidden) [self cancelHover];
 }
 
 - (BOOL)applyManualScrollDelta:(CGPoint)delta {
+    if (!isfinite(delta.x) || !isfinite(delta.y) || CGPointEqualToPoint(delta, CGPointZero)) return NO;
     UIScrollView *scrollView = [self.host browserRemoteInputControllerActiveScrollView];
     if (scrollView == nil) {
         return NO;
@@ -123,8 +128,10 @@ static UIImage *BrowserPointerCursor(void) {
     CGFloat nextOffsetX = MIN(MAX(contentOffset.x + delta.x, 0.0), maxOffsetX);
     CGFloat nextOffsetY = MIN(MAX(contentOffset.y + delta.y, 0.0), maxOffsetY);
     CGPoint nextOffset = CGPointMake(nextOffsetX, nextOffsetY);
+    // A held direction can reach the current end before the next batch arrives.
+    if (!isfinite(nextOffset.x) || !isfinite(nextOffset.y) || CGPointEqualToPoint(contentOffset, nextOffset)) return NO;
     [scrollView setContentOffset:nextOffset animated:NO];
-    return !CGPointEqualToPoint(contentOffset, nextOffset);
+    return YES;
 }
 
 - (void)stopManualScrollInertia {
@@ -137,11 +144,15 @@ static UIImage *BrowserPointerCursor(void) {
 
 - (void)startManualScrollInertiaWithVelocity:(CGPoint)velocity {
     [self stopManualScrollInertia];
+    if (!isfinite(velocity.x) || !isfinite(velocity.y)) return;
     if (fabs(velocity.x) < 25.0 && fabs(velocity.y) < 25.0) {
         return;
     }
 
-    self.manualScrollVelocity = velocity;
+    // Limit a flick to three viewports per second, even on a slow frame.
+    CGFloat limit = 3 * CGRectGetHeight(self.rootView.bounds);
+    self.manualScrollVelocity = CGPointMake(MAX(-limit, MIN(velocity.x, limit)),
+                                           MAX(-limit, MIN(velocity.y, limit)));
     self.manualScrollLastTimestamp = 0;
     self.manualScrollDisplayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleManualScrollDisplayLink:)];
     [self.manualScrollDisplayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
@@ -163,7 +174,8 @@ static UIImage *BrowserPointerCursor(void) {
     CFTimeInterval deltaTime = displayLink.timestamp - self.manualScrollLastTimestamp;
     self.manualScrollLastTimestamp = displayLink.timestamp;
 
-    CGPoint step = CGPointMake(self.manualScrollVelocity.x * deltaTime, self.manualScrollVelocity.y * deltaTime);
+    CGFloat stepTime = MIN(deltaTime, 1.0 / 20);
+    CGPoint step = CGPointMake(self.manualScrollVelocity.x * stepTime, self.manualScrollVelocity.y * stepTime);
     BOOL didMove = [self applyManualScrollDelta:step];
 
     CGFloat decay = pow(0.92, deltaTime * 60.0);
@@ -294,13 +306,59 @@ static UIImage *BrowserPointerCursor(void) {
     [self.host browserRemoteInputControllerHandleContextPress];
 }
 
+- (void)cancelHover {
+    [self.hoverTimer invalidate];
+    self.hoverTimer = nil;
+    self.hoverToken = nil;
+    self.hoverPending = NO;
+}
+
+// Never pump the main run loop from a touch or key repeat. While WebKit is busy
+// keep only the latest position, and defer hit testing until edge scrolling stops.
+- (void)performHover {
+    self.hoverTimer = nil;
+    if (self.hoverToken || !self.hoverPending) return;
+    self.hoverPending = NO;
+    if (self.cursorView.hidden || self.hasNativeFocus) return;
+    NSObject *token = [NSObject new];
+    self.hoverToken = token;
+    __weak typeof(self) weakSelf = self;
+    [self.host browserRemoteInputControllerHoverAtPoint:self.cursorView.frame.origin completion:^(BOOL link) {
+        typeof(self) self = weakSelf;
+        if (self.hoverToken != token) return;
+        self.hoverToken = nil;
+        if (self.hoverPending) {
+            if (!self.hoverTimer) [self performHover];
+        } else if (!self.cursorView.hidden && !self.hasNativeFocus) {
+            self.cursorView.image = link ? BrowserPointerCursor() : BrowserDefaultCursor();
+        }
+    }];
+}
+
+- (void)scheduleHoverWhileScrolling:(BOOL)scrolling {
+    self.hoverPending = YES;
+    if (scrolling) self.cursorView.image = BrowserDefaultCursor();
+    if (self.hoverTimer) {
+        if (scrolling) self.hoverTimer.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.12];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    self.hoverTimer = [NSTimer scheduledTimerWithTimeInterval:scrolling ? 0.12 : 1.0 / 30
+                                                     repeats:NO block:^(__unused NSTimer *timer) {
+        [weakSelf performHover];
+    }];
+}
+
 - (void)moveCursorByX:(CGFloat)dx y:(CGFloat)dy {
+    if (!isfinite(dx) || !isfinite(dy)) return;
     CGRect frame = self.cursorView.frame;
     CGFloat x = frame.origin.x + dx, y = frame.origin.y + dy;
     frame.origin.x = MIN(MAX(x, 0), CGRectGetWidth(self.rootView.bounds) - 8);
     frame.origin.y = MIN(MAX(y, 0), CGRectGetHeight(self.rootView.bounds) - 8);
     self.cursorView.frame = frame;
-    [self applyManualScrollDelta:CGPointMake(x - frame.origin.x, y - frame.origin.y)];
+    CGPoint overflow = CGPointMake(x - frame.origin.x, y - frame.origin.y);
+    [self applyManualScrollDelta:overflow];
+    [self scheduleHoverWhileScrolling:!CGPointEqualToPoint(overflow, CGPointZero)];
 }
 
 - (void)stepArrow {
@@ -321,10 +379,6 @@ static UIImage *BrowserPointerCursor(void) {
         return;
     }
     [self moveCursorByX:dx y:dy];
-    if (self.arrowSteps == 1 || self.arrowSteps % 4 == 0) {
-        BOOL link = [[self.host browserRemoteInputControllerHoverStateAtCursorPoint:self.cursorView.frame.origin] isEqualToString:@"true"];
-        self.cursorView.image = link ? BrowserPointerCursor() : BrowserDefaultCursor();
-    }
 }
 
 - (void)handlePressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
@@ -342,8 +396,8 @@ static UIImage *BrowserPointerCursor(void) {
             [self stepArrow];
             return;
         }
-        // The first step runs page JavaScript and pumps the run loop. A key-up
-        // delivered during that evaluation must cancel the pending repeat too.
+        // Video controls can still run synchronous JavaScript. A key-up during
+        // that evaluation must cancel the pending repeat too.
         __weak typeof(self) weakSelf = self;
         NSTimer *repeat = [NSTimer timerWithTimeInterval:video ? 0.32 : 0.055 repeats:YES block:^(__unused NSTimer *timer) {
             [weakSelf stepArrow];
@@ -427,6 +481,7 @@ static UIImage *BrowserPointerCursor(void) {
 
         if (self.lastTouchLocation.x == -1 && self.lastTouchLocation.y == -1) {
             self.lastTouchLocation = location;
+            [self scheduleHoverWhileScrolling:NO];
         } else {
             CGFloat xDiff = location.x - self.lastTouchLocation.x;
             CGFloat yDiff = location.y - self.lastTouchLocation.y;
@@ -434,19 +489,6 @@ static UIImage *BrowserPointerCursor(void) {
             self.lastTouchLocation = location;
         }
 
-        self.cursorView.image = BrowserDefaultCursor();
-        if ([self.host browserRemoteInputControllerTabOverviewVisible]) {
-            if ([self.host browserRemoteInputControllerTabOverviewContainsPoint:self.cursorView.frame.origin]) {
-                self.cursorView.image = BrowserPointerCursor();
-            }
-            break;
-        }
-        if (self.cursorModeEnabled) {
-            NSString *containsLink = [self.host browserRemoteInputControllerHoverStateAtCursorPoint:self.cursorView.frame.origin];
-            if ([containsLink isEqualToString:@"true"]) {
-                self.cursorView.image = BrowserPointerCursor();
-            }
-        }
         break;
     }
 

@@ -219,7 +219,8 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 }
 
 // Translate the virtual remote pointer to the embedded web view's own viewport.
-- (BOOL)handlePoint:(CGPoint)point select:(BOOL)select {
+- (BOOL)handlePoint:(CGPoint)point hoverCompletion:(void (^)(BOOL))completion {
+    BOOL select = completion == nil;
     if (!self.player || self.hidden || !CGRectContainsPoint(self.frame, point)) return NO;
     CGPoint local = [self.player convertPoint:point fromView:self.page];
     NSString *script = [NSString stringWithFormat:
@@ -243,18 +244,22 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
          "const button=hit?.closest('button,[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]');"
          "if(button){button.click();return 'handled'}"
          "return 'toggle'})()", local.x / self.player.bounds.size.width, local.y / self.player.bounds.size.height, select];
+    if (completion) {
+        [self.player evaluateJavaScript:script completion:^(__unused id result) { completion(YES); }];
+        return YES;
+    }
     NSString *action = [self.player stringByEvaluatingJavaScriptFromString:script];
     if ([action isEqualToString:@"fullscreen"]) self.fullScreen = YES;
     else if ([action isEqualToString:@"toggle"] || (select && self.loadError)) [self control:UIPressTypeSelect];
     return YES;
 }
 
-- (BOOL)hoverAtPoint:(CGPoint)point {
-    return [self handlePoint:point select:NO];
+- (BOOL)hoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion {
+    return [self handlePoint:point hoverCompletion:completion];
 }
 
 - (BOOL)selectAtPoint:(CGPoint)point {
-    return [self handlePoint:point select:YES];
+    return [self handlePoint:point hoverCompletion:nil];
 }
 
 @end

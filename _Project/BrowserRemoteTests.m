@@ -6,6 +6,19 @@
 
 @implementation BrowserYouTubePlayerTests
 
+- (void)testYouTubeListRecoveryExcludesPlayersAndUntrustedOrigins {
+    for (NSString *url in @[@"https://www.youtube.com/", @"https://youtube.com/results?search_query=demo",
+                            @"https://m.youtube.com/feed/subscriptions", @"https://www.youtube.com/@example/videos",
+                            @"https://www.youtube.com/playlist?list=example"]) {
+        XCTAssertTrue(BrowserYouTubeIsListURL([NSURL URLWithString:url]), @"%@", url);
+    }
+    for (NSString *url in @[@"https://www.youtube.com/watch?v=d1cjv4So_Ys", @"https://www.youtube.com/embed/d1cjv4So_Ys",
+                            @"https://www.youtube.com/shorts/d1cjv4So_Ys", @"https://www.youtube.com.example.org/results",
+                            @"https://www.youtube.com:8443/results", @"http://www.youtube.com/results"]) {
+        XCTAssertFalse(BrowserYouTubeIsListURL([NSURL URLWithString:url]), @"%@", url);
+    }
+}
+
 - (void)testYouTubeWatchURLKeepsPageContext {
     NSURL *watch = [NSURL URLWithString:@"https://www.youtube.com/watch?list=example&v=d1cjv4So_Ys&index=3#comments"];
     XCTAssertEqualObjects(BrowserYouTubeWatchURL(watch), watch);
@@ -170,6 +183,34 @@
                             @"-DontShowDashboardOnLaunch", @"NO", @"-homepage", @"about:blank"];
     [app launch];
     return app;
+}
+
+- (void)testHoldingDownScrollsIntoLazyLoadedResults {
+    self.continueAfterFailure = NO;
+    // The second batch only exists after a scroll. Report success when the
+    // viewport actually crosses the original end of the list.
+    XCUIApplication *app = [self launchWithHTML:
+        @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         "<style>body{margin:0}article{height:20vh}button{position:fixed;top:25%}</style>"
+         "<button>First batch</button><main></main>"
+         "<script>const row='<article>Video</article>',next=document.createElement('section');"
+         "document.querySelector('main').innerHTML=row.repeat(7);let loading=false;"
+         "addEventListener('scroll',function loadMore(){"
+             "if(!loading && scrollY+innerHeight>=document.documentElement.scrollHeight-2){"
+                 "loading=true;setTimeout(()=>{next.innerHTML=row.repeat(14);document.body.append(next)},400);"
+             "}"
+             "if(!next.isConnected)return;"
+             "if(next.getBoundingClientRect().top>=innerHeight)return;"
+             "document.querySelector('button').textContent='Second batch visible';"
+             "removeEventListener('scroll',loadMore);"
+         "})</script>"];
+    XCTAssertTrue([app.buttons[@"First batch"] waitForExistenceWithTimeout:8]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
+    [XCUIRemote.sharedRemote pressButton:XCUIRemoteButtonDown forDuration:3.5];
+    XCTAssertTrue([app.buttons[@"Second batch visible"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:3]);
 }
 
 - (void)testMicrophoneOpensKeyboard {
