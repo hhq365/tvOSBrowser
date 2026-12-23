@@ -12,6 +12,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 @property (nonatomic, readwrite) NSURL *navigationURL;
 @property (nonatomic) NSURLRequest *request;
 @property (nonatomic) BrowserWebView *player;
+@property (nonatomic) UIView *loadingCover;
 @property (nonatomic) UIActivityIndicatorView *spinner;
 @property (nonatomic) UILabel *loadError;
 @property (nonatomic) BOOL retriedLoad;
@@ -23,22 +24,46 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 
 @implementation BrowserYouTubePlayerView
 
-+ (void)attachRequest:(NSURLRequest *)request toPage:(BrowserWebView *)page {
++ (void)showOnPage:(BrowserWebView *)page whileActive:(BOOL (^)(void))stillActive {
+    // Measure the slot and show one indicator while YouTube resolves the
+    // start position. Suspending the watch page earlier cancels autoplay.
+    BrowserYouTubePlayerView *view = page.youTubePlayer ?: [self prepareOnPage:page];
+    [view resumeLayout];
+    if (view.request) return;
+    [page resolveYouTubePlayerForPage:page.pageURL completion:^(NSURLRequest *request) {
+        if (page.youTubePlayer != view) return;
+        if (!request || !stillActive()) {
+            [view removeFromSuperview];
+            return;
+        }
+        view.request = request;
+        [page setMediaPlaybackSuspended:YES];
+        if (page.youTubePlayer != view || view.player) return;
+        if (CGRectIsEmpty(view.documentFrame)) [view measurePlayer];
+        else [view loadPlayer];
+    }];
+}
+
++ (instancetype)prepareOnPage:(BrowserWebView *)page {
     BrowserYouTubePlayerView *view = [self new];
     view.page = page;
     view.navigationURL = BrowserYouTubePlayerRequest(page.pageURL, NSBundle.mainBundle.bundleIdentifier).URL;
-    view.request = request;
     view.userInteractionEnabled = NO;
     view.clipsToBounds = YES;
     view.backgroundColor = UIColor.blackColor;
     view.accessibilityIdentifier = @"TVBro.YouTubePlayer";
-    // The watch page can replace its video after the embed starts. Only the
-    // embedded web view should ever produce audio during this visit.
-    [page setMediaPlaybackSuspended:YES];
+    view.loadingCover = [UIView new];
+    view.loadingCover.backgroundColor = UIColor.blackColor;
+    view.loadingCover.userInteractionEnabled = NO;
+    [view addSubview:view.loadingCover];
+    view.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    view.spinner.color = UIColor.whiteColor;
+    [view.loadingCover addSubview:view.spinner];
+    [view.spinner startAnimating];
     page.youTubePlayer = view;
     [page addSubview:view];
     [page.scrollView addObserver:view forKeyPath:@"contentOffset" options:0 context:BrowserPlayerScrollContext];
-    [view resumeLayout];
+    return view;
 }
 
 - (void)willMoveToSuperview:(UIView *)newSuperview {
@@ -48,11 +73,12 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         if (ownsPage) self.page.youTubePlayer = nil;
         self.player.delegate = nil;
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkPlayerContent) object:nil];
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealPlayer) object:nil];
         [self suspend];
         [self.player stopLoading];
         // Suspending the embed can run the main loop. A new player may have
         // taken over the page while the old one was shutting down.
-        if (ownsPage && !self.page.youTubePlayer) [self.page setMediaPlaybackSuspended:NO];
+        if (ownsPage && self.request && !self.page.youTubePlayer) [self.page setMediaPlaybackSuspended:NO];
     }
     [super willMoveToSuperview:newSuperview];
 }
@@ -104,7 +130,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         CGFloat header = result.count > 5 && [result[5] isKindOfClass:NSNumber.class] ? [result[5] doubleValue] : 0;
         view.headerHeight = isfinite(header) ? MAX(0, header * width / [result[4] doubleValue]) : 0;
         [view updatePosition];
-        if (!view.player) [view loadPlayer];
+        if (view.request && !view.player) [view loadPlayer];
     }];
 }
 
@@ -127,7 +153,10 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     CGRect visible = CGRectIntersection(viewport, target);
     self.hidden = CGRectIsEmpty(visible);
     self.frame = self.hidden ? target : visible;
-    self.player.frame = CGRectOffset(target, -self.frame.origin.x, -self.frame.origin.y);
+    CGRect content = CGRectOffset(target, -self.frame.origin.x, -self.frame.origin.y);
+    self.player.frame = content;
+    self.loadingCover.frame = content;
+    self.spinner.center = CGPointMake(CGRectGetMidX(self.loadingCover.bounds), CGRectGetMidY(self.loadingCover.bounds));
 }
 
 - (void)setFullScreen:(BOOL)fullScreen {
@@ -143,27 +172,32 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     self.player.delegate = self;
     self.player.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.player.scrollView.scrollEnabled = NO;
-    [self addSubview:self.player];
+    [self insertSubview:self.player belowSubview:self.loadingCover];
     [self updatePosition];
     // Leave the underlying slot covered across relayouts and while navigating
     // away. The embedded web view still shows its own playback errors.
     [self.page evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.(true)"
                        completion:^(__unused id result) {}];
-    self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
-    self.spinner.center = CGPointMake(CGRectGetMidX(self.player.bounds), CGRectGetMidY(self.player.bounds));
-    self.spinner.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
-        UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [self.player addSubview:self.spinner];
     [self reloadPlayer];
 }
 
 - (void)reloadPlayer {
+    if (!self.player) return;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkPlayerContent) object:nil];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealPlayer) object:nil];
     [self.loadError removeFromSuperview];
     self.loadError = nil;
     self.retriedLoad = NO;
+    self.loadingCover.hidden = NO;
     [self.spinner startAnimating];
+    [self performSelector:@selector(revealPlayer) withObject:nil afterDelay:12];
     [self.player loadRequest:self.request];
+}
+
+- (void)revealPlayer {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:_cmd object:nil];
+    [self.spinner stopAnimating];
+    self.loadingCover.hidden = YES;
 }
 
 - (void)webViewDidChangePageURL:(id)webView {
@@ -185,10 +219,11 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         if (!view || view.page.youTubePlayer != view || ![view.player.pageURL isEqual:url]) return;
         if (restricted && [url.path isEqual:view.request.URL.path]) {
             [view.page restoreYouTubePageForVideoID:url.lastPathComponent];
-        } else if (ready || !view.player.isLoading) {
-            [view.spinner stopAnimating];
+        } else if (ready) {
+            [view revealPlayer];
         } else if (view.spinner.isAnimating) {
-            [view performSelector:@selector(checkPlayerContent) withObject:nil afterDelay:0.5];
+            [NSObject cancelPreviousPerformRequestsWithTarget:view selector:@selector(checkPlayerContent) object:nil];
+            [view performSelector:@selector(checkPlayerContent) withObject:nil afterDelay:0.1];
         }
     }];
 }
@@ -201,7 +236,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         [self.player loadRequest:self.request];
         return;
     }
-    [self.spinner stopAnimating];
+    [self revealPlayer];
     UILabel *notice = [[UILabel alloc] initWithFrame:self.player.bounds];
     notice.backgroundColor = UIColor.blackColor;
     notice.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -214,6 +249,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 }
 
 - (BOOL)control:(UIPressType)press {
+    if (!self.player) return YES;
     if (press == UIPressTypeUpArrow) {
         self.fullScreen = !self.fullScreen;
         return YES;

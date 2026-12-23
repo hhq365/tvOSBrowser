@@ -9,7 +9,7 @@
 @property (nonatomic, readonly) NSURL *navigationURL;
 @property (nonatomic, getter=isFullScreen) BOOL fullScreen;
 
-+ (void)attachRequest:(NSURLRequest *)request toPage:(BrowserWebView *)page;
++ (void)showOnPage:(BrowserWebView *)page whileActive:(BOOL (^)(void))stillActive;
 - (void)resumeLayout;
 - (void)suspend;
 - (BOOL)hoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion;

@@ -322,17 +322,37 @@
 
 - (void)testYouTubeWatchMaskLeavesOtherPlayersVisible {
     BrowserWebView *tab = [self webViewForPlayback:NO];
-    NSString *opacity = @"getComputedStyle(document.getElementById('movie_player')).opacity";
+    NSString *state = @"const v=player.querySelector('video');v.dispatchEvent(new Event('play'));"
+                       "[getComputedStyle(player).opacity,v.muted].join(',')";
     for (NSString *url in @[@"https://www.youtube.com.example.org/watch?v=d1cjv4So_Ys",
                             @"https://www.youtube.com/watch?v=short",
                             @"https://www.youtube.com/results?search_query=demo",
                             @"https://www.youtube.com/embed/d1cjv4So_Ys"]) {
         [self loadPlayerFixture:tab url:url];
-        XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:opacity], @"1", @"%@", url);
+        XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:state], @"1,false", @"%@", url);
     }
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadPlayerFixture:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
-    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:opacity], @"1");
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:state], @"1,false");
+}
+
+- (void)testYouTubeWatchCoverMutesReplacementMediaAndRestoresPageAudio {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:page url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const original=player.querySelector('video');original.dispatchEvent(new Event('play'));"
+         "[getComputedStyle(player).opacity,original.muted].join(',')"], @"0,true");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const replacement=document.createElement('video'),silent=document.createElement('video');"
+         "silent.muted=true;player.replaceChildren(replacement,silent);"
+         "replacement.dispatchEvent(new Event('playing'));silent.dispatchEvent(new Event('play'));"
+         "const card=document.createElement('ytd-video-preview'),preview=document.createElement('video');"
+         "card.append(preview);player.append(card);preview.dispatchEvent(new Event('play'));"
+         "[replacement.muted,silent.muted,preview.muted].join(',')"], @"true,true,false");
+    [page restoreYouTubePageForVideoID:@"d1cjv4So_Ys"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"replacement.dispatchEvent(new Event('playing'));"
+         "[getComputedStyle(player).opacity,replacement.muted,silent.muted].join(',')"], @"1,false,true");
 }
 
 - (void)testYouTubeCoverFollowsSameDocumentNavigation {
@@ -358,10 +378,11 @@
         @"const video=player.querySelector('video');let pauses=0,commands=0;"
          "video.autoplay=true;video.pause=()=>pauses++;player.pauseVideo=()=>commands++;"
          "history.pushState({},'', '/watch?v=d1cjv4So_Ys');"
-         "dispatchEvent(new Event('yt-navigate-finish'));"
+         "dispatchEvent(new Event('yt-navigate-finish'));video.dispatchEvent(new Event('play'));"
+         "const coveredMute=video.muted;"
          "history.replaceState({},'', '/@channel/videos');dispatchEvent(new PopStateEvent('popstate'));"
-         "[pauses,commands,video.autoplay].join(',')"];
-    XCTAssertEqualObjects(result, @"1,1,false");
+         "[pauses,commands,video.autoplay,coveredMute,video.muted].join(',')"];
+    XCTAssertEqualObjects(result, @"1,1,false,true,false");
 
     // The page can finish starting its player, or replace the video, after Back.
     XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
@@ -415,7 +436,7 @@
         @"Object.defineProperty(document,'hidden',{value:false});"
          "const v=player.querySelector('video');let state=-1,seeks=0,starts=0,seconds=137.5;"
          "Object.defineProperties(v,{currentSrc:{value:'blob:video'},readyState:{value:3,writable:true},"
-         "paused:{value:true},currentTime:{get:()=>seconds,set:()=>seeks++}});"
+         "paused:{get:()=>state!==1},currentTime:{get:()=>seconds,set:()=>seeks++}});"
          "player.getVideoData=()=>({video_id:new URL(location.href).searchParams.get('v')});"
          "player.getPlayerResponse=()=>({playabilityStatus:{status:'OK'}});"
          "player.getPlayerState=()=>state;player.seekTo=()=>seeks++;"
@@ -536,12 +557,96 @@
     }
 }
 
+- (void)testYouTubeStartsWithoutWaitingForHiddenVideoMetadata {
+    for (NSString *query in @[@"", @"&t=0", @"&start=42"]) {
+        BrowserWebView *page = [self youTubeResumeFixtureWithQuery:query];
+        [page stringByEvaluatingJavaScriptFromString:
+            @"v.readyState=0;seconds=0;player.getPlayerResponse=()=>({playabilityStatus:{status:'OK'},"
+             "videoDetails:details,playerConfig:{}})"];
+        [page requestYouTubePlaybackForURL:page.pageURL];
+        NSString *expected = [query isEqual:@"&start=42"] ? @"playsinline=1&autoplay=1&start=42" : @"playsinline=1&autoplay=1";
+        XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, expected);
+        NSInteger polls = [page stringByEvaluatingJavaScriptFromString:@"polls"].integerValue;
+        if (query.length) {
+            XCTAssertEqual(polls, 1);
+        } else {
+            XCTAssertGreaterThan(polls, 1);
+            XCTAssertLessThanOrEqual(polls, 5);
+        }
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[starts,seeks].join(',')"], @"0,0");
+    }
+}
+
+- (void)testYouTubeChecksForLateResumeBeforeSkippingHiddenVideoMetadata {
+    BrowserWebView *page = [self youTubeResumeFixtureWithQuery:@""];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"seconds=0;v.readyState=0;player.getPlayerResponse=()=>({playabilityStatus:{status:'OK'},"
+         "videoDetails:details,playerConfig:polls<4?{}:{playbackStartConfig:config}})"];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=580");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"polls"], @"4");
+}
+
+- (void)testYouTubeConfirmsZeroStartAfterAnAdAndWaitsForPendingSeeks {
+    for (NSString *setup in @[
+        @"player.classList.toggle('ad-showing',polls===1);if(polls<5)return null;",
+        @"player.getCurrentTime=()=>59;",
+        @"seconds=59;",
+        @"v.readyState=3;"
+    ]) {
+        BrowserWebView *page = [self youTubeResumeFixtureWithQuery:@""];
+        [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:
+            @"seconds=0;v.readyState=0;player.getPlayerResponse=()=>{%@"
+             "return {playabilityStatus:{status:'OK'},videoDetails:details,"
+             "playerConfig:polls<6?{playbackStartConfig:{startSeconds:0}}:{playbackStartConfig:config}}}", setup]];
+        [page requestYouTubePlaybackForURL:page.pageURL];
+        XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=580", @"%@", setup);
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"polls"], @"6");
+    }
+}
+
+- (void)testYouTubeAdRetriesDoNotCountAsConfirmationOfTheContentStart {
+    BrowserWebView *page = [self youTubeResumeFixtureWithQuery:@""];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"seconds=0;v.readyState=0;player.getPlayerResponse=()=>{"
+         "player.classList.toggle('ad-showing',polls<=6);"
+         "return {playabilityStatus:{status:'OK'},videoDetails:details,"
+         "playerConfig:polls<8?{}:{playbackStartConfig:config}}}"];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=580");
+}
+
+- (void)testYouTubeAcceptsAnExplicitZeroInThePlayerResponseBeforeMetadata {
+    BrowserWebView *page = [self youTubeResumeFixtureWithQuery:@""];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"seconds=0;v.readyState=0;config.startSeconds='0';delete config.startPosition"];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1");
+    NSInteger polls = [page stringByEvaluatingJavaScriptFromString:@"polls"].integerValue;
+    XCTAssertGreaterThan(polls, 1);
+    XCTAssertLessThanOrEqual(polls, 5);
+}
+
 - (void)testYouTubeResumesWhenPositionArrivesOnFifthPoll {
     BrowserWebView *page = [self youTubePlaybackFixtureWithQuery:@""];
     [page stringByEvaluatingJavaScriptFromString:
         @"seconds=0;player.getPlayerResponse=()=>{if(polls===5)seconds=59;return {playabilityStatus:{status:'OK'}}}"];
     [page requestYouTubePlaybackForURL:page.pageURL];
     XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=59");
+}
+
+- (void)testYouTubeIgnoresStartupClockButKeepsExplicitOneSecondResume {
+    BrowserWebView *page = [self youTubePlaybackFixtureWithQuery:@""];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"state=1;seconds=0.2;v.dispatchEvent(new Event('play'));afterFirstPoll(()=>{seconds=1.5})"];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1");
+    XCTAssertGreaterThan([page stringByEvaluatingJavaScriptFromString:@"polls"].integerValue, 1);
+
+    BrowserWebView *resume = [self youTubeResumeFixtureWithQuery:@""];
+    [resume stringByEvaluatingJavaScriptFromString:@"config.startSeconds=1;delete config.startPosition;seconds=0.2"];
+    [resume requestYouTubePlaybackForURL:resume.pageURL];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:resume].URL.query, @"playsinline=1&autoplay=1&start=1");
 }
 
 - (void)testYouTubeEmbedIgnoresPreviewAdLiveAndFailedMediaPositions {
@@ -610,6 +715,40 @@
         @"Object.defineProperty(player.querySelector('video'),'error',{value:{code:4}})"];
     XCTAssertTrue([self needsYouTubeEmbed:page]);
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"getComputedStyle(player).opacity"], @"0");
+}
+
+- (BOOL)embedReadyToReveal:(BrowserWebView *)embed {
+    XCTestExpectation *checked = [self expectationWithDescription:@"Embed startup"];
+    __block BOOL result = NO;
+    [embed checkYouTubeEmbedWithCompletion:^(BOOL ready, BOOL restricted) {
+        XCTAssertFalse(restricted);
+        result = ready;
+        [checked fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    return result;
+}
+
+- (void)testYouTubeStartupWaitsPastPosterButShowsPlayableVideoAndPrompts {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    NSString *html = @"<div id='movie_player'>Video title<video></video><div role='dialog' hidden>Menu</div></div>"
+        "<script>const p=document.getElementById('movie_player'),v=p.querySelector('video');"
+        "let state=3;p.getPlayerState=()=>state;"
+        "Object.defineProperties(v,{currentTime:{value:137},readyState:{value:0,writable:true},"
+            "seeking:{value:false,writable:true},videoWidth:{value:1920},paused:{value:false}})</script>";
+    [self loadHTML:html inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?autoplay=1&start=137"];
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    [embed stringByEvaluatingJavaScriptFromString:@"v.readyState=4;state=1;v.seeking=true"];
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    [embed stringByEvaluatingJavaScriptFromString:@"v.seeking=false"];
+    XCTAssertTrue([self embedReadyToReveal:embed]);
+    for (NSString *setup in @[@"state=2", @"state=5", @"p.className='ad-showing'",
+                              @"p.className='ytp-error'", @"p.className='';p.querySelector('[role=dialog]').hidden=false"]) {
+        [embed stringByEvaluatingJavaScriptFromString:[@"v.readyState=0;state=3;" stringByAppendingString:setup]];
+        XCTAssertTrue([self embedReadyToReveal:embed], @"%@", setup);
+    }
+    [self loadHTML:html inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?autoplay=0"];
+    XCTAssertTrue([self embedReadyToReveal:embed]);
 }
 
 - (BOOL)embedIsRestricted:(BrowserWebView *)embed {

@@ -517,6 +517,18 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         // It may even finish buffering after WebKit resumes the browsing tab.
         "const listPath=/^\\/(?:$|results$|playlist$|feed(?:\\/|$)|@|channel\\/|c\\/|user\\/)/;"
         "const preview='ytd-video-preview,#video-preview,yt-lockup-view-model," BROWSER_YOUTUBE_CARD_SELECTOR "';"
+        // The watch player can start while we wait for the account's resume
+        // position. Silence it without pausing it or changing YouTube's clock.
+        "const silenced=new Set();"
+        "function silence(media){"
+            "if(media.muted || media.closest(preview))return;"
+            "silenced.add(media);media.muted=true;"
+        "}"
+        "function uncover(){"
+            "style.remove();"
+            "for(const media of silenced)media.muted=false;"
+            "silenced.clear();"
+        "}"
         "function pauseWatchMedia(media){"
             "if(!media.closest('#movie_player,ytd-miniplayer') || media.closest(preview))return;"
             "media.autoplay=false;media.pause();"
@@ -526,11 +538,15 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "if(player && !player.closest(preview)){try{player.pauseVideo?.()}catch{}}"
             "document.querySelectorAll('video,audio').forEach(pauseWatchMedia);"
         "}"
-        "function stopLatePlayback({target}){"
-            "if(returnedList===location.pathname && target instanceof HTMLMediaElement)pauseWatchMedia(target);"
+        "function guardPlayback({target,type}){"
+            "if(!(target instanceof HTMLMediaElement))return;"
+            "if(location.pathname==='/watch' && target.closest('#movie_player')){"
+                // Same-document navigation may start playback before yt-navigate-finish.
+                "update();"
+                "if(current && !expired)silence(target);"
+            "}else if(returnedList===location.pathname && (type==='play'||type==='playing'))pauseWatchMedia(target);"
         "}"
-        "document.addEventListener('play',stopLatePlayback,true);"
-        "document.addEventListener('playing',stopLatePlayback,true);"
+        "for(const type of ['loadstart','play','playing','volumechange'])document.addEventListener(type,guardPlayback,true);"
         "function update(attached=false){"
             "const url=new URL(location.href),ids=url.searchParams.getAll('v');"
             "const id=!url.username && !url.password && url.pathname==='/watch' && ids.length===1 && /^[a-zA-Z0-9_-]{11}$/.test(ids[0]) ? ids[0] : null;"
@@ -538,25 +554,30 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "if(id!==current){"
                 "if(current && !id && listPath.test(url.pathname))returnedList=url.pathname;"
                 "clearTimeout(timeout);current=id;expired=false;"
-                "if(!id){if(returnedList)stopWatch();style.remove();return;}"
+                "if(!id){if(returnedList)stopWatch();uncover();return;}"
                 // If no player can take over, leave the original page usable.
-                "timeout=setTimeout(()=>{expired=true;style.remove()},10000);"
+                "timeout=setTimeout(reveal,10000);"
             "}"
             "if(!id)return;"
             "if(attached){clearTimeout(timeout);expired=false;}"
-            "if(!expired && !style.isConnected && document.documentElement)document.documentElement.append(style);"
+            "if(!expired && !style.isConnected && document.documentElement){"
+                "document.documentElement.append(style);"
+                "document.querySelectorAll('#movie_player video,#movie_player audio').forEach(silence);"
+            "}"
         "}"
         // On tvOS the watch page can receive the account's start position but
         // never load media metadata. Only trust the current video's response.
+        // Keep an incomplete or invalid position distinct from a zero start.
         "function configuredStart(response){"
             "const details=response?.videoDetails,config=response?.playerConfig?.playbackStartConfig;"
-            "if(details?.videoId!==current || !config)return 0;"
+            "if(details?.videoId!==current || !response.playerConfig || !(Number(details.lengthSeconds)>0))return null;"
+            "if(!config)return 0;"
             "const value=config.startSeconds ?? config.startPosition?.streamTimeMillis;"
-            "if(typeof value!=='number' && !(typeof value==='string' && /^\\d+$/.test(value)))return 0;"
+            "if(typeof value!=='number' && !(typeof value==='string' && /^\\d+$/.test(value)))return null;"
             "const seconds=Math.floor(config.startSeconds==null ? value/1000 : Number(value));"
-            "return Number.isSafeInteger(seconds) && seconds>0 && seconds<Number(details.lengthSeconds) ? seconds : 0;"
+            "return Number.isSafeInteger(seconds) && seconds>=0 && seconds<Number(details.lengthSeconds) ? seconds : null;"
         "}"
-        "function reveal(){clearTimeout(timeout);expired=true;style.remove();return 'page'}"
+        "function reveal(){clearTimeout(timeout);expired=true;uncover();return 'page'}"
         "window[Symbol.for('com.hhq365.tvbro.watchPlayer')]=(expected,restore=false)=>{"
             "update();"
             "if(current!==expected)return 'wait';"
@@ -578,9 +599,19 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             // Never copy a clock from an ad or a failed decoder. A matching
             // playbackStartConfig may still arrive during the next few polls.
             "if(ad || v?.error || p.classList.contains('ytp-error'))return {seconds:0,atStart:true};"
-            "if(!v || !(data?.video_id || details?.videoId) || v.readyState<1 || v.seeking)return 'wait';"
+            "if(!v || !(data?.video_id || details?.videoId) || v.seeking)return 'wait';"
+            // A complete response can arrive well before the hidden decoder
+            // gets metadata. Do not make the embed wait for a second stream.
+            "if(v.readyState<1){"
+                "if(start!==0 || status!=='OK' || data?.video_id!==current)return 'wait';"
+                // A clock can point at a pending seek before it is reliable.
+                "if(v.currentTime>=3 || p.getCurrentTime?.()>=3)return 'wait';"
+                "return {seconds:0,zeroBeforeMetadata:true,paused};"
+            "}"
             "const seconds=Number.isFinite(v.currentTime) ? Math.floor(v.currentTime) : 0;"
-            "return {seconds,atStart:seconds<3,paused};"
+            // A short advance of the hidden player is not a resume point.
+            // Explicit URL offsets and account-provided starts take precedence.
+            "return {seconds:seconds<3?0:seconds,atStart:seconds<3,paused};"
         "};"
         "window[Symbol.for('com.hhq365.tvbro.watchCover')]=update;"
         "addEventListener('popstate',()=>update());"
@@ -1418,10 +1449,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         return;
     }
     // A newly playing video can advance a second or two before YouTube
-    // restores the playhead. Keep the same overall startup deadline.
+    // restores the playhead. A negative retry count marks an explicit URL
+    // time, distinct from having exhausted the clock checks during an ad.
     self.youTubePlayerCheck = [NSObject new];
-    [self checkYouTubePlayer:videoID until:CACurrentMediaTime() + 3
-                 zeroRetries:explicitStart < 0 ? 6 : 0 completion:completion];
+    [self checkYouTubePlayer:videoID since:CACurrentMediaTime()
+                 zeroRetries:explicitStart < 0 ? 6 : -1 confirmingZero:NO completion:completion];
 }
 
 - (void)checkYouTubeEmbedWithCompletion:(void (^)(BOOL, BOOL))completion {
@@ -1437,6 +1469,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
             "if(location.origin==='https://www.youtube.com' && /^[\\w-]{11}$/.test(id) && location.pathname==='/embed/'+id){"
                 "const data=vars.embedded_player_response;"
                 "const status=(typeof data==='string'?JSON.parse(data):data)?.previewPlayabilityStatus;"
+                "if(status?.status==='LOGIN_REQUIRED')return 'ready';"
                 "const model=status?.errorScreen?.playerInterstitialRenderer?.content?.interstitialViewModel;"
                 "const link=model?.primaryButton?.buttonViewModel?.onTap?.innertubeCommand?.urlEndpoint?.url;"
                 "if(status?.status==='UNPLAYABLE' && link){"
@@ -1445,7 +1478,19 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                 "}"
             "}"
         "}catch{}"
-        "return document.querySelector('video,.ytp-large-play-button,.ytp-error') || document.body?.innerText.trim() ? 'ready' : 'wait';"
+        // The embed may finish loading while the video is still on its
+        // poster. Keep prompts, ads and manual playback accessible.
+        "const root=document.querySelector('#movie_player'),v=root?.querySelector('video');"
+        "if(!location.pathname.startsWith('/embed/') || new URL(location.href).searchParams.get('autoplay')!=='1')"
+            "return document.querySelector('video,.ytp-large-play-button,.ytp-error') || document.body?.innerText.trim() ? 'ready' : 'wait';"
+        "if(v?.error || root?.matches('.ad-showing,.ad-interrupting,.ytp-error') || "
+            "document.querySelector('.ytp-error-content-wrap,.ytp-error,.ytm-player-error-message-renderer'))return 'ready';"
+        "if([...document.querySelectorAll('[role=dialog]')].some(d=>d.getClientRects().length && "
+            "getComputedStyle(d).visibility==='visible' && d.getAttribute('aria-hidden')!=='true'))return 'ready';"
+        "const state=root?.getPlayerState?.();"
+        "if(state===2 || state===5 || state===0)return 'ready';"
+        "if(v && v.readyState>=2 && v.videoWidth && !v.seeking && !v.paused && (state===1 || state==null))return 'ready';"
+        "return 'wait';"
     "})()";
     [self evaluateJavaScript:script completion:^(id result) {
         completion([result isEqual:@"ready"], [result isEqual:@"restricted"]);
@@ -1467,8 +1512,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     }
 }
 
-- (void)checkYouTubePlayer:(NSString *)videoID until:(CFTimeInterval)deadline
-               zeroRetries:(NSUInteger)zeroRetries completion:(void (^)(NSURLRequest *))completion {
+- (void)checkYouTubePlayer:(NSString *)videoID since:(CFTimeInterval)started
+               zeroRetries:(NSInteger)zeroRetries confirmingZero:(BOOL)confirmingZero
+                completion:(void (^)(NSURLRequest *))completion {
     NSObject *check = self.youTubePlayerCheck;
     NSString *script = [NSString stringWithFormat:
         @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]?.('%@')", videoID];
@@ -1477,12 +1523,18 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         typeof(self) self = weakSelf;
         if (!self || self.youTubePlayerCheck != check) return;
         NSDictionary *state = [decision isKindOfClass:NSDictionary.class] ? decision : nil;
+        CFTimeInterval elapsed = CACurrentMediaTime() - started;
+        // Count time spent loading the watch page toward the grace period.
+        // Check a newly arrived response again in case a resume seek follows.
+        BOOL zeroBeforeMetadata = [state[@"zeroBeforeMetadata"] boolValue];
+        BOOL confirmZero = zeroRetries >= 0 && zeroBeforeMetadata && (!confirmingZero || elapsed < 0.8);
         BOOL recheckStart = zeroRetries > 0 && [state[@"atStart"] boolValue];
-        if ((!decision || [decision isEqual:@"wait"] || recheckStart) && CACurrentMediaTime() < deadline) {
+        if ((!decision || [decision isEqual:@"wait"] || recheckStart || confirmZero) && elapsed < 3) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                 if (self.youTubePlayerCheck != check) return;
-                [self checkYouTubePlayer:videoID until:deadline
-                             zeroRetries:recheckStart ? zeroRetries - 1 : zeroRetries completion:completion];
+                [self checkYouTubePlayer:videoID since:started
+                             zeroRetries:recheckStart ? zeroRetries - 1 : zeroRetries
+                          confirmingZero:zeroBeforeMetadata completion:completion];
             });
             return;
         }

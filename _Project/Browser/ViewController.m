@@ -769,15 +769,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     };
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!stillActive()) return;
-        if (page.youTubePlayer) {
-            [page.youTubePlayer resumeLayout];
-            return;
-        }
-        [page resolveYouTubePlayerForPage:url completion:^(NSURLRequest *request) {
-            if (request && stillActive() && !page.youTubePlayer) {
-                [BrowserYouTubePlayerView attachRequest:request toPage:page];
-            }
-        }];
+        [BrowserYouTubePlayerView showOnPage:page whileActive:stillActive];
     });
 }
 
