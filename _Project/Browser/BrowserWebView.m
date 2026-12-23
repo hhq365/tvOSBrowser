@@ -1237,6 +1237,14 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (!self.isLoading && self.pageURL) {
         [self publishPageURL];
         [self updateHistoryItem];
+        // On Back/Forward the URL can change before the web process has
+        // switched history entries. Recheck after it handles the traversal.
+        NSURL *url = self.pageURL;
+        [self evaluateJavaScript:@"location.href" completion:^(id href) {
+            if (!self.isLoading && [self.pageURL isEqual:url] && [href isEqual:url.absoluteString]) {
+                [self updateHistoryItem];
+            }
+        }];
     }
 }
 

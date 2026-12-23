@@ -197,7 +197,20 @@ static UIColor *BrowserPageActionTextColor(void) {
     NSURL *url = href.length ? [NSURL URLWithString:href] : nil;
     [webView.scrollHistory recordSelection:url cardTop:link[@"cardTop"]];
     if (BrowserYouTubeVideoID(url, NULL)) {
-        // Preserve the list in history and the complete watch URL in the tab.
+        // Let YouTube keep its loaded grid and continuation state in the same
+        // document. A new request can rebuild Home with different recommendations.
+        if (BrowserYouTubeIsGridURL(webView.pageURL) && [url.path isEqualToString:@"/watch"]) {
+            NSString *body = [NSString stringWithFormat:
+                @"const a=resolvedElement?.closest('a[href]');"
+                 "if(!a || a.ownerDocument!==document || a.origin!==location.origin || "
+                    "a.href!=='%@' || (a.target && a.target!=='_self') || !a.closest('ytd-rich-item-renderer'))return false;"
+                 "a.click();return true;", [self.domInteractionService javaScriptEscapedString:href]];
+            NSString *clicked = [self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point
+                                                                                            webView:webView
+                                                                                               body:body];
+            if (clicked.boolValue) return YES;
+        }
+        // A reflow may have moved the link. Keep the originally selected URL.
         [webView loadRequest:[NSURLRequest requestWithURL:BrowserYouTubeWatchURL(url)]];
         return YES;
     }

@@ -1,5 +1,6 @@
 #import <XCTest/XCTest.h>
 #import "Browser/BrowserWebView.h"
+#import "Browser/BrowserYouTubePlayer.h"
 
 @protocol BrowserHistoryFixtureLoader
 - (id)loadHTMLString:(NSString *)html baseURL:(NSURL *)url;
@@ -111,6 +112,143 @@
         return fabs(page.scrollView.contentOffset.y - 2100) < 1;
     }];
     [self expectationForPredicate:matched evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testBackAfterSameDocumentNavigationRestoresListAndCursor {
+    BrowserWebView *page = [self newPage];
+    self.loaded = [self expectationWithDescription:@"List with client-side navigation"];
+    [page loadRequest:[self requestForPage:@"List"]];
+    [self waitForPage:page offset:0];
+    UIView *cursor = [[UIView alloc] initWithFrame:CGRectMake(440, 310, 64, 64)];
+    page.scrollHistory.cursorView = cursor;
+    page.scrollView.contentOffset = CGPointMake(0, 2540);
+    [page.scrollHistory recordSelection:nil cardTop:nil];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"location.hash='watch';addEventListener('popstate',()=>scrollTo(0,0))"];
+    NSPredicate *watch = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return page.canGoBack;
+    }];
+    [self expectationForPredicate:watch evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    cursor.frame = CGRectMake(95, 105, 64, 64);
+    page.scrollView.contentOffset = CGPointZero;
+    [page goBack];
+    NSPredicate *restored = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return page.canGoForward && fabs(page.scrollView.contentOffset.y - 2540) < 1 &&
+               CGPointEqualToPoint(cursor.frame.origin, CGPointMake(440, 310));
+    }];
+    [self expectationForPredicate:restored evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+}
+
+- (void)checkHomeReturnWithColumns:(NSInteger)columns {
+    NSInteger previous = BrowserYouTubeColumnCount();
+    [self addTeardownBlock:^{ BrowserSetYouTubeColumnCount(previous); }];
+    BrowserSetYouTubeColumnCount(columns);
+    BrowserWebView *page = [self newPage];
+    self.loaded = [self expectationWithDescription:@"YouTube home grid"];
+    id<BrowserHistoryFixtureLoader> runtime = [page valueForKey:@"runtimeWebView"];
+    [runtime loadHTMLString:
+        @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         "<style>body{margin:0 0 0 160px}nav{position:fixed;inset:0 auto 0 0;width:160px}"
+         "header{position:fixed;inset:0 0 auto;height:80px;z-index:1}"
+         "#contents{display:flex;flex-wrap:wrap}section{width:100%}"
+         "ytd-rich-item-renderer{display:block;width:25%;height:240px}#video{display:block;height:190px}</style>"
+         "<nav>Home</nav><header>Categories</header>"
+         "<ytd-browse page-subtype='home'><ytd-rich-grid-renderer><div id='contents'></div></ytd-rich-grid-renderer></ytd-browse>"
+         "<script>history.scrollRestoration='manual';"
+         "const grid=document.getElementById('contents'),url='/watch?v=d1cjv4So_Ys';"
+         "const card='<ytd-rich-item-renderer></ytd-rich-item-renderer>';"
+         "function populate(withShelf){"
+            "grid.innerHTML=card.repeat(132);"
+            "grid.children[73].innerHTML='<a id=video href='+url+'>Video</a>';"
+            "if(!withShelf)return;"
+            "grid.children[4].insertAdjacentHTML('beforebegin','<section style=\"height:120px\"></section>');"
+            // Appending more recommendations below the restored row must not
+            // undo the correction for the new shelf above it.
+            "addEventListener('scroll',function onRow(){"
+                "if(!atCursor())return;"
+                "removeEventListener('scroll',onRow);"
+                "addEventListener('scroll',()=>{if(!atCursor())jumped=true});"
+                "grid.insertAdjacentHTML('beforeend',card.repeat(12));"
+                "setTimeout(()=>appended=true,700);"
+            "});"
+         "}"
+         "let jumped=false,appended=false;"
+         "populate(false);"
+         "function rowSize(){return [...grid.children].filter(c=>c.offsetTop===grid.firstChild.offsetTop).length}"
+         "let cursorX;"
+         "function atCursor(){const a=document.getElementById('video');"
+            "return a && document.elementFromPoint(cursorX,100)===a && a.parentElement.getBoundingClientRect().top===-20}"
+         "function restoreGrid(){"
+            "grid.innerHTML=card.repeat(60);scrollTo(0,0);"
+            // A link to the same video outside the grid is not the saved card.
+            "document.body.insertAdjacentHTML('beforeend','<a style=\"position:fixed;top:0\" href='+url+'>Player</a>');"
+            "addEventListener('scroll',function more(){"
+                "if(scrollY+innerHeight<document.documentElement.scrollHeight-1)return;"
+                "removeEventListener('scroll',more);setTimeout(()=>populate(true),250);"
+            "});"
+         "}</script>"
+        baseURL:[NSURL URLWithString:@"https://www.youtube.com/"]];
+    [self waitForPage:page offset:0];
+    // Auto must respect the site's default, four columns in this fixture.
+    NSInteger expected = columns ?: 4;
+    XCTAssertEqual([[page stringByEvaluatingJavaScriptFromString:@"rowSize()"] integerValue], expected);
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const rect=document.getElementById('video').getBoundingClientRect();cursorX=rect.left+rect.width/2"];
+    // loadHTMLString does not create a back/forward list entry.
+    id list = [NSObject new], watch = [NSObject new];
+    [page.scrollHistory didNavigateToItem:list];
+    // Keep the same thumbnail partly behind the fixed header at every width.
+    CGFloat originalY = (73 / expected) * 240 + 20;
+    page.scrollView.contentOffset = CGPointMake(0, originalY);
+    NSPredicate *selected = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"atCursor()"] boolValue];
+    }];
+    [self expectationForPredicate:selected evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    [page.scrollHistory recordSelection:[NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"]
+                               cardTop:@(-20.0 / 1280)];
+    [page.scrollHistory didNavigateToItem:watch];
+    page.scrollView.contentOffset = CGPointZero;
+    [page stringByEvaluatingJavaScriptFromString:@"restoreGrid()"];
+    [page.scrollHistory didNavigateToItem:list];
+    NSPredicate *returned = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"appended && atCursor()"] boolValue];
+    }];
+    [self expectationForPredicate:returned evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"jumped"], @"0");
+    XCTAssertEqual([[page stringByEvaluatingJavaScriptFromString:@"rowSize()"] integerValue], expected);
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, originalY + 120, 1);
+}
+
+- (void)testHomeReturnAutoColumns { [self checkHomeReturnWithColumns:0]; }
+- (void)testHomeReturnTwoColumns { [self checkHomeReturnWithColumns:2]; }
+- (void)testHomeReturnThreeColumns { [self checkHomeReturnWithColumns:3]; }
+- (void)testHomeReturnFourColumns { [self checkHomeReturnWithColumns:4]; }
+- (void)testHomeReturnFiveColumns { [self checkHomeReturnWithColumns:5]; }
+- (void)testHomeReturnSixColumns { [self checkHomeReturnWithColumns:6]; }
+
+- (void)testListReloadDuringBackRestartsRestorationForTheSameEntry {
+    BrowserWebView *page = [self listFixture];
+    BrowserScrollHistory *history = page.scrollHistory;
+    id list = [NSObject new], watch = [NSObject new];
+    [history didNavigateToItem:list];
+    page.scrollView.contentOffset = CGPointMake(0, 1500);
+    [history recordSelection:[NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"]
+                     cardTop:@(300.0 / 1280)];
+    [history didNavigateToItem:watch];
+    page.scrollView.contentOffset = CGPointZero;
+    [history didNavigateToItem:list];
+    // A popstate handler reloads the list before the first lookup completes.
+    [history navigationStarted];
+    [history didNavigateToItem:list];
+    NSPredicate *restored = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return fabs(page.scrollView.contentOffset.y - 1500) < 1;
+    }];
+    [self expectationForPredicate:restored evaluatedWithObject:page handler:nil];
     [self waitForExpectationsWithTimeout:3 handler:nil];
 }
 

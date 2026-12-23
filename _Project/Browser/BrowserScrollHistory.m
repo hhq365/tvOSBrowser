@@ -19,8 +19,11 @@
     id _currentItem;
     NSObject *_restoreToken;
     BOOL _interruptedBeforeCommit;
+    BOOL _resumeAfterCommit;
     CFTimeInterval _deadline;
     NSUInteger _stableSamples;
+    CGFloat _lastLayoutHeight;
+    CGFloat _targetY;
 }
 
 - (instancetype)initWithPage:(BrowserWebView *)page {
@@ -36,6 +39,9 @@
 
 - (void)navigationStarted {
     _interruptedBeforeCommit = NO;
+    // Home can reload its current entry from popstate. Discard callbacks
+    // from the outgoing document, but keep the pending restoration.
+    if (_restoreToken) _resumeAfterCommit = YES;
     _restoreToken = nil;
 }
 
@@ -43,6 +49,7 @@
     // During a slow navigation the user can move the pointer before the new
     // history item is available. Don't move it back when the page arrives.
     if (_page.isLoading && !_page.pageURL) _interruptedBeforeCommit = YES;
+    _resumeAfterCommit = NO;
     _restoreToken = nil;
 }
 
@@ -78,7 +85,8 @@
 - (void)didNavigateToItem:(id)item {
     BOOL interrupted = _interruptedBeforeCommit;
     _interruptedBeforeCommit = NO;
-    if (!item || item == _currentItem) return;
+    if (!item || (item == _currentItem && !_resumeAfterCommit)) return;
+    _resumeAfterCommit = NO;
     _currentItem = item;
     _restoreToken = nil;
     if (interrupted) return;
@@ -91,6 +99,8 @@
     }
     if (!BrowserYouTubeIsListURL(_page.pageURL)) position.videoID = nil;
     _stableSamples = 0;
+    _lastLayoutHeight = 0;
+    _targetY = position.offset.y;
     _deadline = CACurrentMediaTime() + (position.videoID ? 30 : 5);
     _restoreToken = [NSObject new];
     [self restorePosition:_restoreToken];
@@ -108,18 +118,21 @@
         return;
     }
 
-    // A changed layout may move a video to a different row. Only query the
-    // selected ID (validated by BrowserYouTubeVideoID), once per attempt.
+    // A retained watch page can still have links to the selected video while
+    // YouTube is restoring its grid. Only the list card can anchor that row.
     NSString *script = [NSString stringWithFormat:
-        @"(()=>{const id='%@',expected=%.6f;let nearest=null,distance=Infinity;"
+        @"(()=>{const id='%@',expected=%.6f,grid=%d;let nearest=null,distance=Infinity;"
          "for(const link of document.querySelectorAll('a[href*=\"'+id+'\"]')){"
             "const url=new URL(link.href);"
             "if(url.searchParams.get('v')!==id && url.pathname!=='/shorts/'+id && url.pathname!=='/live/'+id)continue;"
-            "const rect=(link.closest('" BROWSER_YOUTUBE_CARD_SELECTOR "')||link).getBoundingClientRect();"
+            "const card=link.closest('" BROWSER_YOUTUBE_CARD_SELECTOR "');"
+            "if(grid && !card?.closest('ytd-rich-grid-renderer'))continue;"
+            "const rect=(card||link).getBoundingClientRect();"
             "if(!rect.height || !rect.width || !innerWidth)continue;"
-            "const d=Math.abs((rect.top+scrollY)/innerWidth-expected);"
-            "if(d<distance){distance=d;nearest=rect.top/innerWidth;}"
-         "}return nearest;})()", position.videoID, position.cardTop + position.offset.y / MAX(1, CGRectGetWidth(_page.bounds))];
+            "const top=(rect.top+scrollY)/innerWidth,d=Math.abs(top-expected);"
+            "if(d<distance){distance=d;nearest=top;}"
+         "}return nearest;})()", position.videoID, position.cardTop + position.offset.y / MAX(1, CGRectGetWidth(_page.bounds)),
+        BrowserYouTubeIsGridURL(_page.pageURL)];
     __weak typeof(self) weakSelf = self;
     [_page evaluateJavaScript:script completion:^(id top) {
         [weakSelf applyPosition:token cardTop:top];
@@ -136,13 +149,18 @@
     BrowserHistoryPosition *position = [_positions objectForKey:_currentItem];
     CGPoint target = position.offset;
     BOOL found = [top isKindOfClass:NSNumber.class] && isfinite(top.doubleValue);
-    // During layout WebKit's scrollY and the native offset can update in
-    // different frames. Correct only the visible displacement of the card.
-    if (found) target.y = scroll.contentOffset.y + (top.doubleValue - position.cardTop) * CGRectGetWidth(_page.bounds);
+    CGSize size = scroll.contentSize;
+    // Keep the last calibrated offset while the grid changes height. A new
+    // batch below the card must not undo a correction for a shelf above it.
+    BOOL stableLayout = fabs(size.height - _lastLayoutHeight) < 1;
+    if (found && stableLayout) {
+        _targetY = (top.doubleValue - position.cardTop) * CGRectGetWidth(_page.bounds);
+    }
+    target.y = _targetY;
+    _lastLayoutHeight = size.height;
 
     // Moving to the current end triggers the next batch on infinite lists.
     // Keep the original target until the list is tall enough to reach it.
-    CGSize size = scroll.contentSize;
     CGPoint available = CGPointMake(MAX(0, size.width - CGRectGetWidth(scroll.bounds)),
                                     MAX(0, size.height - CGRectGetHeight(scroll.bounds)));
     CGPoint next = CGPointMake(MIN(MAX(0, target.x), available.x), MIN(MAX(0, target.y), available.y));
@@ -150,7 +168,7 @@
     if (moved) [scroll setContentOffset:next animated:NO];
 
     BOOL reached = next.y >= target.y - 1 && next.x >= target.x - 1;
-    if (!moved && reached && (!position.videoID || found) && !_page.isLoading) {
+    if (!moved && reached && (!position.videoID || (found && stableLayout)) && !_page.isLoading) {
         if (++_stableSamples >= (found ? 6 : 3)) {
             [self cancelRestoration];
             return;
