@@ -160,6 +160,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 - (void)handleApplicationWillResignActive:(NSNotification *)notification {
     (void)notification;
+    [self.webview cancelYouTubePlaybackRequest];
     [self.remoteInputController cancelHover];
     [self.webview.youTubePlayer suspend];
     [self.remoteInputController cancelHeldPress];
@@ -579,6 +580,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)browserHandlePrimaryAction {
+    [self.webview cancelYouTubePlaybackRequest];
     [self.webview.scrollHistory cancelRestoration];
     if (!self.remoteInputController.cursorModeEnabled || self.webview == nil) {
         return;
@@ -654,6 +656,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)browserShowTabOverview {
+    [self.webview cancelYouTubePlaybackRequest];
     [self deactivateTopBarFocusMode];
     [self.tabCoordinator prepareTabOverviewThumbnails];
     [self.tabOverviewController show];

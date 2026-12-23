@@ -57,7 +57,11 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 
 On YouTube video grids, select the **grid icon** between Zoom out and Block ads on the bottom toolbar. Choose **Auto** to follow YouTube’s layout or **2–6 columns** to set a fixed count. The layout changes without reloading the page. TV Bro remembers your choice across tabs and launches.
 
-Selecting a YouTube video opens its watch page. The [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality) starts in the video area so you can read the title, browse recommendations and scroll to the comments. Opening a link or restoring a watch page also starts inline. Inactive tabs and tab previews wait until you switch to them.
+Rest the pointer on a video card for a muted preview. Previews use a separate temporary session so they do not set your signed-in viewing position. If a preview is unavailable, the thumbnail stays visible.
+
+Selecting a YouTube video closes the preview and opens its original watch link. TV Bro lets YouTube restore your viewing position and tries to start playback once the selected video is ready. Pausing, switching tabs or leaving the page cancels that request. TV Bro does not save a separate playback timestamp.
+
+If playback is still paused, press **Select** on the player to continue. If the page player is missing or reports a startup error, TV Bro can fall back to the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality).
 
 Move the pointer over the video to show controls. Select the player's full-screen button or choose **Full screen** in TV Bro. Press **Back** to return to the watch page with the same playback position and pause state. In full screen, **Select** or **Play/Pause** toggles playback, **Left** and **Right** seek ten seconds and **Down** toggles mute. To go back to the video list, use the toolbar's back arrow or hold **Back** on the watch page.
 

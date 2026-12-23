@@ -145,6 +145,11 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
     dispatch_once(&once, ^{
         body = [NSString stringWithFormat:
             @"%@\n"
+             "const youtube = resolvedElement?.closest('#movie_player.html5-video-player');"
+             "if (youtube && window[Symbol.for('com.hhq365.tvbro.watchPlayer')]) {"
+                 "youtube.dispatchEvent(new MouseEvent('mousemove',{view:window,bubbles:true,clientX:x,clientY:y}));"
+                 "return true;"
+             "}"
              "const player = resolvedElement?.closest('.dplayer,.video-js');"
              "if (player) {"
                  "tvBroPagePlayer(player)?.show(x,y);"
@@ -152,11 +157,14 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
              "}"
              "return !!interactiveElement;", BrowserDOMInteractionService.pagePlayerScript];
     });
-    // Reuse this hit test for YouTube's thumbnail hover without another WebKit round trip.
-    NSString *hover = BrowserYouTubeIsListURL(webView.pageURL)
-        ? @"window[Symbol.for('com.hhq365.tvbro.preview')]?.(resolvedElement,x,y);return !!interactiveElement;"
-        : body;
-    NSString *script = [self elementScriptAtPoint:point viewWidth:CGRectGetWidth(webView.bounds) body:hover];
+    CGFloat width = CGRectGetWidth(webView.bounds);
+    if (BrowserYouTubeIsListURL(webView.pageURL)) {
+        NSString *hover = @"return [!!interactiveElement,window[Symbol.for('com.hhq365.tvbro.preview')]?.(resolvedElement,x,y)||null];";
+        [webView evaluateYouTubeHoverScript:[self elementScriptAtPoint:point viewWidth:width body:hover]
+                                 completion:completion];
+        return;
+    }
+    NSString *script = [self elementScriptAtPoint:point viewWidth:width body:body];
     [webView evaluateJavaScript:script completion:^(id result) {
         completion([result isKindOfClass:NSNumber.class] && [result boolValue]);
     }];

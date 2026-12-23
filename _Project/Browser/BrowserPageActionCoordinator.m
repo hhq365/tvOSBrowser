@@ -192,18 +192,21 @@ static UIColor *BrowserPageActionTextColor(void) {
 }
 
 - (BOOL)handlePageSelectionAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView {
+    [webView cancelYouTubePreview];
     NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:point webView:webView];
     NSString *href = [link[@"href"] isKindOfClass:NSString.class] ? link[@"href"] : nil;
     NSURL *url = href.length ? [NSURL URLWithString:href] : nil;
     [webView.scrollHistory recordSelection:url cardTop:link[@"cardTop"]];
     if (BrowserYouTubeVideoID(url, NULL)) {
-        // Let YouTube keep its loaded grid and continuation state in the same
-        // document. A new request can rebuild Home with different recommendations.
-        if (BrowserYouTubeIsGridURL(webView.pageURL) && [url.path isEqualToString:@"/watch"]) {
+        [webView requestYouTubePlaybackForURL:BrowserYouTubeWatchURL(url)];
+        // Let YouTube handle the actual link activation, including its player
+        // session, on History and search results as well as the Home grid.
+        if (BrowserYouTubeIsListURL(webView.pageURL) && [url.path isEqualToString:@"/watch"]) {
             NSString *body = [NSString stringWithFormat:
                 @"const a=resolvedElement?.closest('a[href]');"
                  "if(!a || a.ownerDocument!==document || a.origin!==location.origin || "
-                    "a.href!=='%@' || (a.target && a.target!=='_self') || !a.closest('ytd-rich-item-renderer'))return false;"
+                    "a.href!=='%@' || (a.target && a.target!=='_self') || "
+                    "!a.closest('" BROWSER_YOUTUBE_CARD_SELECTOR ",yt-lockup-view-model'))return false;"
                  "a.click();return true;", [self.domInteractionService javaScriptEscapedString:href]];
             NSString *clicked = [self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point
                                                                                             webView:webView

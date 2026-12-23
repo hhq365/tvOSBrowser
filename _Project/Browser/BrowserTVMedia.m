@@ -70,7 +70,10 @@
     NSString *command;
     switch (press) {
         case UIPressTypePlayPause:
-        case UIPressTypeSelect: command = @"toggle"; break;
+        case UIPressTypeSelect:
+            [webView cancelYouTubePlaybackRequest];
+            command = @"toggle";
+            break;
         case UIPressTypeLeftArrow: command = @"back"; break;
         case UIPressTypeRightArrow: command = @"forward"; break;
         case UIPressTypeUpArrow: command = @"fullscreen"; break;

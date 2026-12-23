@@ -69,6 +69,15 @@
     }
 }
 
+- (void)testYouTubePreviewIsMutedAndIgnoresWatchParameters {
+    NSURL *url = [NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys&t=1m&start=42&list=example&mute=0&controls=1"];
+    NSURLRequest *preview = BrowserYouTubePreviewRequest(url, @"com.Example.TVBro");
+    XCTAssertEqualObjects(preview.URL.absoluteString,
+                          @"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1&mute=1&controls=0");
+    XCTAssertEqualObjects([preview valueForHTTPHeaderField:@"Referer"], @"https://com.example.tvbro");
+    XCTAssertNil(BrowserYouTubePreviewRequest(url, nil));
+}
+
 - (void)testYouTubePlayerStartTime {
     NSString *base = @"https://youtu.be/YE7VzlLtp-4?";
     NSString *player = @"https://www.youtube.com/embed/YE7VzlLtp-4?playsinline=1&autoplay=1";
@@ -110,6 +119,7 @@
         XCTAssertNil(BrowserYouTubeAppURL(url, YES), @"%@", link);
         XCTAssertNil(BrowserYouTubeAppURL(url, NO), @"%@", link);
         XCTAssertNil(BrowserYouTubePlayerRequest(url, @"com.example.tvbro"), @"%@", link);
+        XCTAssertNil(BrowserYouTubePreviewRequest(url, @"com.example.tvbro"), @"%@", link);
         XCTAssertEqualObjects(BrowserYouTubeWatchURL(url), url, @"%@", link);
     }
     XCTAssertNil(BrowserYouTubePlayerRequest([NSURL URLWithString:@"https://youtu.be/d1cjv4So_Ys"], nil));

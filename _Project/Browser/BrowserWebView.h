@@ -45,7 +45,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (instancetype)initWithUserAgent:(NSString * _Nullable)userAgent
       allowsInlineMediaPlayback:(BOOL)allowsInlineMediaPlayback NS_DESIGNATED_INITIALIZER;
 // For an embedded player only, never a browsing tab.
-- (instancetype)initForEmbeddedPlaybackWithUserAgent:(NSString *)userAgent NS_DESIGNATED_INITIALIZER;
+- (instancetype)initForEmbeddedPlaybackWithUserAgent:(NSString *)userAgent;
 
 - (void)loadRequest:(NSURLRequest * _Nullable)request;
 // HTTP(S) hosts inherit the global setting until overridden. Setting the
@@ -54,7 +54,11 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 + (void)setAdBlockingEnabled:(BOOL)enabled forURL:(NSURL *)url;
 - (void)updateContentFiltering;
 - (void)updateYouTubeColumns;
+- (void)evaluateYouTubeHoverScript:(NSString *)script completion:(void (^)(BOOL interactive))completion;
 - (void)cancelYouTubePreview;
+// Only a deliberate link selection may start a watch page automatically.
+- (void)requestYouTubePlaybackForURL:(NSURL *)url;
+- (void)cancelYouTubePlaybackRequest;
 - (void)resolveYouTubePlayerForPage:(NSURL *)url needsEmbed:(void (^)(BOOL))completion;
 - (void)checkYouTubeEmbedWithCompletion:(void (^)(BOOL ready, BOOL restricted))completion;
 - (void)restoreYouTubePageForVideoID:(NSString *)videoID;
