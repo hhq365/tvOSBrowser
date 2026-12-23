@@ -106,6 +106,18 @@ static inline NSURLRequest * _Nullable BrowserYouTubePlayerRequest(NSURL * _Null
     return request;
 }
 
+// Only hand the video and an explicit start time to another app. Never open
+// an arbitrary URL supplied by an embedded player or forward tracking data.
+static inline NSURL * _Nullable BrowserYouTubeAppURL(NSURL * _Nullable url, BOOL universalLink) {
+    NSInteger start = 0;
+    NSString *videoID = BrowserYouTubeVideoID(url, &start);
+    if (!videoID) return nil;
+    NSString *link = [NSString stringWithFormat:@"%@://www.youtube.com/watch?v=%@",
+                      universalLink ? @"https" : @"youtube", videoID];
+    if (start) link = [link stringByAppendingFormat:@"&t=%ld", (long)start];
+    return [NSURL URLWithString:link];
+}
+
 // Keep the normal watch page (including its playlist and timestamp) in history.
 static inline NSURL * _Nonnull BrowserYouTubeWatchURL(NSURL * _Nonnull url) {
     if ([url.path isEqualToString:@"/watch"]) return url;

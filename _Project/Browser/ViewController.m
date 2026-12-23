@@ -31,6 +31,14 @@
 
 static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalSelectPressNotification";
 
+static NSString *BrowserYouTubeLabel(NSString *english, NSString *chinese) {
+    return [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? chinese : english;
+}
+
+static NSString *BrowserYouTubeAppActionTitle(void) {
+    return BrowserYouTubeLabel(@"Open in YouTube App", @"使用 YouTube App 打开");
+}
+
 @interface ViewController () <BrowserMenuCoordinatorHost, BrowserPageActionCoordinatorHost, BrowserRemoteInputControllerHost, BrowserTabCoordinatorHost, BrowserTabOverviewControllerHost, BrowserVideoPlaybackCoordinatorHost>
 
 @property (nonatomic) BrowserDOMInteractionService *domInteractionService;
@@ -152,6 +160,7 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
 - (void)handleApplicationWillResignActive:(NSNotification *)notification {
     (void)notification;
+    [self.remoteInputController cancelHover];
     [self.webview.youTubePlayer suspend];
     [self.remoteInputController cancelHeldPress];
     [self.tabCoordinator persistSession];
@@ -750,13 +759,77 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
 
     // A preview may have finished loading in a background tab. Only the current
     // committed watch page may create a player, never a redirect or preview.
+    BOOL (^stillActive)(void) = ^BOOL{
+        return page == self.webview && [page.pageURL isEqual:url] && [page.request.URL isEqual:url] &&
+            self.viewIfLoaded.window && !self.tabOverviewController.visible &&
+            UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    };
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (page != self.webview || ![page.pageURL isEqual:url] || ![page.request.URL isEqual:url] ||
-            !self.viewIfLoaded.window || self.tabOverviewController.visible ||
-            UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-        if (page.youTubePlayer) [page.youTubePlayer resumeLayout];
-        else [BrowserYouTubePlayerView attachRequest:request toPage:page];
+        if (!stillActive()) return;
+        if (page.youTubePlayer) {
+            [page.youTubePlayer resumeLayout];
+            return;
+        }
+        [page resolveYouTubePlayerForPage:url needsEmbed:^(BOOL needsEmbed) {
+            if (needsEmbed && stillActive() && !page.youTubePlayer) {
+                [BrowserYouTubePlayerView attachRequest:request toPage:page];
+            }
+        }];
     });
+}
+
+- (void)webViewDidEncounterYouTubeEmbedRestriction:(BrowserWebView *)page {
+    NSURL *url = page.pageURL;
+    if (self.videoWebView == page) [self exitVideoMode];
+    [page.youTubePlayer removeFromSuperview];
+    if (page != self.webview || ![page.request.URL isEqual:url] || !self.viewIfLoaded.window ||
+        self.presentedViewController || self.tabOverviewController.visible ||
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:
+        BrowserYouTubeLabel(@"This video can’t play in an embedded player", @"此视频不支持嵌入播放")
+        message:BrowserYouTubeLabel(@"Stay on the YouTube page or open the video in the YouTube app.",
+                                    @"可以留在 YouTube 网页，或使用 YouTube App 打开此视频。")
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) host = self;
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserYouTubeAppActionTitle() style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            if (host.webview == page && [page.pageURL isEqual:url]) [host openYouTubeAppForURL:url];
+        }]];
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserYouTubeLabel(@"Stay on webpage", @"留在网页")
+                                            style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)openYouTubeAppForURL:(NSURL *)url {
+    NSURL *link = BrowserYouTubeAppURL(url, YES);
+    if (!link) return;
+    BrowserWebView *page = self.webview;
+    NSURL *source = page.pageURL;
+    // Never send the user back through the browser when no app accepts the link.
+    void (^finished)(BOOL) = ^(BOOL opened) {
+        if (page != self.webview || ![page.pageURL isEqual:source]) return;
+        if (opened) {
+            [page pauseAllMediaPlayback];
+            return;
+        }
+        if (!self.viewIfLoaded.window || self.presentedViewController) return;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:
+            BrowserYouTubeLabel(@"Couldn’t open YouTube", @"无法打开 YouTube App")
+            message:BrowserYouTubeLabel(@"Check that the YouTube app is installed on this Apple TV.",
+                                        @"请确认这台 Apple TV 已安装 YouTube App。")
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:BrowserYouTubeLabel(@"OK", @"好")
+                                                 style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    };
+    UIApplication *app = UIApplication.sharedApplication;
+    [app openURL:link options:@{UIApplicationOpenURLOptionUniversalLinksOnly: @YES} completionHandler:^(BOOL opened) {
+        if (opened) finished(YES);
+        else if (page == self.webview && [page.pageURL isEqual:source]) {
+            [app openURL:BrowserYouTubeAppURL(url, NO) options:@{} completionHandler:finished];
+        }
+    }];
 }
 
 #pragma mark - BrowserRemoteInputControllerHost
@@ -840,6 +913,12 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     if (isLink) {
         add(@"Open link", ^{ [host performTVAction:@"open" value:url.absoluteString tab:NSNotFound]; });
         add(@"Open in new tab", ^{ [host performTVAction:@"openNew" value:url.absoluteString tab:NSNotFound]; });
+    }
+    NSURL *video = isLink ? url : self.webview.pageURL;
+    if (BrowserYouTubeVideoID(video, NULL)) {
+        add(BrowserYouTubeAppActionTitle(), ^{ [host openYouTubeAppForURL:video]; });
+    }
+    if (isLink) {
         add(@"Download link", ^{ [host showDownloads:url]; });
     }
     add(@"Scroll mode", ^{ [host.remoteInputController setCursorModeEnabled:NO]; });
@@ -896,10 +975,15 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     [self showAdvancedMenu];
 }
 
+- (void)browserRemoteInputControllerCancelHover {
+    [self.webview cancelYouTubePreview];
+}
+
 - (void)browserRemoteInputControllerHoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion {
     BrowserWebView *page = self.webview;
     CGPoint webPoint = [self.view convertPoint:point toView:page];
     if (!page.pageURL || !CGRectContainsPoint(page.bounds, webPoint)) {
+        [page cancelYouTubePreview];
         completion(NO);
         return;
     }
@@ -995,8 +1079,8 @@ static NSString * const kBrowserGlobalSelectPressNotification = @"BrowserGlobalS
     if (!tab) return;
     [self refreshTabIcon:webView];
     NSURLRequest *request = BrowserYouTubePlayerRequest(webView.pageURL, NSBundle.mainBundle.bundleIdentifier);
-    if (!request && !webView.youTubePlayer) return;
-    if (webView.youTubePlayer && ![webView.youTubePlayer.request.URL isEqual:request.URL]) {
+    if (!request && !webView.youTubePlayer && !BrowserYouTubeIsListURL(webView.pageURL)) return;
+    if (!request || (webView.youTubePlayer && ![webView.youTubePlayer.request.URL isEqual:request.URL])) {
         if (webView == self.videoWebView) [self exitVideoMode];
         [webView.youTubePlayer removeFromSuperview];
     }

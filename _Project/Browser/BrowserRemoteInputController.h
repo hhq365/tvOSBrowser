@@ -22,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)browserRemoteInputControllerHandlePlayPausePress;
 - (void)browserRemoteInputControllerHandleAdvancedMenuPress;
 - (void)browserRemoteInputControllerHoverAtPoint:(CGPoint)point completion:(void (^)(BOOL link))completion;
+- (void)browserRemoteInputControllerCancelHover;
 - (void)browserRemoteInputControllerSetWebInteractionEnabled:(BOOL)enabled;
 - (void)browserRemoteInputControllerPersistSession;
 

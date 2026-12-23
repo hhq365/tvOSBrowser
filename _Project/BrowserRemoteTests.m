@@ -81,6 +81,16 @@
     }
 }
 
+- (void)testYouTubeAppOnlyReceivesTheVideoAndExplicitStart {
+    NSURL *url = [NSURL URLWithString:@"https://m.youtube.com/watch?v=CMKUmFO0BhY&list=example&si=ignored&t=1m2s#other"];
+    XCTAssertEqualObjects(BrowserYouTubeAppURL(url, YES).absoluteString,
+                          @"https://www.youtube.com/watch?v=CMKUmFO0BhY&t=62");
+    XCTAssertEqualObjects(BrowserYouTubeAppURL(url, NO).absoluteString,
+                          @"youtube://www.youtube.com/watch?v=CMKUmFO0BhY&t=62");
+    XCTAssertEqualObjects(BrowserYouTubeAppURL([NSURL URLWithString:@"https://youtu.be/CMKUmFO0BhY"], NO).absoluteString,
+                          @"youtube://www.youtube.com/watch?v=CMKUmFO0BhY");
+}
+
 - (void)testYouTubePlayerRejectsAmbiguousOrNonVideoURLs {
     for (NSString *link in @[
         @"http://www.youtube.com/watch?v=d1cjv4So_Ys",
@@ -97,6 +107,8 @@
         @"https://youtu.be/short",
     ]) {
         NSURL *url = [NSURL URLWithString:link];
+        XCTAssertNil(BrowserYouTubeAppURL(url, YES), @"%@", link);
+        XCTAssertNil(BrowserYouTubeAppURL(url, NO), @"%@", link);
         XCTAssertNil(BrowserYouTubePlayerRequest(url, @"com.example.tvbro"), @"%@", link);
         XCTAssertEqualObjects(BrowserYouTubeWatchURL(url), url, @"%@", link);
     }
@@ -224,6 +236,22 @@
     XCTAssertTrue([app.buttons[@"Second batch visible"] waitForExistenceWithTimeout:3]);
     [self press:XCUIRemoteButtonMenu];
     XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testLongPressOffersYouTubeAppForVideoLinkWithoutNavigating {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:
+        @"<title>Video list</title><a style='position:fixed;inset:0' "
+         "href='https://www.youtube.com/watch?v=CMKUmFO0BhY'><button>Video card</button></a>"];
+    XCTAssertTrue([app.buttons[@"Video card"] waitForExistenceWithTimeout:8]);
+    [self press:XCUIRemoteButtonMenu];
+    [XCUIRemote.sharedRemote pressButton:XCUIRemoteButtonSelect forDuration:0.85];
+    XCUIElement *openApp = [app.buttons matchingPredicate:
+        [NSPredicate predicateWithFormat:@"label CONTAINS 'YouTube App'"]].firstMatch;
+    XCTAssertTrue([openApp waitForExistenceWithTimeout:4]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"Video card"] waitForExistenceWithTimeout:4]);
+    XCTAssertFalse(openApp.exists);
 }
 
 - (void)testBackRestoresScrolledListAfterDelayedLayout {
@@ -480,6 +508,25 @@
     XCTAssertTrue([app.buttons[@"Second expanded"] waitForExistenceWithTimeout:3]);
     [self press:XCUIRemoteButtonMenu];
     XCTAssertTrue([app.buttons[@"Small"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testYouTubeWebFullScreenKeepsThePagePlayer {
+    self.continueAfterFailure = NO;
+    NSString *html = @"<!doctype html><title>Page player</title>"
+        "<style>#movie_player{position:fixed;left:calc(50% - 160px);top:calc(50% - 90px);width:320px;height:180px}"
+        "video,button{position:absolute;inset:0;width:100%;height:100%}</style>"
+        "<div id='movie_player' class='html5-video-player'><video playsinline></video>"
+        "<button class='ytp-fullscreen-button' aria-disabled='true'>Inline</button></div>"
+        "<script>const v=document.querySelector('video'),b=document.querySelector('button');"
+        "new ResizeObserver(()=>{b.textContent=v.clientWidth===innerWidth && v.clientHeight===innerHeight"
+        "?'Page player expanded':'Inline'}).observe(v)</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Inline"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Page player expanded"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"Inline"] waitForExistenceWithTimeout:3]);
 }
 
 - (void)testDPlayerUsesWebFullScreenAndPlayerControls {

@@ -308,6 +308,7 @@ static UIImage *BrowserPointerCursor(void) {
 }
 
 - (void)cancelHover {
+    [self.host browserRemoteInputControllerCancelHover];
     [self.hoverTimer invalidate];
     self.hoverTimer = nil;
     self.hoverToken = nil;

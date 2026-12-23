@@ -152,8 +152,10 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
              "}"
              "return !!interactiveElement;", BrowserDOMInteractionService.pagePlayerScript];
     });
-    // A YouTube list needs only the link hit, never the DPlayer/Video.js controls.
-    NSString *hover = BrowserYouTubeIsListURL(webView.pageURL) ? @"return !!interactiveElement;" : body;
+    // Reuse this hit test for YouTube's thumbnail hover without another WebKit round trip.
+    NSString *hover = BrowserYouTubeIsListURL(webView.pageURL)
+        ? @"window[Symbol.for('com.hhq365.tvbro.preview')]?.(resolvedElement,x,y);return !!interactiveElement;"
+        : body;
     NSString *script = [self elementScriptAtPoint:point viewWidth:CGRectGetWidth(webView.bounds) body:hover];
     [webView evaluateJavaScript:script completion:^(id result) {
         completion([result isKindOfClass:NSNumber.class] && [result boolValue]);

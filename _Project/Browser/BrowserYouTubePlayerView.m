@@ -154,6 +154,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 }
 
 - (void)reloadPlayer {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkPlayerContent) object:nil];
     [self.loadError removeFromSuperview];
     self.loadError = nil;
     self.retriedLoad = NO;
@@ -165,15 +166,27 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [self checkPlayerContent];
 }
 
+- (void)webViewDidFinishLoad:(id)webView {
+    // The embed configuration can arrive after the first visible controls.
+    [self checkPlayerContent];
+}
+
 - (void)checkPlayerContent {
-    if (!self.spinner.isAnimating || !self.player.delegate) return;
-    NSString *ready = [self.player stringByEvaluatingJavaScriptFromString:
-        @"document.querySelector('video,.ytp-large-play-button,.ytp-error') || document.body?.innerText.trim() ? '1' : '0'"];
-    if ([ready isEqualToString:@"1"] || !self.player.isLoading) {
-        [self.spinner stopAnimating];
-    } else if (self.player.delegate) {
-        [self performSelector:@selector(checkPlayerContent) withObject:nil afterDelay:0.5];
-    }
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:_cmd object:nil];
+    NSURL *url = self.player.pageURL;
+    if (!url || self.page.youTubePlayer != self) return;
+    __weak typeof(self) weakSelf = self;
+    [self.player checkYouTubeEmbedWithCompletion:^(BOOL ready, BOOL restricted) {
+        typeof(self) view = weakSelf;
+        if (!view || view.page.youTubePlayer != view || ![view.player.pageURL isEqual:url]) return;
+        if (restricted && [url.path isEqual:view.request.URL.path]) {
+            [view.page restoreYouTubePageForVideoID:url.lastPathComponent];
+        } else if (ready || !view.player.isLoading) {
+            [view.spinner stopAnimating];
+        } else if (view.spinner.isAnimating) {
+            [view performSelector:@selector(checkPlayerContent) withObject:nil afterDelay:0.5];
+        }
+    }];
 }
 
 - (void)webView:(id)webView didFailLoadWithError:(NSError *)error {

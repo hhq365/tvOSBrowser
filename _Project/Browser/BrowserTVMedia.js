@@ -5,12 +5,19 @@ function tvBroMedia(command, id, hit) {
     // leave tvOS in fullscreen state without showing a fullscreen player.
     let controlVideo;
     if (command === 'expandButton') {
-        const button = hit?.closest('.dplayer button.dplayer-full-icon, .dplayer button.dplayer-full-in-icon, .video-js .vjs-fullscreen-control');
-        if (!button || button.disabled || button.matches('[aria-disabled="true"]')) return '0';
-        const player = button.closest('.dplayer,.video-js');
-        controlVideo = player.matches('.video-js') ? player.querySelector('video.vjs-tech') :
-            player.querySelector('video.dplayer-video-current') || player.querySelector('video');
-        if (!controlVideo || controlVideo.closest('.dplayer,.video-js') !== player) return '0';
+        const youtube = hit?.closest('.ytp-fullscreen-button')?.closest('#movie_player.html5-video-player');
+        if (youtube) {
+            // YouTube can disable the browser Fullscreen API on tvOS.
+            controlVideo = youtube.querySelector('video');
+            if (!controlVideo) return '0';
+        } else {
+            const button = hit?.closest('.dplayer button.dplayer-full-icon, .dplayer button.dplayer-full-in-icon, .video-js .vjs-fullscreen-control');
+            if (!button || button.disabled || button.matches('[aria-disabled="true"]')) return '0';
+            const player = button.closest('.dplayer,.video-js');
+            controlVideo = player.matches('.video-js') ? player.querySelector('video.vjs-tech') :
+                player.querySelector('video.dplayer-video-current') || player.querySelector('video');
+            if (!controlVideo || controlVideo.closest('.dplayer,.video-js') !== player) return '0';
+        }
     }
     const key = Symbol.for('com.hhq365.tvbro.video');
     const state = window[key] || (window[key] = {ids: new WeakMap(), next: Date.now(), selected: 0});
@@ -43,6 +50,8 @@ function tvBroMedia(command, id, hit) {
     // Prefer a single-video player with its own captions and controls. Never
     // enlarge a page-wide feed or move the video into another DOM subtree.
     function playerFor(video) {
+        const youtube = video.closest('#movie_player.html5-video-player');
+        if (youtube) return youtube;
         const rect = video.getBoundingClientRect();
         let player = video;
         let node = video.parentElement;
