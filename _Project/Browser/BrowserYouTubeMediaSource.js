@@ -299,8 +299,9 @@
     // There is no second download and no rewriting of encoded samples.
     const hlsHandler = window.webkit?.messageHandlers?.tvBroHLS;
     const canStream = !!hlsHandler && !!probe.canPlayType('application/vnd.apple.mpegurl');
+    const hlsLookahead = 10;
     class HLSStream {
-        constructor(source, video, audio, target) {
+        constructor(source, video, audio, target, time) {
             this.source = source;
             this.id = crypto.getRandomValues(new Uint32Array(4)).join('');
             this.tracks = [video, audio].map((part, index) => {
@@ -317,7 +318,7 @@
             // Adding it again here replays speech at a decoder handoff.
             this.base = this.tracks[0].start;
             this.from = Math.max(this.base, this.tracks[1].start);
-            this.preroll = Math.max(6, 2 * target);
+            this.prerollEnd = Math.max(time, this.from) + Math.max(6, 2 * target);
         }
         async post(op, fields) {
             if (this.closed) throw new Error('Detached HLS stream');
@@ -389,7 +390,7 @@
                 track.end = part.end;
                 track.pendingEnd = null;
                 // Start promptly even if YouTube supplied a large initial batch.
-                if (!this.url && part.end - this.from >= this.preroll) break;
+                if (!this.url && part.end >= this.prerollEnd) break;
             }
             if (!entries.length) throw new Error('No HLS data');
             const ended = (source.duration > 0 && track.end >= source.duration - 0.08) ||
@@ -470,23 +471,30 @@
                 const ahead = source.until - now;
                 if ((idle > 1900 && ahead > 1 && v.readyState < 3 && !v.seeking) ||
                     (idle > 6000 && (source.loading || !this.url || ahead > 0.25)) || idle > 22000)
-                    return this.fail();
+                    return this.fail(true);
                 this.update();
             }, 1000);
             this.update();
         }
-        fail() {
+        fail(stalled = false) {
             if (this.closed) return;
             const source = this.source;
-            source.noHLS = true;
             if (source.warming === this) {
+                source.noHLS = true;
                 source.cancelNext();
                 source.schedule();
                 return;
             }
             if (source.hls !== this) return this.close();
+            // A live playlist can stall after a seek even when the fragments
+            // are usable. Play one MP4 window and give the next window one
+            // chance to return to HLS. Never retry a failed bridge or decoder.
+            const retry = stalled && this.url && !source.retriedHLS;
+            if (retry) source.retriedHLS = true;
+            else source.noHLS = true;
+            if (stalled && !source.pendingSeek) source.holdLastFrame();
             source.stopHLS(source.video.currentTime);
-            source.render();
+            source.render(true);
         }
     }
 
@@ -521,6 +529,11 @@
     function ranges(items) {
         return { length: items.length, start: i => items[i][0], end: i => items[i][1] };
     }
+    function sameBytes(a, b) {
+        if (!a || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; ++i) if (a[i] !== b[i]) return false;
+        return true;
+    }
     class SourceBuffer extends EventTarget {
         constructor(source, type) {
             super();
@@ -535,8 +548,7 @@
         setInit(init) {
             // Some appends repeat an identical initialization segment.
             // A real track or codec change still starts a new window.
-            if (this.init?.length !== init.length || !init.every((byte, i) => byte === this.init[i]))
-                this.init = init;
+            if (!sameBytes(this.init, init)) this.init = init;
         }
         reset() {
             this.parse = tvBroFragments(
@@ -548,6 +560,10 @@
                     start += this.timestampOffset;
                     const end = start + duration;
                     if (end <= this.appendWindowStart || start >= this.appendWindowEnd) return;
+                    // A retransmission must not tear down the visible decoder.
+                    const existing = this.parts.find(p => p.start === start);
+                    if (existing && existing.end === end && existing.init === this.init &&
+                        sameBytes(existing.bytes, bytes)) return;
                     const next = this.source.next;
                     this.parts = this.parts.filter(p => {
                         if (Math.abs(p.start - start) > 0.001) return true;
@@ -840,10 +856,64 @@
             return v.isConnected && !document.hidden && !v.paused && !v.seeking &&
                 v.playbackRate === 1 && v.videoWidth > 0 && !v.closest('.ad-showing,.ad-interrupting');
         }
+        // When a decoder has to reload in place, WebKit clears its surface
+        // immediately and can report 'playing' before presenting a new frame.
+        holdLastFrame() {
+            const v = this.video, player = this.output;
+            if (!v.isConnected || !v.offsetWidth || !v.offsetHeight || !player.videoWidth ||
+                player.readyState < 2 || player.seeking || v.closest('.ad-showing,.ad-interrupting')) return;
+            const still = document.createElement('canvas');
+            const scale = Math.min(1, 1920 / player.videoWidth, 1080 / player.videoHeight);
+            still.width = Math.round(player.videoWidth * scale);
+            still.height = Math.round(player.videoHeight * scale);
+            try {
+                still.getContext('2d').drawImage(player, 0, 0, still.width, still.height);
+            } catch {
+                return;
+            }
+            this.clearStill?.();
+            Object.assign(still.style, {
+                position: 'absolute', pointerEvents: 'none', objectFit: getComputedStyle(v).objectFit,
+                left: v.offsetLeft + 'px', top: v.offsetTop + 'px',
+                width: v.offsetWidth + 'px', height: v.offsetHeight + 'px'
+            });
+            (this.layer || v).after(still);
+            let frame, offset, target;
+            const release = () => {
+                if (this.clearStill !== release) return;
+                this.clearStill = this.revealStill = null;
+                clearTimeout(timeout);
+                if (frame != null) target.cancelVideoFrameCallback?.(frame);
+                target?.removeEventListener('timeupdate', advanced);
+                still.remove();
+            };
+            const advanced = () => {
+                if (!target.seeking && target.readyState >= 2 && native.currentTime.get.call(target) > offset + 0.05)
+                    release();
+            };
+            this.clearStill = release;
+            const timeout = setTimeout(release, 2000);
+            this.revealStill = start => {
+                this.revealStill = null;
+                target = this.output;
+                offset = start;
+                target.addEventListener('timeupdate', advanced);
+                frame = target.requestVideoFrameCallback?.((_, info) => {
+                    if (!target.seeking && info.mediaTime >= start - 0.05) release();
+                });
+            };
+        }
         prepare(next, cue) {
             if (!this.aux) this.createLayer();
             const v = this.video, current = this.output;
             const player = current === v ? this.aux : v;
+            // A short live playlist can be playable before it is seekable.
+            // Start at its first frame if both tracks cover that point and
+            // the visible decoder hasn't reached it yet.
+            if (next.stream && next.from === next.base && next.base - v.currentTime > 0.2) {
+                cue = next.base;
+                next.primed = true;
+            }
             this.next = next;
             next.player = player;
             native.muted.set.call(player, true);
@@ -860,13 +930,13 @@
                 }
                 next.tick = requestAnimationFrame(tick);
                 const ready = native.readyState.get.call(player);
-                if (!next.primed && ready >= 1) {
+                if (!next.primed && ready >= (next.stream ? 3 : 1)) {
                     native.currentTime.set.call(player, cue - next.base);
                     next.primed = true;
                     return;
                 }
                 // Give WebKit time to start the clock before the overlap.
-                if (now < cue - (next.stream ? 0.13 : 0.075) || ready < 3 || native.seeking.get.call(player)) return;
+                if (now < cue - 0.075 || ready < 3 || native.seeking.get.call(player)) return;
                 if (!next.started) {
                     next.started = true;
                     native.play.value.call(player).catch(() => {
@@ -878,20 +948,20 @@
                 // Switch only after the standby clock advances and agrees with
                 // the visible frame to within about one 30 fps frame.
                 const actual = native.currentTime.get.call(player) + next.base;
-                if (native.paused.get.call(player) || actual < cue + 0.06) return;
+                if (native.paused.get.call(player) || actual < cue + 0.18) return;
                 // A live decoder can take longer to start than a Blob. Correct
                 // only the muted standby clock, then return it to normal speed
                 // before it can supply either visible frames or audible audio.
                 const skew = actual - now;
                 if (next.stream) {
                     const rate = Math.abs(skew) <= 0.025 ? 1 : skew < 0 ? 1.2 : 0.8;
-                    if (next.rate !== rate) {
+                    if ((next.rate ?? 1) !== rate) {
                         native.playbackRate.set.call(player, rate);
                         next.rate = rate;
                     }
                     if (rate !== 1) return;
                 }
-                if (actual < cue + 0.18 || Math.abs(skew) > 0.033) return;
+                if (Math.abs(skew) > 0.033) return;
                 const muted = v.muted, volume = v.volume;
                 native.muted.set.call(current, true);
                 native.pause.value.call(current);
@@ -939,7 +1009,7 @@
         waitForData() {
             if (!this.watchdog) this.watchdog = setTimeout(() => fallback(this), 25000);
         }
-        render() {
+        render(forceMP4 = false) {
             const v = this.video;
             if (!v || failed) return;
             if (this.hls) return this.hls.update();
@@ -949,15 +1019,18 @@
             const advancing = this.url && this.pending == null;
             const left = this.until - now;
             if ((this.next || this.warming) && left < 0.2) this.cancelNext();
-            const tryHLS = canStream && !this.noHLS && !v.closest('.ad-showing,.ad-interrupting');
-            if (this.next || this.warming || (advancing && left > (tryHLS ? 3 : 2))) return;
+            const tryHLS = canStream && !forceMP4 && !this.noHLS && !v.closest('.ad-showing,.ad-interrupting');
+            if (this.next || this.warming || (advancing && left > (tryHLS ? hlsLookahead : 2))) return;
             const stage = advancing && left > 1.15 && this.hasMore() && this.canOverlap();
             if (advancing && !stage && left > 0.6) return;
-            const time = stage ? this.until - (tryHLS && left > 2 ? 1.8 : 1) : now;
-            const video = this.partAt(
-                this.sourceBuffers.find(s => s.kind === 'video'),
-                time
-            );
+            // Long video fragments can begin several seconds before the MP4
+            // window ends. Preload just before an upcoming frame boundary.
+            const pictures = this.sourceBuffers.find(s => s.kind === 'video');
+            const boundary = stage && tryHLS && pictures?.parts.find(p =>
+                p.start > now + 0.2 && p.start < now + 1.5 && p.start < this.until - 0.6);
+            if (advancing && left > 4 && !boundary) return;
+            const time = stage ? boundary?.start ?? (this.until - (tryHLS && left > 2 ? 1.8 : 1)) : now;
+            const video = this.partAt(pictures, time);
             const audio = this.partAt(
                 this.sourceBuffers.find(s => s.kind === 'audio'),
                 time
@@ -970,7 +1043,7 @@
                 }
                 return;
             }
-            if (tryHLS && (!this.url || stage)) {
+            if (tryHLS) {
                 // Opening an underfilled live playlist can cost a full target
                 // duration before WebKit refreshes it. Start the short MP4
                 // window if needed, then hand off once HLS can run continuously.
@@ -982,18 +1055,24 @@
                 // its two AAC fragments. It still covers a playlist refresh.
                 const primed = video.parts.length >= 2 && audio.parts.length >= 2 &&
                     end - origin >= Math.max(6, 1.5 * target) - 0.1;
-                // A seek can start partway through the first AAC fragment.
-                // With just two long audio entries WebKit can wait for a
-                // playlist refresh even after seeked. Let the third join,
-                // or use MP4 for the first window and try HLS on the next.
-                const shortAudio = time > 0 && target > 2 && audio.parts.length < 3;
-                if (complete || (primed && !shortAudio)) {
-                    const stream = new HLSStream(this, video, audio, target);
+                // A seek into a short live playlist can stay at HAVE_CURRENT_DATA
+                // even after seeked. Allow about two refreshes of both tracks
+                // beyond the playhead, with one second of segment rounding.
+                const shortSeek = time > 0 && target > 2 &&
+                    (audio.parts.length < 3 || end - time < 2 * target - 1);
+                if (complete || (primed && !shortSeek)) {
+                    const stream = new HLSStream(this, video, audio, target, time);
                     if (stage) {
                         this.warming = stream;
                         stream.cue = time;
                         stream.update();
                     } else {
+                        // If the standby clock missed the overlap, reopen on
+                        // the current decoder at the end of the MP4 window.
+                        if (this.url) {
+                            this.hold(time);
+                            this.loading = true;
+                        }
                         this.playPending = this.playPending || !v.paused;
                         this.pending = time;
                         this.hls = stream;
@@ -1001,13 +1080,11 @@
                     }
                     return;
                 }
-                if (!stage) {
+                if (!this.url) {
                     this.batchStart ??= performance.now();
-                    // On a quality switch the third AAC fragment can arrive
-                    // 300–500 ms after the first pair. Start as soon as it
-                    // arrives, without charging the full cold-start timeout.
-                    const budget = primed && shortAudio ? 500 : 1250;
-                    if (performance.now() - this.batchStart < budget) {
+                    // Keep the original deadline while the last audio or video
+                    // fragment arrives. Start on the first complete batch.
+                    if (performance.now() - this.batchStart < 1250) {
                         this.schedule();
                         return;
                     }
@@ -1050,6 +1127,7 @@
             this.hls = null;
             this.batchStart = null;
             this.releaseLayer();
+            if (this.url?.startsWith('blob:')) revoke(this.url);
             this.url = null;
             this.loading = false;
             remove.call(this.video, 'src');
@@ -1057,6 +1135,7 @@
         }
         loadWindow(next) {
             const v = this.video, player = this.output;
+            if (this.url && !this.pendingSeek) this.holdLastFrame();
             this.playPending = !v.paused || this.playPending;
             this.useWindow(next);
             this.loading = true;
@@ -1091,6 +1170,7 @@
                         if (player.readyState >= 2) setTimeout(finish);
                         else player.addEventListener('loadeddata', finish, { once: true });
                     }
+                    this.revealStill?.(offset);
                     if (this.playPending) native.play.value.call(player).catch(() => {});
                     this.playPending = false;
                 },
@@ -1100,6 +1180,7 @@
             native.src.set.call(player, next.url);
         }
         seek(t) {
+            this.clearStill?.();
             this.cancelNext();
             this.batchStart = null;
             if (this.hls && !this.loading && this.url) {
@@ -1138,6 +1219,7 @@
         const x = attached.get(v);
         if (!x) return;
         remember(v);
+        x.clearStill?.();
         if (x.hls) {
             x.hls.close();
             // A new MediaSource must not inherit a running live playlist,
@@ -1150,7 +1232,7 @@
         x.releaseLayer();
         attached.delete(v);
         x.video = null;
-        if (x.url && !x.hls) revoke(x.url);
+        if (x.url?.startsWith('blob:')) revoke(x.url);
         sources.delete(x.src);
         for (const b of x.sourceBuffers) b.close();
         x.sourceBuffers.length = 0;
@@ -1285,7 +1367,7 @@
                 }
                 if (name === 'error' && x.url) return fallback(x);
                 if (name === 'timeupdate') {
-                    if (x.url && !x.hls && x.pending == null && v.currentTime >= x.until - 3) x.render();
+                    if (x.url && !x.hls && x.pending == null && v.currentTime >= x.until - hlsLookahead) x.render();
                     return;
                 }
             },
