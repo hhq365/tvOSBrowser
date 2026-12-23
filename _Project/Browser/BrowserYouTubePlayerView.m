@@ -9,7 +9,8 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 
 @interface BrowserYouTubePlayerView () <BrowserWebViewDelegate>
 @property (nonatomic, weak) BrowserWebView *page;
-@property (nonatomic, readwrite) NSURLRequest *request;
+@property (nonatomic, readwrite) NSURL *navigationURL;
+@property (nonatomic) NSURLRequest *request;
 @property (nonatomic) BrowserWebView *player;
 @property (nonatomic) UIActivityIndicatorView *spinner;
 @property (nonatomic) UILabel *loadError;
@@ -25,6 +26,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 + (void)attachRequest:(NSURLRequest *)request toPage:(BrowserWebView *)page {
     BrowserYouTubePlayerView *view = [self new];
     view.page = page;
+    view.navigationURL = BrowserYouTubePlayerRequest(page.pageURL, NSBundle.mainBundle.bundleIdentifier).URL;
     view.request = request;
     view.userInteractionEnabled = NO;
     view.clipsToBounds = YES;

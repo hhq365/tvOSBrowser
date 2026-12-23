@@ -58,7 +58,8 @@ static inline NSInteger BrowserYouTubeStartSeconds(NSString * _Nullable value) {
     return seconds;
 }
 
-static inline NSString * _Nullable BrowserYouTubeVideoID(NSURL * _Nullable url, NSInteger * _Nullable startSeconds) {
+static inline NSString * _Nullable BrowserYouTubeParseVideo(NSURL * _Nullable url, NSInteger defaultStart,
+                                                            NSInteger * _Nullable startSeconds) {
     if (![url.scheme.lowercaseString isEqualToString:@"https"] || url.user || url.password ||
         (url.port && url.port.integerValue != 443)) return nil;
 
@@ -78,7 +79,8 @@ static inline NSString * _Nullable BrowserYouTubeVideoID(NSURL * _Nullable url, 
         return nil;
     }
 
-    NSInteger start = 0;
+    // A link's t or start (including zero) overrides a position supplied by YouTube.
+    NSInteger start = defaultStart;
     for (NSURLQueryItem *item in parts.queryItems) {
         if ([item.name isEqualToString:@"v"]) {
             if (videoID || !item.value.length) return nil;
@@ -93,15 +95,20 @@ static inline NSString * _Nullable BrowserYouTubeVideoID(NSURL * _Nullable url, 
     return videoID;
 }
 
+static inline NSString * _Nullable BrowserYouTubeVideoID(NSURL * _Nullable url, NSInteger * _Nullable startSeconds) {
+    return BrowserYouTubeParseVideo(url, 0, startSeconds);
+}
+
 static inline NSURLRequest * _Nullable BrowserYouTubeEmbedRequest(NSURL * _Nullable url,
-                                                                 NSString * _Nullable bundleID, BOOL preview) {
+                                                                 NSString * _Nullable bundleID, BOOL preview,
+                                                                 NSInteger resumeSeconds, BOOL autoplay) {
     NSInteger start = 0;
-    NSString *videoID = BrowserYouTubeVideoID(url, preview ? NULL : &start);
+    NSString *videoID = BrowserYouTubeParseVideo(url, resumeSeconds, preview ? NULL : &start);
     if (!videoID || !bundleID.length) return nil;
-    // Only the watch player honors an explicit start time.
-    NSString *player = [NSString stringWithFormat:@"https://www.youtube.com/embed/%@?playsinline=1&autoplay=1", videoID];
+    NSString *player = [NSString stringWithFormat:@"https://www.youtube.com/embed/%@?playsinline=1&autoplay=%d",
+                        videoID, autoplay ? 1 : 0];
     if (preview) player = [player stringByAppendingString:@"&mute=1&controls=0"];
-    else if (start) player = [player stringByAppendingFormat:@"&start=%ld", (long)start];
+    else if (start > 0) player = [player stringByAppendingFormat:@"&start=%ld", (long)start];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:player]];
     [request setValue:[@"https://" stringByAppendingString:bundleID.lowercaseString] forHTTPHeaderField:@"Referer"];
     return request;
@@ -109,12 +116,12 @@ static inline NSURLRequest * _Nullable BrowserYouTubeEmbedRequest(NSURL * _Nulla
 
 static inline NSURLRequest * _Nullable BrowserYouTubePlayerRequest(NSURL * _Nullable url,
                                                                   NSString * _Nullable bundleID) {
-    return BrowserYouTubeEmbedRequest(url, bundleID, NO);
+    return BrowserYouTubeEmbedRequest(url, bundleID, NO, 0, YES);
 }
 
 static inline NSURLRequest * _Nullable BrowserYouTubePreviewRequest(NSURL * _Nullable url,
                                                                    NSString * _Nullable bundleID) {
-    return BrowserYouTubeEmbedRequest(url, bundleID, YES);
+    return BrowserYouTubeEmbedRequest(url, bundleID, YES, 0, YES);
 }
 
 // Only hand the video and an explicit start time to another app. Never open

@@ -756,8 +756,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 - (void)scheduleYouTubePlayerForActivePage {
     BrowserWebView *page = self.webview;
     NSURL *url = page.pageURL;
-    NSURLRequest *request = BrowserYouTubePlayerRequest(url, NSBundle.mainBundle.bundleIdentifier);
-    if (!request) return;
+    if (!BrowserYouTubeVideoID(url, NULL)) return;
 
     // A preview may have finished loading in a background tab. Only the current
     // committed watch page may create a player, never a redirect or preview.
@@ -772,8 +771,8 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
             [page.youTubePlayer resumeLayout];
             return;
         }
-        [page resolveYouTubePlayerForPage:url needsEmbed:^(BOOL needsEmbed) {
-            if (needsEmbed && stillActive() && !page.youTubePlayer) {
+        [page resolveYouTubePlayerForPage:url completion:^(NSURLRequest *request) {
+            if (request && stillActive() && !page.youTubePlayer) {
                 [BrowserYouTubePlayerView attachRequest:request toPage:page];
             }
         }];
@@ -1082,7 +1081,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     [self refreshTabIcon:webView];
     NSURLRequest *request = BrowserYouTubePlayerRequest(webView.pageURL, NSBundle.mainBundle.bundleIdentifier);
     if (!request && !webView.youTubePlayer && !BrowserYouTubeIsListURL(webView.pageURL)) return;
-    if (!request || (webView.youTubePlayer && ![webView.youTubePlayer.request.URL isEqual:request.URL])) {
+    if (!request || (webView.youTubePlayer && ![webView.youTubePlayer.navigationURL isEqual:request.URL])) {
         if (webView == self.videoWebView) [self exitVideoMode];
         [webView.youTubePlayer removeFromSuperview];
     }

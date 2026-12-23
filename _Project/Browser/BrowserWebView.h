@@ -59,7 +59,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 // Only a deliberate link selection may start a watch page automatically.
 - (void)requestYouTubePlaybackForURL:(NSURL *)url;
 - (void)cancelYouTubePlaybackRequest;
-- (void)resolveYouTubePlayerForPage:(NSURL *)url needsEmbed:(void (^)(BOOL))completion;
+- (void)resolveYouTubePlayerForPage:(NSURL *)url completion:(void (^)(NSURLRequest * _Nullable request))completion;
 - (void)checkYouTubeEmbedWithCompletion:(void (^)(BOOL ready, BOOL restricted))completion;
 - (void)restoreYouTubePageForVideoID:(NSString *)videoID;
 - (void)stopLoading;
@@ -75,9 +75,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)pauseAllMediaPlayback;
 - (void)setMediaPlaybackSuspended:(BOOL)suspended;
 
-+ (nullable NSData *)cookieDataRepresentation;
 + (NSArray<NSHTTPCookie *> * _Nonnull)allCookies;
-+ (void)restoreCookiesFromData:(NSData * _Nullable)cookieData;
 + (void)clearCachedDataWithCompletion:(void (^ _Nullable)(void))completion;
 + (void)clearCookiesWithCompletion:(void (^ _Nullable)(void))completion;
 + (void)resetWebsiteDataWithCompletion:(void (^ _Nullable)(void))completion;

@@ -5,7 +5,8 @@
 // Owned by a single browsing tab. Both sizes use the same embedded web view.
 @interface BrowserYouTubePlayerView : UIView
 
-@property (nonatomic, readonly) NSURLRequest *request;
+// Identifies the video and explicit link time, independent of playback state.
+@property (nonatomic, readonly) NSURL *navigationURL;
 @property (nonatomic, getter=isFullScreen) BOOL fullScreen;
 
 + (void)attachRequest:(NSURLRequest *)request toPage:(BrowserWebView *)page;

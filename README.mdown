@@ -60,9 +60,13 @@ On YouTube video grids, select the **grid icon** between Zoom out and Block ads 
 
 Rest the pointer on a video card for a muted preview. Previews use a separate temporary session so they do not set your signed-in viewing position. If a preview is unavailable, the thumbnail stays visible.
 
-Selecting a YouTube video closes the preview and opens its original watch link. TV Bro lets YouTube restore your viewing position and tries to start playback once the selected video is ready. Pausing, switching tabs or leaving the page cancels that request. TV Bro does not save a separate playback timestamp.
+Selecting a video closes the preview and opens its watch page with the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). TV Bro briefly waits for YouTube to restore your position for that video. A time in the link takes priority. If the position arrives too late, playback may start at the beginning. TV Bro saves no playback timestamps. A sign-in prompt or embedding restriction can leave the original watch page visible.
 
-If playback is still paused, press **Select** on the player to continue. If the page player is missing or reports a startup error, TV Bro can fall back to the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality).
+Select **Settings → Quality** in the player. The available resolutions depend on what YouTube offers and what WebKit can decode. On tvOS versions without Media Source Extensions, TV Bro combines compatible MP4 video and AAC audio fragments in memory for the embedded player. It checks the specific H.264, HEVC, VP9 or AV1 profile. WebM streams are unsupported by this adapter. Playback may pause briefly during buffering or a quality change. If an advanced decoder fails, the player can retry with H.264 and then with YouTube’s standard playback.
+
+WebKit manages sign-in cookies for tabs and the main player. TV Bro discards its old cookie backup on upgrade. You may need to sign in again if your previous session depended on that backup.
+
+If playback is paused, press **Select** on the player to continue. Returning to a tab does not request autoplay again.
 
 Move the pointer over the video to show controls. Select the player's full-screen button or choose **Full screen** in TV Bro. Press **Back** to return to the watch page with the same playback position and pause state. In full screen, **Select** or **Play/Pause** toggles playback, **Left** and **Right** seek ten seconds and **Down** toggles mute. To go back to the video list, use the toolbar's back arrow or hold **Back** on the watch page.
 
