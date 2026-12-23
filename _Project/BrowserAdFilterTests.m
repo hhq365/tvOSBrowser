@@ -913,6 +913,52 @@
     XCTAssertEqualObjects(result, @"ok");
 }
 
+- (void)testYouTubeInitialPlaybackWindowUsesTheEmbedStartBeforeTheSiteSeeks {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<video playsinline></video>" inView:embed
+               url:@"https://www.youtube.com/embed/d1cjv4So_Ys?start=72"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),s=new MediaSource();v.src=URL.createObjectURL(s);"
+         "const a=s.addSourceBuffer('audio/mp4; codecs=mp4a.40.2'),b=s.addSourceBuffer('video/mp4; codecs=avc1.640028');"
+         "const part=(start,end)=>({start,end,bytes:new Uint8Array(8)});"
+         "a.parts=[part(62,72)];s.trimBuffers();if(s.pending!=null)return 'end of fragment';"
+         "a.parts.push(part(72,82));b.parts=[part(70,77)];s.trimBuffers();"
+         "const t=v.currentTime,ready=s.partAt(a,t)&&s.partAt(b,t);"
+         "v.removeAttribute('src');return ready&&t===72})()"];
+    XCTAssertEqualObjects(result, @"1");
+}
+
+- (void)testYouTubeNonzeroFirstFragmentsSurvivePruningBeforeMetadata {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<div><video playsinline></video></div>" inView:embed
+               url:@"https://www.youtube.com/embed/d1cjv4So_Ys?start=372"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video');"
+         "const part=(start,end)=>({start,end,bytes:new Uint8Array(8)});"
+         "for(const first of ['audio','video']){"
+             "const s=new MediaSource();v.src=URL.createObjectURL(s);"
+             "const a=s.addSourceBuffer('audio/mp4; codecs=mp4a.40.2'),b=s.addSourceBuffer('video/mp4; codecs=avc1.640028');"
+             "for(const track of first==='audio'?[a,b]:[b,a]){"
+                 "track.parts=[track===a?part(369,379):part(371,376)];s.trimBuffers();"
+             "}"
+             "const r=v.buffered;if(v.currentTime!==372||r.length!==1||r.start(0)!==371||r.end(0)!==376)return 'lost start';"
+             "v.removeAttribute('src');"
+         "}"
+         "const s=new MediaSource();v.src=URL.createObjectURL(s);"
+         "const b=s.addSourceBuffer('video/mp4; codecs=avc1.640028');"
+         "v.parentNode.className='ad-showing';b.parts=[part(370,380)];s.trimBuffers();"
+         "if(s.pending!=null)return 'ad';v.parentNode.className='';"
+         "b.parts=[part(0,8)];s.trimBuffers();if(s.pending!=null)return 'unrelated';"
+         "v.currentTime=0;b.parts=[part(370,380)];s.trimBuffers();"
+         "if(s.pending!==0)return 'seek';"
+         "v.removeAttribute('src');return 'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
 - (void)testYouTubeLargeFragmentsKeepTheCurrentTimeAndReportOnlyPlayableRanges {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];

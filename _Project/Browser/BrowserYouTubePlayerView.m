@@ -137,7 +137,9 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 }
 
 - (void)loadPlayer {
-    self.player = [[BrowserWebView alloc] initForEmbeddedPlaybackWithUserAgent:BrowserPreferencesStore.desktopUserAgent];
+    // On tvOS the desktop embed can stop receiving media after the first
+    // minute. Keep the mobile player profile local to this foreground view.
+    self.player = [[BrowserWebView alloc] initForEmbeddedPlaybackWithUserAgent:BrowserPreferencesStore.mobileUserAgent];
     self.player.delegate = self;
     self.player.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.player.scrollView.scrollEnabled = NO;

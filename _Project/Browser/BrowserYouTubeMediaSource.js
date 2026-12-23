@@ -486,6 +486,9 @@
         location.reload();
     }
 
+    const seconds = Number(new URL(location.href).searchParams.get('start'));
+    const requestedStart = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0;
+    const containsTime = (part, time) => part.start <= time + 0.04 && part.end > time + 0.001;
     const media = HTMLMediaElement.prototype;
     const native = Object.getOwnPropertyDescriptors(media);
     const create = URL.createObjectURL.bind(URL),
@@ -648,11 +651,20 @@
             }, delay);
         }
         trimBuffers() {
+            const buffers = this.sourceBuffers;
+            // For a resume link YouTube can send only fragments around start,
+            // then wait for metadata before setting currentTime. Anchor the
+            // first window before eviction, even for starts beyond 90 seconds.
+            // A seek or a quality handoff already has its own pending time.
+            if (requestedStart && !this.url && this.pending == null && this.video?.currentTime === 0 &&
+                !this.video.closest('.ad-showing,.ad-interrupting') &&
+                buffers.some(b => b.parts[0]?.start > 0.04 && b.parts.some(p => containsTime(p, requestedStart)))) {
+                this.pending = requestedStart;
+            }
             // A fixed number of seconds can exceed the entire budget at UHD
             // bitrates. Evict old data first, then the most distant future
             // fragments. Never drop the fragment currently being decoded.
-            const now = this.video?.currentTime || 0;
-            const buffers = this.sourceBuffers;
+            const now = this.pending ?? (this.video?.currentTime || 0);
             let size = 0;
             for (const b of buffers) {
                 b.parts = b.parts.filter(p => p.end >= now - 20 && p.start <= now + 90);
@@ -692,7 +704,7 @@
         }
         partAt(buffer, time) {
             if (!buffer) return;
-            let i = buffer.parts.findIndex(p => p.start <= time + 0.04 && p.end > time + 0.001);
+            let i = buffer.parts.findIndex(p => containsTime(p, time));
             if (i < 0) return;
             const init = buffer.parts[i].init,
                 parts = [buffer.parts[i]];
