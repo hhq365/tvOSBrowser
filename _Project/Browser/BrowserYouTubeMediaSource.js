@@ -294,6 +294,187 @@
         return { kind, codec };
     }
 
+    // A single local HLS URL follows the two clear tracks already fetched by
+    // the embed. Keep the page's MediaSource, timeline and quality controls.
+    // There is no second download and no rewriting of encoded samples.
+    const hlsHandler = window.webkit?.messageHandlers?.tvBroHLS;
+    const canStream = !!hlsHandler && !!probe.canPlayType('application/vnd.apple.mpegurl');
+    class HLSStream {
+        constructor(source, video, audio, target) {
+            this.source = source;
+            this.id = crypto.getRandomValues(new Uint32Array(4)).join('');
+            this.tracks = [video, audio].map((part, index) => {
+                const kind = index ? 'audio' : 'video';
+                const buffer = source.sourceBuffers.find(b => b.kind === kind);
+                const first = part.parts[0];
+                return {
+                    buffer, codec: buffer.codec, kind, start: first.start,
+                    end: first.start, entries: [], index: 0, target
+                };
+            });
+            // Native HLS measures time from the start shared by both tracks.
+            this.base = Math.max(...this.tracks.map(t => t.start));
+            this.preroll = Math.max(6, 2 * target);
+        }
+        async post(op, fields) {
+            if (this.closed) throw new Error('Detached HLS stream');
+            return hlsHandler.postMessage({ op, id: this.id, ...fields });
+        }
+        put(name, bytes) {
+            let data;
+            if (typeof bytes === 'string') data = btoa(bytes);
+            else {
+                if (bytes.length > 16 * 1024 * 1024) throw new Error('Oversized HLS fragment');
+                if (bytes.toBase64) data = bytes.toBase64();
+                else {
+                    const chunks = [];
+                    for (let i = 0; i < bytes.length; i += 24576)
+                        chunks.push(String.fromCharCode(...bytes.subarray(i, i + 24576)));
+                    data = btoa(chunks.join(''));
+                }
+            }
+            return this.post('put', { name, data });
+        }
+        close() {
+            if (this.closed) return;
+            clearInterval(this.timer);
+            this.post('close').catch(() => {});
+            this.closed = true;
+        }
+        covers(buffer, part) {
+            const track = this.tracks.find(t => t.buffer === buffer);
+            return track && part.start < (track.pendingEnd ?? track.end) - 0.001 &&
+                part.end > Math.max(track.start, this.source.video.currentTime + 0.05);
+        }
+        // Publish bytes before advertising them. Preserve the sequence and
+        // absolute decode timestamps as the playlist slides past old media.
+        async publish(track) {
+            const { buffer, kind, entries, target } = track;
+            const source = this.source;
+            const previous = track.index;
+            const now = source.video.currentTime;
+            for (const part of buffer.parts) {
+                if (part.end <= track.end + 0.001) continue;
+                if (part.start > track.end + 0.05 || part.start > now + 40) break;
+                if (part.start < track.end - 0.05 ||
+                    Math.round(part.duration) > target || buffer.codec !== track.codec)
+                    throw new Error('HLS representation changed');
+                // ABR can change the video header in the same SourceBuffer.
+                // Advertise that init exactly where its first fragment starts.
+                track.pendingEnd = part.end;
+                if (track.init !== part.init) {
+                    track.map = kind + track.index + '.mp4';
+                    await this.put(track.map, part.init);
+                    track.init = part.init;
+                }
+                const name = kind[0] + track.index + '.m4s';
+                await this.put(name, part.bytes);
+                entries.push({ name, map: track.map, end: part.end, duration: part.duration });
+                track.index++;
+                track.end = part.end;
+                track.pendingEnd = null;
+                // Start promptly even if YouTube supplied a large initial batch.
+                if (!this.url && part.end - this.base >= this.preroll) break;
+            }
+            if (!entries.length) throw new Error('No HLS data');
+            const ended = (source.duration > 0 && track.end >= source.duration - 0.08) ||
+                (source.readyState === 'ended' && track.end >= buffer.parts[buffer.parts.length - 1]?.end);
+            const removed = [];
+            while (entries.length > 4 && entries[0].end < now - 20) {
+                const old = entries.shift();
+                removed.push(old.name);
+                if (entries[0].map !== old.map) removed.push(old.map);
+            }
+            if (previous === track.index && track.ended === ended && !removed.length) return;
+            const lines = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-TARGETDURATION:' + target,
+                '#EXT-X-MEDIA-SEQUENCE:' + (track.index - entries.length),
+                '#EXT-X-START:TIME-OFFSET=0,PRECISE=YES'];
+            let map;
+            for (const part of entries) {
+                if (map !== part.map) {
+                    map = part.map;
+                    lines.push('#EXT-X-MAP:URI="' + map + '"');
+                }
+                lines.push('#EXTINF:' + part.duration.toFixed(6) + ',', part.name);
+            }
+            if (ended) lines.push('#EXT-X-ENDLIST');
+            await this.put(kind + '.m3u8', lines.join('\n') + '\n');
+            track.ended = ended;
+            if (removed.length) await this.post('remove', { names: removed });
+        }
+        async update() {
+            if (this.busy || this.closed) return;
+            this.busy = true;
+            const source = this.source;
+            try {
+                if (!this.url) {
+                    const root = await this.post('open');
+                    const [v, a] = this.tracks;
+                    await Promise.all(this.tracks.map(t => this.publish(t)));
+                    const codecs = v.codec && a.codec ? ',CODECS="' + v.codec + ',' + a.codec + '"' : '';
+                    await this.put('index.m3u8', '#EXTM3U\n#EXT-X-VERSION:7\n' +
+                        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n' +
+                        '#EXT-X-STREAM-INF:BANDWIDTH=8000000,AUDIO="aac"' + codecs + '\nvideo.m3u8\n');
+                    if (this.closed) return;
+                    this.url = root + 'index.m3u8';
+                    const playback = { url: this.url, base: this.base, from: this.base, until: Math.min(v.end, a.end) };
+                    if (source.warming === this) {
+                        source.warming = null;
+                        if (!source.canOverlap() || source.until - source.video.currentTime < 0.6) {
+                            this.close();
+                            return;
+                        }
+                        source.prepare({ ...playback, stream: this }, this.cue);
+                        return;
+                    }
+                    source.loadWindow(playback);
+                }
+                await Promise.all(this.tracks.map(t => this.publish(t)));
+                if (!this.closed) source.until = Math.min(...this.tracks.map(t => t.end));
+            } catch {
+                this.fail();
+            } finally {
+                this.busy = false;
+            }
+        }
+        monitor() {
+            const source = this.source;
+            let last = source.video.currentTime, changed = performance.now();
+            this.timer = setInterval(() => {
+                const v = source.video;
+                if (!v.isConnected) return detach(v);
+                const now = v.currentTime;
+                if (Math.abs(now - last) > 0.03 || (v.paused && !source.loading && this.url)) {
+                    changed = performance.now();
+                    last = now;
+                }
+                // If both tracks are back but the system still waits for a
+                // live refresh, resume from the already-buffered MP4 data.
+                // Don't churn through players when neither has usable data.
+                const idle = performance.now() - changed;
+                const ahead = source.until - now;
+                if ((idle > 1900 && ahead > 1 && v.readyState < 3 && !v.seeking) ||
+                    (idle > 6000 && (source.loading || !this.url || ahead > 0.25)) || idle > 22000)
+                    return this.fail();
+                this.update();
+            }, 1000);
+            this.update();
+        }
+        fail() {
+            if (this.closed) return;
+            const source = this.source;
+            source.noHLS = true;
+            if (source.warming === this) {
+                source.cancelNext();
+                source.schedule();
+                return;
+            }
+            if (source.hls !== this) return this.close();
+            source.stopHLS(source.video.currentTime);
+            source.render();
+        }
+    }
+
     let failed = false;
     function fallback(source) {
         if (failed) return;
@@ -315,7 +496,7 @@
     function remember(v) {
         const id = document.querySelector('#movie_player')?.getVideoData?.()?.video_id;
         if (id && !v.ended && !v.closest('.ad-showing'))
-            previous.set(v, { id, time: v.currentTime, when: performance.now() });
+            previous.set(v, { id, time: v.currentTime, playing: !v.paused, when: performance.now() });
         else previous.delete(v);
     }
     const event = (target, name) => target.dispatchEvent(new Event(name));
@@ -333,17 +514,29 @@
             this.parts = [];
             this.changeType(type);
         }
+        setInit(init) {
+            // Some appends repeat an identical initialization segment.
+            // A real track or codec change still starts a new window.
+            if (this.init?.length !== init.length || !init.every((byte, i) => byte === this.init[i]))
+                this.init = init;
+        }
         reset() {
             this.parse = tvBroFragments(
                 (init, track) => {
                     if (track.kind !== this.kind) throw new Error('MP4 track type changed');
-                    this.init = init;
+                    this.setInit(init);
                 },
                 (bytes, { start, duration }) => {
                     start += this.timestampOffset;
                     const end = start + duration;
                     if (end <= this.appendWindowStart || start >= this.appendWindowEnd) return;
-                    this.parts = this.parts.filter(p => Math.abs(p.start - start) > 0.001);
+                    const next = this.source.next;
+                    this.parts = this.parts.filter(p => {
+                        if (Math.abs(p.start - start) > 0.001) return true;
+                        if (next && p.start < next.until && p.end > next.from) this.source.cancelNext();
+                        this.source.invalidateHLS(this, p);
+                        return false;
+                    });
                     this.parts.push({ start, duration, end, bytes, init: this.init });
                     this.parts.sort((a, b) => a.start - b.start);
                     this.source.trimBuffers();
@@ -365,6 +558,7 @@
             if (!info || (this.kind && this.kind !== info.kind)) {
                 throw new DOMException('Unsupported MP4 track', 'NotSupportedError');
             }
+            if (this.kind) this.source.cancelNext();
             this.kind = info.kind;
             this.codec = info.codec;
             this.reset();
@@ -391,17 +585,25 @@
             this.finish();
         }
         abort() {
+            this.source.cancelNext();
             clearTimeout(this.updateTimer);
             this.updating = false;
             this.reset();
         }
         close() {
+            this.source.cancelNext();
             clearTimeout(this.updateTimer);
             this.parts = [];
             this.init = this.parse = null;
         }
         remove(start, end) {
-            this.parts = this.parts.filter(p => p.start < start || p.start >= end);
+            const next = this.source.next;
+            if (next && start < next.until && end > next.from) this.source.cancelNext();
+            this.parts = this.parts.filter(p => {
+                if (p.start < start || p.start >= end) return true;
+                this.source.invalidateHLS(this, p);
+                return false;
+            });
             this.finish();
         }
     }
@@ -426,19 +628,24 @@
         removeSourceBuffer(s) {
             const i = this.sourceBuffers.indexOf(s);
             if (i < 0) return;
+            if (this.hls) this.stopHLS(this.video.currentTime);
             this.sourceBuffers.splice(i, 1);
             s.close();
         }
         endOfStream() {
             this.readyState = 'ended';
+            if (this.hls) this.schedule();
             setTimeout(() => event(this, 'sourceended'));
         }
         schedule() {
             if (this.timer || !this.video) return;
+            // Batch the initial burst, but never impose the startup delay
+            // again when playback is already waiting for the next fragment.
+            const delay = this.hls ? 0 : canStream && !this.noHLS ? 75 : this.holding ? 0 : 450;
             this.timer = setTimeout(() => {
                 this.timer = 0;
                 this.render();
-            }, 450);
+            }, delay);
         }
         trimBuffers() {
             // A fixed number of seconds can exceed the entire budget at UHD
@@ -500,17 +707,181 @@
             }
             return { init, parts, end: parts[parts.length - 1].end };
         }
+        get output() {
+            return this.front || this.video;
+        }
+        // Keep YouTube's video element as the only player visible to the page.
+        // A second decoder can start muted in the overlap of two MP4 windows.
+        createLayer() {
+            const v = this.video;
+            const layer = document.createElement('div');
+            layer.style.cssText = 'position:absolute;pointer-events:none;opacity:0;background:black;overflow:hidden';
+            const aux = document.createElement('video');
+            aux.playsInline = true;
+            aux.preload = 'auto';
+            aux.style.cssText = 'width:100%;height:100%;display:block';
+            layer.attachShadow({ mode: 'closed' }).append(aux);
+            v.after(layer);
+            const layout = () => {
+                layer.style.left = v.offsetLeft + 'px';
+                layer.style.top = v.offsetTop + 'px';
+                layer.style.width = v.offsetWidth + 'px';
+                layer.style.height = v.offsetHeight + 'px';
+                aux.style.objectFit = getComputedStyle(v).objectFit;
+            };
+            this.resize = new ResizeObserver(layout);
+            this.resize.observe(v);
+            layout();
+            this.layer = layer;
+            this.aux = aux;
+            for (const name of playerEvents) {
+                aux.addEventListener(name, () => {
+                    if (this.output === aux) event(v, name);
+                });
+            }
+            this.removal = new MutationObserver(() => {
+                if (attached.get(v) !== this) return;
+                if (!v.isConnected) detach(v);
+                else if (layer.parentNode !== v.parentNode) this.releaseLayer(true);
+            });
+            for (let node = v.parentNode; node; node = node.parentNode)
+                this.removal.observe(node, { childList: true });
+        }
+        releaseLayer(recover = false) {
+            this.cancelNext();
+            if (!this.aux) return;
+            this.resize.disconnect();
+            this.removal.disconnect();
+            const v = this.video;
+            const resume = this.output === this.aux;
+            const time = v.currentTime, playing = !v.paused;
+            if (resume) {
+                for (const key of ['volume', 'muted', 'playbackRate']) native[key].set.call(v, v[key]);
+            }
+            this.front = null;
+            this.aux.pause();
+            this.aux.removeAttribute('src');
+            this.aux.load();
+            this.layer.remove();
+            this.layer = this.aux = null;
+            if (resume && recover) {
+                this.pending = time;
+                this.playPending = playing;
+                this.loading = false;
+                this.schedule();
+            }
+        }
+        cancelNext() {
+            this.warming?.close();
+            this.warming = null;
+            const next = this.next;
+            if (!next) return;
+            this.next = null;
+            cancelAnimationFrame(next.tick);
+            native.pause.value.call(next.player);
+            remove.call(next.player, 'src');
+            next.player.load();
+            if (next.rate && next.rate !== 1) native.playbackRate.set.call(next.player, 1);
+            if (next.stream) next.stream.close();
+            else revoke(next.url);
+        }
+        canOverlap() {
+            const v = this.video;
+            return v.isConnected && !document.hidden && !v.paused && !v.seeking &&
+                v.playbackRate === 1 && v.videoWidth > 0 && !v.closest('.ad-showing,.ad-interrupting');
+        }
+        prepare(next, cue) {
+            if (!this.aux) this.createLayer();
+            const v = this.video, current = this.output;
+            const player = current === v ? this.aux : v;
+            this.next = next;
+            next.player = player;
+            native.muted.set.call(player, true);
+            native.src.set.call(player, next.url);
+            const deadline = performance.now() + (next.stream ? 3600 : 2500);
+            const tick = () => {
+                if (this.next !== next) return;
+                const now = v.currentTime;
+                if (!this.canOverlap() || !this.layer.isConnected || native.error.get.call(player) ||
+                    now >= this.until - 0.2 || performance.now() > deadline) {
+                    this.cancelNext();
+                    return;
+                }
+                next.tick = requestAnimationFrame(tick);
+                const ready = native.readyState.get.call(player);
+                if (!next.primed && ready >= 1) {
+                    native.currentTime.set.call(player, cue - next.base);
+                    next.primed = true;
+                    return;
+                }
+                // Give WebKit time to start the clock before the overlap.
+                if (now < cue - (next.stream ? 0.13 : 0.075) || ready < 3 || native.seeking.get.call(player)) return;
+                if (!next.started) {
+                    next.started = true;
+                    native.play.value.call(player).catch(() => {
+                        if (this.next === next) this.cancelNext();
+                    });
+                    return;
+                }
+                // Do not move the playhead to compensate for a slow decoder.
+                // Switch only after the standby clock advances and agrees with
+                // the visible frame to within about one 30 fps frame.
+                const actual = native.currentTime.get.call(player) + next.base;
+                if (native.paused.get.call(player) || actual < cue + 0.06) return;
+                // A live decoder can take longer to start than a Blob. Correct
+                // only the muted standby clock, then return it to normal speed
+                // before it can supply either visible frames or audible audio.
+                const skew = actual - now;
+                if (next.stream) {
+                    const rate = Math.abs(skew) <= 0.025 ? 1 : skew < 0 ? 1.2 : 0.8;
+                    if (next.rate !== rate) {
+                        native.playbackRate.set.call(player, rate);
+                        next.rate = rate;
+                    }
+                    if (rate !== 1) return;
+                }
+                if (actual < cue + 0.18 || Math.abs(skew) > 0.033) return;
+                const muted = v.muted, volume = v.volume;
+                native.pause.value.call(current);
+                native.volume.set.call(player, volume);
+                native.muted.set.call(player, muted);
+                this.front = player;
+                this.layer.style.opacity = player === v ? '0' : '1';
+                cancelAnimationFrame(next.tick);
+                this.next = null;
+                this.useWindow(next);
+                if (current === this.aux) {
+                    current.removeAttribute('src');
+                    current.load();
+                }
+            };
+            next.tick = requestAnimationFrame(tick);
+        }
+        useWindow(next) {
+            if (this.url) revoke(this.url);
+            this.url = next.url;
+            this.from = next.from;
+            this.base = next.base;
+            this.until = next.until;
+            if (next.stream) {
+                this.hls = next.stream;
+                this.hls.monitor();
+            }
+        }
         // A Blob has a finite duration. Do not let the end of a temporary
         // playback window reach YouTube as the end of the entire video.
         hasMore() {
             return !Number.isFinite(this.duration) || this.until < this.duration - 0.15;
         }
         hold(time) {
+            this.cancelNext();
+            clearTimeout(this.timer);
+            this.timer = 0;
             const v = this.video;
             this.pending = time;
             if (!v.paused || v.ended) this.playPending = true;
             this.holding = true;
-            if (!native.paused.get.call(v)) native.pause.value.call(v);
+            if (!native.paused.get.call(this.output)) native.pause.value.call(this.output);
             this.waitForData();
         }
         waitForData() {
@@ -518,10 +889,19 @@
         }
         render() {
             const v = this.video;
-            if (!v || this.loading || failed) return;
+            if (!v || failed) return;
+            if (this.hls) return this.hls.update();
+            if (this.loading) return;
             if (this.duration === Infinity) return fallback();
-            const time = this.pending ?? v.currentTime;
-            if (this.url && this.pending == null && time < this.until - 0.6) return;
+            const now = this.pending ?? v.currentTime;
+            const advancing = this.url && this.pending == null;
+            const left = this.until - now;
+            if ((this.next || this.warming) && left < 0.2) this.cancelNext();
+            const tryHLS = canStream && !this.noHLS && !v.closest('.ad-showing,.ad-interrupting');
+            if (this.next || this.warming || (advancing && left > (tryHLS ? 3 : 2))) return;
+            const stage = advancing && left > 1.15 && this.hasMore() && this.canOverlap();
+            if (advancing && !stage && left > 0.6) return;
+            const time = stage ? this.until - (tryHLS && left > 2 ? 1.8 : 1) : now;
             const video = this.partAt(
                 this.sourceBuffers.find(s => s.kind === 'video'),
                 time
@@ -531,13 +911,44 @@
                 time
             );
             const end = Math.min(video?.end || 0, audio?.end || 0);
-            if (!video || !audio || (this.url && this.pending == null && end <= this.until + 0.05)) {
-                if (this.url && this.hasMore() && this.pending == null && time >= this.until - 0.1) {
+            if (!video || !audio || (advancing && end <= this.until + 0.05)) {
+                if (advancing && this.hasMore() && left <= 0.1) {
                     this.hold(this.until);
                     this.schedule();
                 }
                 return;
             }
+            if (tryHLS && (!this.url || stage)) {
+                // Opening an underfilled live playlist can cost a full target
+                // duration before WebKit refreshes it. Start the short MP4
+                // window if needed, then hand off once HLS can run continuously.
+                const peak = Math.max(...video.parts.map(p => p.duration), ...audio.parts.map(p => p.duration));
+                const target = peak <= 2.1 ? 2 : Math.max(10, Math.ceil(peak));
+                const origin = Math.max(video.parts[0].start, audio.parts[0].start);
+                const complete = this.duration > 0 && end >= this.duration - 0.08;
+                if (complete || end - origin >= Math.max(6, 2 * target) - 0.1) {
+                    const stream = new HLSStream(this, video, audio, target);
+                    if (stage) {
+                        this.warming = stream;
+                        stream.cue = time;
+                        stream.update();
+                    } else {
+                        this.playPending = this.playPending || !v.paused;
+                        this.pending = time;
+                        this.hls = stream;
+                        stream.monitor();
+                    }
+                    return;
+                }
+                if (!stage) {
+                    this.batchStart ??= performance.now();
+                    if (performance.now() - this.batchStart < 1250) {
+                        this.schedule();
+                        return;
+                    }
+                }
+            }
+            if (advancing && left > 2) return;
             const start = video.parts[0].start;
             // The two tracks often use different segment lengths.
             video.parts = video.parts.filter(p => p.start < end);
@@ -548,23 +959,51 @@
             } catch {
                 return fallback(this);
             }
-            const url = create(blob);
-            this.playPending = !v.paused || this.playPending;
-            if (this.url) revoke(this.url);
-            this.url = url;
-            this.from = Math.max(video.parts[0].start, audio.parts[0].start);
-            this.base = blob.timeBase;
-            this.until = end;
+            const next = {
+                url: create(blob), from: Math.max(video.parts[0].start, audio.parts[0].start),
+                base: blob.timeBase, until: end
+            };
+            if (stage) {
+                this.prepare(next, time);
+                return;
+            }
             this.pending = time;
+            this.loadWindow(next);
+        }
+        invalidateHLS(buffer, part) {
+            // AVFoundation may have already fetched a replaced future segment.
+            // Restart from the same position, never for normal history eviction.
+            if (this.warming?.covers(buffer, part) || this.next?.stream?.covers(buffer, part)) this.cancelNext();
+            if (this.hls?.covers(buffer, part)) {
+                this.stopHLS(this.video.currentTime);
+                this.schedule();
+            }
+        }
+        stopHLS(time) {
+            this.hold(time);
+            this.hls.close();
+            this.hls = null;
+            this.batchStart = null;
+            this.releaseLayer();
+            this.url = null;
+            this.loading = false;
+            remove.call(this.video, 'src');
+            this.video.load();
+        }
+        loadWindow(next) {
+            const v = this.video, player = this.output;
+            this.playPending = !v.paused || this.playPending;
+            this.useWindow(next);
             this.loading = true;
             this.holding = false;
             this.waitForData();
-            v.addEventListener(
+            player.addEventListener(
                 'loadedmetadata',
                 () => {
-                    if (attached.get(v) !== this) return;
+                    if (attached.get(v) !== this || this.url !== next.url || player !== this.output) return;
                     this.loading = false;
                     if (this.pending < this.from - 0.05 || this.pending >= this.until) {
+                        if (this.hls) this.stopHLS(this.pending);
                         this.schedule();
                         return;
                     }
@@ -572,22 +1011,30 @@
                     this.watchdog = 0;
                     const offset = this.pending - this.base;
                     this.pending = null;
-                    if (offset > 0) native.currentTime.set.call(v, offset);
-                    if (this.playPending) native.play.value.call(v).catch(() => {});
+                    if (offset > 0) native.currentTime.set.call(player, offset);
+                    if (this.playPending) native.play.value.call(player).catch(() => {});
                     this.playPending = false;
                 },
                 { once: true }
             );
-            native.src.set.call(v, url);
+            native.src.set.call(player, next.url);
         }
         seek(t) {
+            this.cancelNext();
+            this.batchStart = null;
+            if (this.hls && !this.loading && this.url) {
+                if (Math.abs(t - this.video.currentTime) < 0.015) return;
+                const available = native.seekable.get.call(this.output);
+                if (!available.length || t < this.base + available.start(0) ||
+                    t >= this.base + available.end(available.length - 1)) this.stopHLS(t);
+            }
             if (!this.loading && this.url && t >= this.from && t < this.until) {
                 this.pending = null;
                 this.holding = false;
                 clearTimeout(this.watchdog);
                 this.watchdog = 0;
-                native.currentTime.set.call(this.video, t - this.base);
-                if (this.playPending) native.play.value.call(this.video).catch(() => {});
+                native.currentTime.set.call(this.output, t - this.base);
+                if (this.playPending) native.play.value.call(this.output).catch(() => {});
                 this.playPending = false;
             } else {
                 this.hold(t);
@@ -610,9 +1057,19 @@
         const x = attached.get(v);
         if (!x) return;
         remember(v);
+        if (x.hls) {
+            x.hls.close();
+            // A new MediaSource must not inherit a running live playlist,
+            // its readyState or an error from its now-closed local server.
+            if (x.url) {
+                remove.call(v, 'src');
+                v.load();
+            }
+        }
+        x.releaseLayer();
         attached.delete(v);
         x.video = null;
-        if (x.url) revoke(x.url);
+        if (x.url && !x.hls) revoke(x.url);
         sources.delete(x.src);
         for (const b of x.sourceBuffers) b.close();
         x.sourceBuffers.length = 0;
@@ -636,6 +1093,7 @@
             last.id === document.querySelector('#movie_player')?.getVideoData?.()?.video_id
         ) {
             x.pending = last.time;
+            x.playPending = last.playing;
         }
         x.video = v;
         x.src = val;
@@ -662,7 +1120,7 @@
             ...native[key],
             get() {
                 const x = attached.get(this);
-                return x ? read(x, this) : native[key].get.call(this);
+                return x ? read(x, x.output) : native[key].get.call(this);
             }
         };
         if (key === 'src')
@@ -676,6 +1134,19 @@
                 else native.currentTime.set.call(this, t);
             };
         Object.defineProperty(media, key, desc);
+    }
+    // YouTube retains the original element, including its controls and captions.
+    // Expose only the active decoder's state. Keep the standby decoder silent.
+    const playerEvents = ['timeupdate', 'play', 'playing', 'pause', 'waiting', 'ended', 'error', 'seeking',
+        'seeked', 'ratechange', 'volumechange', 'stalled', 'canplay', 'emptied', 'abort', 'loadedmetadata',
+        'loadeddata', 'loadstart', 'canplaythrough', 'durationchange', 'progress', 'suspend'];
+    for (const key of ['muted', 'volume', 'playbackRate', 'videoWidth', 'videoHeight', 'readyState', 'seeking', 'ended', 'error']) {
+        const proto = key.startsWith('video') ? HTMLVideoElement.prototype : media;
+        const d = Object.getOwnPropertyDescriptor(proto, key);
+        if (!d?.get || !d.configurable) continue;
+        const desc = { ...d, get() { return d.get.call(attached.get(this)?.output || this); } };
+        if (d.set) desc.set = function (value) { d.set.call(attached.get(this)?.output || this, value); };
+        Object.defineProperty(proto, key, desc);
     }
     const remove = media.removeAttribute,
         set = media.setAttribute;
@@ -693,33 +1164,46 @@
             x.waitForData();
             if (x.holding) return Promise.resolve();
         }
-        return native.play.value.call(this);
+        return native.play.value.call(x?.output || this);
     };
     media.pause = function () {
         const x = attached.get(this);
-        if (x) x.playPending = false;
-        return native.pause.value.call(this);
+        if (x) {
+            x.cancelNext();
+            x.playPending = false;
+        }
+        return native.pause.value.call(x?.output || this);
     };
-    for (const name of ['timeupdate', 'ended', 'error', 'pause']) {
+    for (const name of playerEvents) {
         document.addEventListener(
             name,
             e => {
                 const v = e.target,
                     x = attached.get(v);
                 if (!x) return;
+                if (x.output !== v && e.isTrusted) {
+                    e.stopImmediatePropagation();
+                    return;
+                }
                 if (name === 'pause' && x.holding && x.playPending) {
                     e.stopImmediatePropagation();
+                    return;
+                }
+                if (x.hls && (name === 'error' || (name === 'ended' && x.hasMore()))) {
+                    e.stopImmediatePropagation();
+                    x.hls.fail();
                     return;
                 }
                 if (name === 'ended' && x.url && x.hasMore()) {
                     e.stopImmediatePropagation();
                     x.hold(x.pending ?? x.until);
-                    x.schedule();
+                    x.render();
+                    if (!x.loading) x.schedule();
                     return;
                 }
                 if (name === 'error' && x.url) return fallback(x);
                 if (name === 'timeupdate') {
-                    if (x.url && x.pending == null && v.currentTime >= x.until - 0.6) x.render();
+                    if (x.url && !x.hls && x.pending == null && v.currentTime >= x.until - 3) x.render();
                     return;
                 }
             },

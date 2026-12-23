@@ -1,4 +1,5 @@
 #import "BrowserWebView.h"
+#import "BrowserHLSBridge.h"
 #import "BrowserYouTubePlayer.h"
 #import "BrowserYouTubePlayerView.h"
 
@@ -603,6 +604,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 @property (nullable, nonatomic, strong) id runtimeWebView;
 @property (nonatomic) id contentController;
+@property (nonatomic) BrowserHLSBridge *hlsBridge;
 @property (nonatomic) id adRules;
 @property (nonatomic) BOOL adRulesInstalled;
 @property (nonatomic, readwrite) NSUInteger blockedAdCount;
@@ -704,6 +706,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                     "if(target instanceof HTMLMediaElement && !target.muted)target.muted=true;"
                  "},true);", YES);
         } else {
+            self.hlsBridge = [BrowserHLSBridge installOnContentController:self.contentController];
             for (NSString *name in @[@"BrowserYouTubeMediaSource", @"BrowserYouTubeControls"]) {
                 NSString *script = BrowserScriptResource(name);
                 if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
@@ -763,6 +766,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)dealloc {
+    [_hlsBridge invalidate];
     if (!_embeddedPlayback) {
         [_runtimeWebView removeObserver:self forKeyPath:@"URL" context:&BrowserPageURLContext];
         [_runtimeWebView removeObserver:self forKeyPath:@"title" context:&BrowserPageTitleContext];
@@ -1588,6 +1592,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didCommitNavigation:(id)navigation {
+    [self.hlsBridge reset];
     [self updateContentFilteringForURL:self.currentURL];
     [self publishPageURL];
     [self updateHistoryItem];
@@ -1626,6 +1631,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(id)webView {
+    [self.hlsBridge reset];
     [self cancelYouTubePlaybackRequest];
     [self cancelYouTubePreview];
     [self.scrollHistory cancelRestoration];

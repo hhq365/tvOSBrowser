@@ -763,6 +763,104 @@
          "controls('select',(r.x+r.width/2)/innerWidth,(r.y+r.height/2)/innerHeight)==='handled' && panel.hidden"], @"1");
 }
 
+- (BOOL)supportsHLSReplies:(BrowserWebView *)embed {
+    id controller = [embed valueForKey:@"contentController"];
+    return [NSClassFromString(@"WKContentWorld") respondsToSelector:NSSelectorFromString(@"pageWorld")] &&
+        [controller respondsToSelector:NSSelectorFromString(@"addScriptMessageHandlerWithReply:contentWorld:name:")] &&
+        [controller respondsToSelector:NSSelectorFromString(@"removeScriptMessageHandlerForName:contentWorld:")];
+}
+
+- (NSString *)runHLSCommands:(NSString *)commands inView:(BrowserWebView *)embed {
+    NSString *script = [NSString stringWithFormat:
+        @"window.hlsResult=null;(async()=>{"
+         "const handler=window.webkit.messageHandlers.tvBroHLS;"
+         "const send=(op,id,fields)=>handler.postMessage({op,id,...fields});"
+         "const rejected=promise=>promise.then(()=>false,()=>true);"
+         "const put=text=>send('put','current',{name:'video.m3u8',data:btoa(text)});"
+         "%@})().then(result=>window.hlsResult=String(result),err=>window.hlsResult=String(err));true", commands];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:script], @"1");
+    NSPredicate *finished = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[embed stringByEvaluatingJavaScriptFromString:@"window.hlsResult!==null"] isEqual:@"1"];
+    }];
+    [self expectationForPredicate:finished evaluatedWithObject:embed handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    return [embed stringByEvaluatingJavaScriptFromString:@"window.hlsResult"];
+}
+
+- (void)testYouTubeHLSBridgeValidatesPlaylistsAndIsolatesSessions {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
+    [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1"];
+    NSString *result = [self runHLSCommands:
+        @"const first=await send('open','old'),root=await send('open','current');"
+         "if(first===root||new URL(root).hostname!=='127.0.0.1')return 'session URL';"
+         "if(!await rejected(send('close','old')))return 'stale close';"
+         "const header='#EXTM3U\\n#EXT-X-VERSION:7\\n#EXT-X-TARGETDURATION:2\\n';"
+         "const local=header+'#EXT-X-MAP:URI=\"video.mp4\"\\n#EXTINF:2.000000,\\nv0.m4s\\n';"
+         "if(!await put(local))return 'local playlist';"
+         "for(const invalid of ['bad header\\nv0.m4s\\n',header+'../v0.m4s\\n',"
+            "local.replace('v0.m4s','https://example.org/v0.m4s'),"
+            "local.replace('video.mp4','https://example.org/video.mp4')])"
+            "if(!await rejected(put(invalid)))return 'unsafe playlist';"
+         "await send('close','current');"
+         "return rejected(put(local));" inView:embed];
+    XCTAssertEqualObjects(result, @"true");
+}
+
+- (void)testYouTubeHLSBridgeResetsAndRejectsNonEmbedPages {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
+    NSString *official = @"https://www.youtube.com/embed/d1cjv4So_Ys";
+    NSString *open = @"await send('open','current');return true;";
+    NSString *closed = @"return rejected(send('close','current'));";
+    [self loadHTML:@"<video></video>" inView:embed url:official];
+    XCTAssertEqualObjects([self runHLSCommands:open inView:embed], @"true");
+    [embed webViewWebContentProcessDidTerminate:[embed valueForKey:@"runtimeWebView"]];
+    XCTAssertEqualObjects([self runHLSCommands:closed inView:embed], @"true");
+    XCTAssertEqualObjects([self runHLSCommands:open inView:embed], @"true");
+    [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/YE7VzlLtp-4"];
+    XCTAssertEqualObjects([self runHLSCommands:closed inView:embed], @"true");
+    for (NSString *url in @[@"https://www.youtube.com.example.org/embed/d1cjv4So_Ys",
+                            @"https://www.youtube.com/watch?v=d1cjv4So_Ys"]) {
+        [self loadHTML:@"<video></video>" inView:embed url:url];
+        XCTAssertEqualObjects([self runHLSCommands:@"return rejected(send('open','current'));" inView:embed], @"true", @"%@", url);
+    }
+}
+
+- (void)testYouTubeHLSPublishesOnlyContiguousMediaAndKeepsTheSameURL {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
+    [self loadHTML:@"<video playsinline></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    // Exercise actual IPC and playlist publication, replacing just the decoder.
+    NSString *result = [self runHLSCommands:
+        @"const s=new MediaSource(),v=document.querySelector('video');"
+         "const video=s.addSourceBuffer('video/mp4; codecs=avc1.640028'),"
+             "audio=s.addSourceBuffer('audio/mp4; codecs=mp4a.40.2');"
+         "const init=new Uint8Array([0,0,0,8,102,116,121,112]),bytes=new Uint8Array([0,0,0,8,109,111,111,102]);"
+         "const part=(start,header=init)=>({start,duration:2,end:start+2,init:header,bytes});"
+         "s.video=v;s.pending=10.25;s.duration=20;s.readyState='open';"
+         "video.parts=[part(10),part(12),part(14),part(18)];"
+         "audio.parts=[part(9),part(11),part(13),part(15),part(17),part(19)];"
+         "let loads=0;s.loadWindow=w=>{++loads;s.useWindow(w)};s.render();"
+         "const h=s.hls;if(!h)return 'no HLS';"
+         "try{"
+             "while(h.busy)await new Promise(r=>setTimeout(r,10));"
+             "const url=s.url;if(!url?.endsWith('/index.m3u8')||s.base!==10||s.until!==16)return 'gap';"
+             "video.parts.splice(3,0,part(16,init.slice()));"
+             "await h.update();"
+             "if(s.url!==url||loads!==1||s.until!==20)return 'reload';"
+             "const [a,b]=h.tracks[0].entries.slice(2);"
+             "if(a.map===b.map||!h.tracks.every(t=>t.ended))return 'map';"
+             "video.remove(0,9);if(h.closed)return 'history';"
+             "video.remove(16,20);clearTimeout(s.watchdog);clearTimeout(s.timer);"
+             "return h.closed&&!s.hls&&s.pending===v.currentTime;"
+         "}finally{h.close()}" inView:embed];
+    XCTAssertEqualObjects(result, @"true");
+}
+
+
 - (void)testYouTubeEmbedOpensSeparateEmptyVideoAndAudioBuffers {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     // YouTube checks codec support while parsing its first script.
@@ -832,7 +930,57 @@
     XCTAssertEqualObjects(result, @"2,2,5,8,9,15");
 }
 
+- (void)testYouTubeCombinesFragmentsOnlyAcrossIdenticalMP4Headers {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipIf(![[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const source=new MediaSource(),video=source.addSourceBuffer('video/mp4; codecs=avc1.640028');"
+        "for(const header of [[1,2,3],[1,2,3],[1,9,3],[1,9,3,4]]){"
+            "video.setInit(new Uint8Array(header));"
+            "const start=video.parts.length*2;"
+            "video.parts.push({start,end:start+2,duration:2,init:video.init,bytes:new Uint8Array(1)})"
+        "}"
+        "return [0,2,4,6].map(t=>source.partAt(video,t).end).join(',')})()"];
+    XCTAssertEqualObjects(result, @"4,4,6,8");
+}
+
+- (void)testYouTubeBufferEditsCancelPreloadedPlayback {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipIf(![[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    for (NSString *edit in @[@"video.abort()", @"video.remove(0,2)", @"video.changeType('video/mp4; codecs=avc1.4d401f')"]) {
+        NSString *script = [NSString stringWithFormat:
+            @"(()=>{const source=new MediaSource(),video=source.addSourceBuffer('video/mp4; codecs=avc1.640028');"
+            "video.parts=[{start:0,end:2}];source.next={from:1,until:4};let cancelled=false;source.cancelNext=()=>{cancelled=true};"
+            "video.remove(0,1);if(cancelled)return false;"
+            "%@;return cancelled})()", edit];
+        XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:script], @"1", @"%@", edit);
+    }
+}
+
+- (void)testYouTubeStandbyKeepsOnePageVideoAndReleasesItOnDetach {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<div><video></video></div>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipIf(![[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),s=new MediaSource();"
+        "v.src=URL.createObjectURL(s);s.createLayer();"
+        "const aux=s.aux,layer=s.layer;let ticks=0;v.ontimeupdate=()=>ticks++;"
+        "aux.dispatchEvent(new Event('timeupdate'));"
+        "if(ticks || document.querySelectorAll('video').length!==1)return 'standby exposed';"
+        "s.front=aux;s.base=15;v.muted=true;aux.dispatchEvent(new Event('timeupdate'));"
+        "if(ticks!==1 || !aux.muted || v.currentTime!==15)return 'active controls';"
+        "v.removeAttribute('src');"
+        "return [v.muted,layer.isConnected,s.readyState,!!s.aux,!!s.timer].join(',')})()"];
+    XCTAssertEqualObjects(result, @"true,false,closed,false,false");
+}
+
 - (void)testYouTubeMediaSourceLeavesTabsPreviewsAndOtherOriginsUnchanged {
+    NSString *noHLSHandler = @"!window.webkit?.messageHandlers?.tvBroHLS";
     NSString *probe = @"[typeof window.MediaSource,"
         "window.MediaSource?.isTypeSupported('video/mp4; codecs=\"avc1.640028\"'),"
         "window.MediaSource?.isTypeSupported('audio/mp4; codecs=\"mp4a.40.2\"'),"
@@ -844,6 +992,7 @@
     XCTAssertTrue(baseline.length > 0);
     [self loadHTML:@"<video></video>" inView:tab url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
     XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:probe], baseline);
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:noHLSHandler], @"1");
 
     BrowserWebView *embed = [self webViewForPlayback:YES];
     for (NSString *url in @[@"https://www.youtube.com.example.org/embed/d1cjv4So_Ys",
@@ -854,6 +1003,7 @@
     BrowserWebView *list = [self hoverFixture];
     BrowserWebView *preview = [self waitForPreviewInTab:list];
     XCTAssertEqualObjects([preview stringByEvaluatingJavaScriptFromString:probe], baseline);
+    XCTAssertEqualObjects([preview stringByEvaluatingJavaScriptFromString:noHLSHandler], @"1");
     [list cancelYouTubePreview];
 }
 
