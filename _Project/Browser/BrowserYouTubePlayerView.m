@@ -237,32 +237,21 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     return [[BrowserTVMedia new] controlVideoInWebView:self.player press:press];
 }
 
+- (BOOL)dismissSettingsIfVisible {
+    if (!self.player || self.hidden || !self.window) return NO;
+    NSString *action = [self.player stringByEvaluatingJavaScriptFromString:
+        @"window[Symbol.for('com.hhq365.tvbro.playerControls')]?.('back')"];
+    return [action isEqualToString:@"handled"];
+}
+
 // Translate the virtual remote pointer to the embedded web view's own viewport.
 - (BOOL)handlePoint:(CGPoint)point hoverCompletion:(void (^)(BOOL))completion {
     BOOL select = completion == nil;
     if (!self.player || self.hidden || !CGRectContainsPoint(self.frame, point)) return NO;
     CGPoint local = [self.player convertPoint:point fromView:self.page];
     NSString *script = [NSString stringWithFormat:
-        @"(()=>{const x=%.5f*innerWidth,y=%.5f*innerHeight,p=document.querySelector('#movie_player');"
-         "if(!p)return '';"
-         "const opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y};"
-         "const controls=document.querySelector('.player-controls-content');"
-         // A normal tap lets YouTube auto-hide its overlay. The accessibility
-         // toggle pins it open, even across fullscreen changes in this web view.
-         "if(controls && getComputedStyle(controls).visibility==='hidden')controls.click();"
-         "else p.dispatchEvent(new MouseEvent('mousemove',opts));"
-         "if(!%d)return '';"
-         "const hit=document.elementFromPoint(x,y);"
-         "if(hit?.closest('.ytp-fullscreen-button,button.fullscreen-icon'))return 'fullscreen';"
-         "if(hit?.closest('.ytmCuedOverlayPlayButton,.ytp-large-play-button'))return 'toggle';"
-         "const slider=hit?.closest('.ytp-progress-bar,.ytPlayerProgressBarDragContainer');"
-         "if(slider){const r=slider.getBoundingClientRect(),d=p.getDuration?.();"
-            "if(r.width && Number.isFinite(d) && d>0 && !p.classList.contains('ad-showing'))"
-                "p.seekTo?.(Math.max(0,Math.min(1,(x-r.x)/r.width))*d,true);"
-            "return 'handled'}"
-         "const button=hit?.closest('button,[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]');"
-         "if(button){button.click();return 'handled'}"
-         "return 'toggle'})()", local.x / self.player.bounds.size.width, local.y / self.player.bounds.size.height, select];
+        @"window[Symbol.for('com.hhq365.tvbro.playerControls')]?.('%@',%.5f,%.5f)",
+        select ? @"select" : @"hover", local.x / self.player.bounds.size.width, local.y / self.player.bounds.size.height];
     if (completion) {
         [self.player evaluateJavaScript:script completion:^(__unused id result) { completion(YES); }];
         return YES;

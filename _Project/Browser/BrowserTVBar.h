@@ -25,6 +25,7 @@
 - (void)updateBlockedAdCount:(NSUInteger)count;
 - (void)updateYouTubeColumnsForURL:(NSURL *)url;
 - (void)updateIconForTab:(BrowserTabViewModel *)tab;
+- (void)updateTitleForTab:(BrowserTabViewModel *)tab;
 - (void)setBarsVisible:(BOOL)visible;
 - (void)prepareToOpen;
 - (void)focusTabs;

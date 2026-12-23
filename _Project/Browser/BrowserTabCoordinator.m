@@ -612,7 +612,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         return;
     }
 
-    NSString *theTitle = [webView stringByEvaluatingJavaScriptFromString:@"document.title"];
+    NSString *theTitle = [webView title];
     NSURLRequest *request = [webView request];
     NSString *currentURL = request.URL.absoluteString ?: @"";
     [self.navigationService updateTab:tab withPageTitle:theTitle currentURLString:currentURL];

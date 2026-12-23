@@ -680,6 +680,63 @@
     XCTAssertEqualObjects([reopened stringByEvaluatingJavaScriptFromString:@"document.cookie"], @"");
 }
 
+- (void)waitForTitle:(NSString *)title inPage:(BrowserWebView *)page {
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"title == %@", title]
+              evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testYouTubeTabFollowsVideoAndLateTitleWithoutReloading {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:@"<title>(1) YouTube</title><div id=movie_player></div>"
+        "<script>document.querySelector('#movie_player').getVideoData=()=>({video_id:'CMKUmFO0BhY',title:'First video'})</script>"
+            inView:page url:@"https://www.youtube.com/"];
+    // WebKit may publish the title just after its navigation-finished callback.
+    [self waitForTitle:@"YouTube" inPage:page];
+    [page stringByEvaluatingJavaScriptFromString:@"history.pushState({},'', '/watch?v=CMKUmFO0BhY')"];
+    [self waitForTitle:@"First video" inPage:page];
+    // The previous player's metadata must not label the next video.
+    [page stringByEvaluatingJavaScriptFromString:@"history.pushState({},'', '/watch?v=YE7VzlLtp-4')"];
+    [self waitForTitle:@"YouTube" inPage:page];
+    [page stringByEvaluatingJavaScriptFromString:@"document.title='(2) Second video - YouTube'"];
+    [self waitForTitle:@"Second video - YouTube" inPage:page];
+    [page stringByEvaluatingJavaScriptFromString:@"document.title='（3） 新标题 - YouTube'"];
+    [self waitForTitle:@"新标题 - YouTube" inPage:page];
+}
+
+- (void)testYouTubeSettingsCloseWithoutSendingInputToTheVideo {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    NSString *html = @"<!doctype html><style>"
+        "#movie_player,ytw-scrim{position:fixed;inset:0}"
+        "bottom-sheet-layout{position:fixed;inset:50% 25% 0}"
+        "[role=menuitem]{display:block;height:50%}"
+        "</style><div id=movie_player></div>"
+        "<bottom-sheet-container role=dialog></bottom-sheet-container>"
+        "<bottom-sheet-container role=dialog id=sheet>"
+        "<ytw-scrim></ytw-scrim><bottom-sheet-layout><div role=menuitem><span>Quality</span></div></bottom-sheet-layout>"
+        "<button class=close-button aria-label=Close></button></bottom-sheet-container>"
+        "<script>const controls=window[Symbol.for('com.hhq365.tvbro.playerControls')];"
+        "const panel=document.getElementById('sheet'),closeButton=panel.querySelector('button');"
+        "let selections=0,moves=0;"
+        "document.getElementById('movie_player').onmousemove=()=>moves++;"
+        "panel.querySelector('[role=menuitem]').onclick=()=>selections++;"
+        "panel.querySelector('ytw-scrim').onclick=closeButton.onclick=()=>panel.hidden=true;</script>";
+    [self loadHTML:html inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"controls('hover',.1,.1);controls('select',.5,.9);controls('select',.5,.6);"
+         "[moves,selections,panel.hidden].join(',')"], @"0,1,false");
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"[controls('back'),panel.hidden,controls('back'),controls('select',.1,.1)].join(',')"],
+        @"handled,true,,toggle");
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"panel.hidden=false;controls('select',.1,.1)==='handled' && panel.hidden"], @"1");
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"panel.hidden=false;const r=closeButton.getBoundingClientRect();"
+         "r.width===48 && r.height===48 && r.right===innerWidth-24 && r.y===0 && "
+         "getComputedStyle(closeButton,'::before').width==='22px' && "
+         "controls('select',(r.x+r.width/2)/innerWidth,(r.y+r.height/2)/innerHeight)==='handled' && panel.hidden"], @"1");
+}
+
 - (void)testYouTubeEmbedOpensSeparateEmptyVideoAndAudioBuffers {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     // YouTube checks codec support while parsing its first script.

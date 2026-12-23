@@ -298,6 +298,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     if (self.topBarFocusActive || self.presentedViewController || self.tabOverviewController.visible) return;
     [self exitVideoMode];
     self.topBarFocusActive = YES;
+    [self.webview refreshPageTitle];
     // A page can replace its icon without a navigation.
     if (!self.webview.isLoading) [self refreshTabIcon:self.webview];
     [self browserTabCoordinatorRefreshControls];
@@ -868,6 +869,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)browserRemoteInputControllerHandleMenuPress {
+    if (!self.topBarFocusActive && self.homeView.hidden && [self.webview.youTubePlayer dismissSettingsIfVisible]) return;
     if (self.videoWebView) {
         [self exitVideoMode];
         [self.remoteInputController refreshInteractionState];
@@ -1071,6 +1073,19 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     }];
 }
 
+- (void)webViewDidChangeTitle:(BrowserWebView *)webView {
+    BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
+    if (!tab || [webView.pageURL.absoluteString isEqual:@"about:blank"]) return;
+    NSString *name = webView.title.length ? webView.title : @"New Tab";
+    if ([tab.title isEqual:name]) return;
+    // A title change must not rebuild the toolbar or restart playback.
+    tab.title = name;
+    [self.tvBar updateTitleForTab:tab];
+    if (self.tabOverviewController.visible) {
+        [self.tabOverviewController updateCardAtIndex:[self.viewModel.tabs indexOfObjectIdenticalTo:tab]];
+    }
+}
+
 - (void)webViewDidChangePageURL:(BrowserWebView *)webView {
     if (webView == self.webview) {
         [self.remoteInputController cancelHover];
@@ -1078,6 +1093,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     }
     BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
     if (!tab) return;
+    if (!webView.isLoading) tab.URLString = webView.pageURL.absoluteString;
     [self refreshTabIcon:webView];
     NSURLRequest *request = BrowserYouTubePlayerRequest(webView.pageURL, NSBundle.mainBundle.bundleIdentifier);
     if (!request && !webView.youTubePlayer && !BrowserYouTubeIsListURL(webView.pageURL)) return;
@@ -1085,7 +1101,6 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
         if (webView == self.videoWebView) [self exitVideoMode];
         [webView.youTubePlayer removeFromSuperview];
     }
-    if (!webView.isLoading) tab.URLString = webView.pageURL.absoluteString;
     if (webView == self.webview) [self scheduleYouTubePlayerForActivePage];
 }
 

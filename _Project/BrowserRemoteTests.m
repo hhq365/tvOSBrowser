@@ -6,6 +6,14 @@
 
 @implementation BrowserYouTubePlayerTests
 
+- (void)testTabTitleOnlyRemovesYouTubeNotificationCounts {
+    NSURL *youtube = [NSURL URLWithString:@"https://www.youtube.com/"];
+    XCTAssertEqualObjects(BrowserTabPageTitle(@"(99+) YouTube", youtube), @"YouTube");
+    XCTAssertEqualObjects(BrowserTabPageTitle(@"（2）YouTube", youtube), @"YouTube");
+    XCTAssertEqualObjects(BrowserTabPageTitle(@"(2026) Concert - YouTube", youtube), @"(2026) Concert - YouTube");
+    XCTAssertEqualObjects(BrowserTabPageTitle(@"(1) YouTube", [NSURL URLWithString:@"https://notyoutube.com/"]), @"(1) YouTube");
+}
+
 - (void)testYouTubeListRecoveryExcludesPlayersAndUntrustedOrigins {
     for (NSString *url in @[@"https://www.youtube.com/", @"https://youtube.com/results?search_query=demo",
                             @"https://m.youtube.com/feed/subscriptions", @"https://www.youtube.com/@example/videos",
@@ -246,6 +254,26 @@
     XCTAssertTrue([app.buttons[@"Second batch visible"] waitForExistenceWithTimeout:3]);
     [self press:XCUIRemoteButtonMenu];
     XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testTabDisplaysUpdatedDocumentTitleWithoutLosingFocus {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:
+        @"<title>Initial title</title><button style='position:fixed;inset:0' "
+         "onclick=\"setTimeout(()=>document.title='(2) Inbox',2000)\">Rename</button>"];
+    XCUIElement *tab = app.buttons[@"TVBar.tab"];
+    XCTAssertTrue([app.buttons[@"Rename"] waitForExistenceWithTimeout:8]);
+    XCTAssertEqualObjects(tab.label, @"Initial title");
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(tab.hasFocus);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"label == '(2) Inbox'"]
+              evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    XCTAssertTrue(tab.hasFocus);
+    XCTAssertEqualObjects(app.buttons[@"TVBar.closeTab"].value, @"(2) Inbox");
 }
 
 - (void)testLongPressOffersYouTubeAppForVideoLinkWithoutNavigating {

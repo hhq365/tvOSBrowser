@@ -3,6 +3,20 @@
 
 static BOOL const kBrowserYouTubeNativeExtractionEnabled = NO;
 
+// YouTube prefixes its document title with the signed-in notification count.
+// Apply the same rule to live and restored tabs, leaving other sites untouched.
+static inline NSString * _Nonnull BrowserTabPageTitle(NSString * _Nullable title, NSURL * _Nullable url) {
+    NSString *name = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    NSString *host = url.host.lowercaseString;
+    if (([host isEqual:@"youtube.com"] || [host hasSuffix:@".youtube.com"]) &&
+        ([name hasPrefix:@"("] || [name hasPrefix:@"（"])) {
+        NSRange count = [name rangeOfString:@"^(?:[(][0-9]{1,3}[+]?[)]|（[0-9]{1,3}[+]?）)\\s*"
+                                   options:NSRegularExpressionSearch];
+        if (count.location == 0) name = [name substringFromIndex:count.length];
+    }
+    return name;
+}
+
 // The thumbnail and the title should point at the same row on return.
 #define BROWSER_YOUTUBE_CARD_SELECTOR "ytd-rich-item-renderer,ytd-video-renderer,ytd-playlist-video-renderer,ytm-video-with-context-renderer"
 

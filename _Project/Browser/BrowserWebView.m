@@ -16,6 +16,7 @@ static NSString * const kBrowserUserScriptClassName = @"WKUserScript";
 static NSString * const kBrowserAdFilterOverrides = @"TVBlockAdsByHost";
 static NSString * const kBrowserAdRuleList = @"TVBrowserAdsV2";
 static char BrowserPageURLContext;
+static char BrowserPageTitleContext;
 
 static void BrowserEnsureWebKitRuntimeLoaded(void) {
     static dispatch_once_t onceToken;
@@ -607,7 +608,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nonatomic) BOOL compilingRules;
 @property (nonatomic) NSURLRequest *pendingRequest;
 @property (nullable, nonatomic, strong) NSURLRequest *lastRequest;
-@property (nullable, nonatomic, copy) NSString *lastTitle;
+@property (nullable, nonatomic, readwrite, copy) NSString *title;
 @property (nonatomic, copy) NSString *userAgent;
 @property (nonatomic) BOOL embeddedPlayback;
 @property (nonatomic) BrowserWebView *youTubePreview;
@@ -702,8 +703,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                     "if(target instanceof HTMLMediaElement && !target.muted)target.muted=true;"
                  "},true);", YES);
         } else {
-            NSString *script = BrowserScriptResource(@"BrowserYouTubeMediaSource");
-            if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
+            for (NSString *name in @[@"BrowserYouTubeMediaSource", @"BrowserYouTubeControls"]) {
+                NSString *script = BrowserScriptResource(name);
+                if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
+            }
         }
         // The user's selection happened in a different web view.
         SEL policy = NSSelectorFromString(@"setMediaTypesRequiringUserActionForPlayback:");
@@ -736,6 +739,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (!self.embeddedPlayback) {
         _scrollHistory = [[BrowserScrollHistory alloc] initWithPage:self];
         [webViewObject addObserver:self forKeyPath:@"URL" options:0 context:&BrowserPageURLContext];
+        [webViewObject addObserver:self forKeyPath:@"title" options:0 context:&BrowserPageTitleContext];
     }
     UIView *runtimeView = (UIView *)webViewObject;
     runtimeView.frame = self.bounds;
@@ -760,6 +764,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)dealloc {
     if (!_embeddedPlayback) {
         [_runtimeWebView removeObserver:self forKeyPath:@"URL" context:&BrowserPageURLContext];
+        [_runtimeWebView removeObserver:self forKeyPath:@"title" context:&BrowserPageTitleContext];
     }
 }
 
@@ -801,15 +806,6 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         return [NSURLRequest requestWithURL:currentURL];
     }
     return self.lastRequest;
-}
-
-- (NSString *)title {
-    SEL selector = NSSelectorFromString(@"title");
-    if (self.runtimeWebView == nil || ![self.runtimeWebView respondsToSelector:selector]) {
-        return self.lastTitle;
-    }
-    NSString *title = ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
-    return title ?: self.lastTitle;
 }
 
 - (BOOL)canGoBack {
@@ -1486,6 +1482,39 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     }
 }
 
+- (void)publishTitle:(NSString *)title {
+    if ([self.title isEqual:title]) return;
+    self.title = title;
+    if ([self.delegate respondsToSelector:@selector(webViewDidChangeTitle:)]) {
+        [self.delegate webViewDidChangeTitle:self];
+    }
+}
+
+- (void)refreshPageTitle {
+    NSURL *page = self.pageURL;
+    if (self.embeddedPlayback || !page || ![page isEqual:self.currentURL]) return;
+    NSString *name = BrowserTabPageTitle([self.runtimeWebView valueForKey:@"title"], page);
+    [self publishTitle:name.length ? name : page.host ?: @""];
+
+    // The watch page can still say just "YouTube" after the video has loaded.
+    // Its player and headings can also belong to the previous SPA navigation.
+    if (name.length && [name caseInsensitiveCompare:@"YouTube"] != NSOrderedSame) return;
+    NSString *videoID = BrowserYouTubeVideoID(page, NULL);
+    if (!videoID) return;
+    NSString *script = [NSString stringWithFormat:
+        @"(()=>{const id='%@',p=document.getElementById('movie_player');"
+         "const data=p?.getVideoData?.(),details=p?.getPlayerResponse?.()?.videoDetails;"
+         "if(data?.video_id===id && data.title)return data.title;"
+         "if(details?.videoId===id && details.title)return details.title;"
+         "return document.querySelector('ytd-watch-flexy[video-id='+CSS.escape(id)+'] h1')?.textContent?.trim()})()", videoID];
+    [self evaluateJavaScript:script completion:^(id result) {
+        if (![result isKindOfClass:NSString.class] || ![result length] || ![page isEqual:self.pageURL]) return;
+        if ([name isEqual:BrowserTabPageTitle([self.runtimeWebView valueForKey:@"title"], page)]) {
+            [self publishTitle:result];
+        }
+    }];
+}
+
 - (void)publishPageURL {
     NSURL *url = self.currentURL;
     if (!url || [url isEqual:self.pageURL]) return;
@@ -1502,6 +1531,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         [self evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.()" completion:^(__unused id result) {}];
     }
     self.pageURL = url;
+    [self refreshPageTitle];
     [self updateYouTubeColumns];
     if ([self.delegate respondsToSelector:@selector(webViewDidChangePageURL:)]) {
         [self.delegate webViewDidChangePageURL:self];
@@ -1510,6 +1540,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
+    if (context == &BrowserPageTitleContext) {
+        [self refreshPageTitle];
+        return;
+    }
     if (context != &BrowserPageURLContext) {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
         return;
@@ -1538,6 +1572,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     self.terminatedPageURL = nil;
     self.loading = YES;
     self.pageURL = nil;
+    self.title = nil;
     self.blockedAdCount = 0;
     if ([self.delegate respondsToSelector:@selector(webViewDidStartLoad:)]) {
         [self.delegate webViewDidStartLoad:self];
@@ -1553,7 +1588,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)webView:(id)webView didFinishNavigation:(id)navigation {
     self.loading = NO;
     [self publishPageURL];
-    self.lastTitle = [self title];
+    [self refreshPageTitle];
     self.lastRequest = [self request];
     [self applyPageScalingIfNeeded];
     // At commit a new document may not yet have a root to hold the style.

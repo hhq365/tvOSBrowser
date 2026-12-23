@@ -466,6 +466,16 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     [self.tabButtons[index] setImage:icon ?: self.fallbackIcon forState:UIControlStateNormal];
 }
 
+- (void)updateTitleForTab:(BrowserTabViewModel *)tab {
+    NSUInteger index = [self.tabs indexOfObjectIdenticalTo:tab];
+    if (index >= self.tabButtons.count) return;
+    NSString *name = tab.title.length ? tab.title : @"New tab";
+    BrowserTVButton *button = self.tabButtons[index];
+    [button setTitle:name forState:UIControlStateNormal];
+    button.accessibilityLabel = name;
+    if (button.currentTab) self.buttons[@"closeTab"].accessibilityValue = name;
+}
+
 - (void)updateWithTabs:(NSArray<BrowserTabViewModel *> *)tabs
            activeIndex:(NSInteger)index
                address:(NSString *)address
@@ -482,10 +492,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
         BrowserTabViewModel *tab = tabs[i];
         NSUInteger old = [self.tabs indexOfObjectIdenticalTo:tab];
         BrowserTVButton *title = old < self.tabButtons.count ? self.tabButtons[old] : [self createTab];
-        NSString *name = tab.title.length ? tab.title : @"New tab";
-        [title setTitle:name forState:UIControlStateNormal];
         [title setTitleColor:BarColor(i == index ? 0xA5D0FF : 0xF8F9FA) forState:UIControlStateNormal];
-        title.accessibilityLabel = name;
         title.accessibilityTraits = UIAccessibilityTraitButton | (i == index ? UIAccessibilityTraitSelected : 0);
         title.tabIndex = i;
         title.tabID = tab.identifier;
@@ -500,8 +507,11 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     self.tabs = tabs.copy;
     self.activeIndex = index;
     self.tabButtons = titles;
-    for (BrowserTabViewModel *tab in tabs) [self updateIconForTab:tab];
-    self.buttons[@"closeTab"].accessibilityValue = (NSUInteger)index < titles.count ? self.activeTabButton.accessibilityLabel : nil;
+    self.buttons[@"closeTab"].accessibilityValue = nil;
+    for (BrowserTabViewModel *tab in tabs) {
+        [self updateTitleForTab:tab];
+        [self updateIconForTab:tab];
+    }
     self.buttons[@"closeTab"].accessibilityHint = tabs.count > 1 ? @"Hold Select to close other tabs." : nil;
     self.stripGuide.preferredFocusEnvironments = @[self.activeTabButton];
     self.toTabs.preferredFocusEnvironments = @[self.activeTabButton];

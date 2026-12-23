@@ -1,5 +1,6 @@
 #import "BrowserTabViewModel.h"
 #import "BrowserTabIconLoader.h"
+#import "BrowserYouTubePlayer.h"
 
 static NSURL *DefaultIconURL(NSURL *page) {
     if (!page.host.length || page.user || page.password ||
@@ -84,6 +85,7 @@ static NSURL *DefaultIconURL(NSURL *page) {
     
     self.requestURL = requestURL;
     self.previousURL = previousURL;
+    title = BrowserTabPageTitle(title, [NSURL URLWithString:URLString]);
     self.title = title.length > 0 ? title : @"New Tab";
     self.URLString = URLString;
     self.defaultIconURL = DefaultIconURL([NSURL URLWithString:URLString]);

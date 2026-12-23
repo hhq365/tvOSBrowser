@@ -34,9 +34,11 @@
 		D9B005532D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B005522D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js */; };
 		D9B025532D67F2C3001D58A1 /* BrowserYouTubePreview.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B025522D67F2C3001D58A1 /* BrowserYouTubePreview.js */; };
 		D9B045532D67F2C3001D58A1 /* BrowserYouTubeMediaSource.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B045522D67F2C3001D58A1 /* BrowserYouTubeMediaSource.js */; };
+		D9B055532D67F2C3001D58A1 /* BrowserYouTubeControls.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B055522D67F2C3001D58A1 /* BrowserYouTubeControls.js */; };
 		D9B005542D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B005522D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js */; };
 		D9B025542D67F2C3001D58A1 /* BrowserYouTubePreview.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B025522D67F2C3001D58A1 /* BrowserYouTubePreview.js */; };
 		D9B045542D67F2C3001D58A1 /* BrowserYouTubeMediaSource.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B045522D67F2C3001D58A1 /* BrowserYouTubeMediaSource.js */; };
+		D9B055542D67F2C3001D58A1 /* BrowserYouTubeControls.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B055522D67F2C3001D58A1 /* BrowserYouTubeControls.js */; };
 		9AD1020E5FC3D22376005004 /* BrowserYouTubePlayerView.m in Sources */ = {isa = PBXBuildFile; fileRef = 9AD1020E5FC3D22376005003 /* BrowserYouTubePlayerView.m */; };
 		A1B49A4E2D680900001D58A1 /* BrowserNavigationService.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A4D2D680900001D58A1 /* BrowserNavigationService.m */; };
 		A1B49A552D68143D001D58A1 /* BrowserMenuCoordinator.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A542D68143D001D58A1 /* BrowserMenuCoordinator.m */; };
@@ -108,6 +110,7 @@
 		D9B005522D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubeThumbnails.js; sourceTree = "<group>"; };
 		D9B025522D67F2C3001D58A1 /* BrowserYouTubePreview.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubePreview.js; sourceTree = "<group>"; };
 		D9B045522D67F2C3001D58A1 /* BrowserYouTubeMediaSource.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubeMediaSource.js; sourceTree = "<group>"; };
+		D9B055522D67F2C3001D58A1 /* BrowserYouTubeControls.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubeControls.js; sourceTree = "<group>"; };
 		9AD1020E5FC3D22376005001 /* BrowserYouTubePlayer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserYouTubePlayer.h; sourceTree = "<group>"; };
 		9AD1020E5FC3D22376005002 /* BrowserYouTubePlayerView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserYouTubePlayerView.h; sourceTree = "<group>"; };
 		9AD1020E5FC3D22376005003 /* BrowserYouTubePlayerView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserYouTubePlayerView.m; sourceTree = "<group>"; };
@@ -319,6 +322,7 @@
 				D9B005522D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js */,
 				D9B025522D67F2C3001D58A1 /* BrowserYouTubePreview.js */,
 				D9B045522D67F2C3001D58A1 /* BrowserYouTubeMediaSource.js */,
+				D9B055522D67F2C3001D58A1 /* BrowserYouTubeControls.js */,
 				9AD1020E5FC3D22376005001 /* BrowserYouTubePlayer.h */,
 				9AD1020E5FC3D22376005002 /* BrowserYouTubePlayerView.h */,
 				9AD1020E5FC3D22376005003 /* BrowserYouTubePlayerView.m */,
@@ -498,6 +502,7 @@
 				D9B005532D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js in Resources */,
 				D9B025532D67F2C3001D58A1 /* BrowserYouTubePreview.js in Resources */,
 				D9B045532D67F2C3001D58A1 /* BrowserYouTubeMediaSource.js in Resources */,
+				D9B055532D67F2C3001D58A1 /* BrowserYouTubeControls.js in Resources */,
 				B002B8701BAE420500C744AF /* Main.storyboard in Resources */,
 				3A2A7C1821E7805D0083CB13 /* right-arrow-forward.png in Resources */,
 				3A2A7C1E21E7842F0083CB13 /* menu-2.png in Resources */,
@@ -515,6 +520,7 @@
 				D9B005542D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js in Resources */,
 				D9B025542D67F2C3001D58A1 /* BrowserYouTubePreview.js in Resources */,
 				D9B045542D67F2C3001D58A1 /* BrowserYouTubeMediaSource.js in Resources */,
+				D9B055542D67F2C3001D58A1 /* BrowserYouTubeControls.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

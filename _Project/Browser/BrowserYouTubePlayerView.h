@@ -14,6 +14,7 @@
 - (void)suspend;
 - (BOOL)hoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion;
 - (BOOL)selectAtPoint:(CGPoint)point;
+- (BOOL)dismissSettingsIfVisible;
 - (BOOL)control:(UIPressType)press;
 - (void)reloadPlayer;
 

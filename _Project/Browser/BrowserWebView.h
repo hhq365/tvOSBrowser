@@ -15,6 +15,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (BOOL)webView:(id _Nonnull)webView shouldCreateNewTabWithRequest:(NSURLRequest * _Nullable)request navigationType:(NSInteger)navigationType;
 - (void)webViewDidStartLoad:(id _Nonnull)webView;
 - (void)webViewDidChangePageURL:(id)webView;
+- (void)webViewDidChangeTitle:(id)webView;
 - (void)webViewDidEncounterYouTubeEmbedRestriction:(id)webView;
 - (void)webViewDidLoseContentProcess:(id)webView;
 - (void)webViewDidChangeBlockedAdCount:(id)webView;
@@ -54,6 +55,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 + (void)setAdBlockingEnabled:(BOOL)enabled forURL:(NSURL *)url;
 - (void)updateContentFiltering;
 - (void)updateYouTubeColumns;
+- (void)refreshPageTitle;
 - (void)evaluateYouTubeHoverScript:(NSString *)script completion:(void (^)(BOOL interactive))completion;
 - (void)cancelYouTubePreview;
 // Only a deliberate link selection may start a watch page automatically.

@@ -31,6 +31,7 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 ## Browsing
 
 - Use Left and Right to move directly between tabs. Choose **+** for a new tab. Up to five tabs can stay open. Closing the last tab opens the home page.
+- Tab titles follow the page as it changes, even without a reload. YouTube tabs omit the notification count and can use the current video's name when the page title only says “YouTube”.
 - Each tab shows the website's icon. TV Bro keeps a small copy with the saved tab and uses a globe if it cannot load the icon. The built-in home page uses the TV Bro logo.
 - Home shows saved and recent sites. An existing custom homepage takes precedence. Use **More → Settings → Reset home page** to restore the built-in page.
 - Choose the address bar to search or open a website. **Edit** fills in a suggestion. The microphone button opens the system keyboard directly. Hold the remote's Siri button to dictate where supported. Choose the search engine on the home page or in Settings.
@@ -62,7 +63,9 @@ Rest the pointer on a video card for a muted preview. Previews use a separate te
 
 Selecting a video closes the preview and opens its watch page with the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). TV Bro briefly waits for YouTube to restore your position for that video. A time in the link takes priority. If the position arrives too late, playback may start at the beginning. TV Bro saves no playback timestamps. A sign-in prompt or embedding restriction can leave the original watch page visible.
 
-Select **Settings → Quality** in the player. The available resolutions depend on what YouTube offers and what WebKit can decode. On tvOS versions without Media Source Extensions, TV Bro combines compatible MP4 video and AAC audio fragments in memory for the embedded player. It checks the specific H.264, HEVC, VP9 or AV1 profile. WebM streams are unsupported by this adapter. Playback may pause briefly during buffering or a quality change. If an advanced decoder fails, the player can retry with H.264 and then with YouTube’s standard playback.
+Select **Settings → Quality** in the player. To dismiss settings or a submenu, press **Back**, select **×** in the top right, or select the dimmed area around the menu. Playback and full screen stay as they were. Press **Back** again to leave full screen.
+
+The available resolutions depend on what YouTube offers and what WebKit can decode. On tvOS versions without Media Source Extensions, TV Bro combines compatible MP4 video and AAC audio fragments in memory for the embedded player. It checks the specific H.264, HEVC, VP9 or AV1 profile. WebM streams are unsupported by this adapter. Playback may pause briefly during buffering or a quality change. If an advanced decoder fails, the player can retry with H.264 and then with YouTube’s standard playback.
 
 WebKit manages sign-in cookies for tabs and the main player. TV Bro discards its old cookie backup on upgrade. You may need to sign in again if your previous session depended on that backup.
 
