@@ -42,11 +42,15 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 - (void)willMoveToSuperview:(UIView *)newSuperview {
     if (!newSuperview && self.superview) {
         [self.page.scrollView removeObserver:self forKeyPath:@"contentOffset" context:BrowserPlayerScrollContext];
-        if (self.page.youTubePlayer == self) self.page.youTubePlayer = nil;
-        [self.page setMediaPlaybackSuspended:NO];
-        [self suspend];
+        BOOL ownsPage = self.page.youTubePlayer == self;
+        if (ownsPage) self.page.youTubePlayer = nil;
         self.player.delegate = nil;
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkPlayerContent) object:nil];
+        [self suspend];
         [self.player stopLoading];
+        // Suspending the embed can run the main loop. A new player may have
+        // taken over the page while the old one was shutting down.
+        if (ownsPage && !self.page.youTubePlayer) [self.page setMediaPlaybackSuspended:NO];
     }
     [super willMoveToSuperview:newSuperview];
 }
@@ -167,7 +171,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         @"document.querySelector('video,.ytp-large-play-button,.ytp-error') || document.body?.innerText.trim() ? '1' : '0'"];
     if ([ready isEqualToString:@"1"] || !self.player.isLoading) {
         [self.spinner stopAnimating];
-    } else {
+    } else if (self.player.delegate) {
         [self performSelector:@selector(checkPlayerContent) withObject:nil afterDelay:0.5];
     }
 }

@@ -327,6 +327,48 @@
     }
 }
 
+- (void)testYouTubeBackStopsWatchMediaAndLatePlaybackWithoutStoppingPreviews {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com/@channel/videos"];
+    NSString *result = [tab stringByEvaluatingJavaScriptFromString:
+        @"const video=player.querySelector('video');let pauses=0,commands=0;"
+         "video.autoplay=true;video.pause=()=>pauses++;player.pauseVideo=()=>commands++;"
+         "history.pushState({},'', '/watch?v=d1cjv4So_Ys');"
+         "dispatchEvent(new Event('yt-navigate-finish'));"
+         "history.replaceState({},'', '/@channel/videos');dispatchEvent(new PopStateEvent('popstate'));"
+         "[pauses,commands,video.autoplay].join(',')"];
+    XCTAssertEqualObjects(result, @"1,1,false");
+
+    // The page can finish starting its player, or replace the video, after Back.
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"pauses=0;video.dispatchEvent(new Event('play'));"
+         "const late=document.createElement('video');late.pause=()=>pauses++;"
+         "player.replaceChildren(late);late.dispatchEvent(new Event('playing'));pauses"], @"2");
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"pauses=0;const card=document.createElement('ytd-video-preview');document.body.append(card);"
+         "card.append(player);late.dispatchEvent(new Event('play'));document.body.append(player);"
+         "history.pushState({},'', '/watch?v=YE7VzlLtp-4');dispatchEvent(new Event('yt-navigate-finish'));"
+         "late.dispatchEvent(new Event('playing'));pauses"], @"0");
+}
+
+- (void)testYouTubeBackBeforeEmbedStartsStopsMiniPlayerOnlyAfterWatch {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com/"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"let pauses=0;const video=player.querySelector('video');video.pause=()=>pauses++;"
+         "video.dispatchEvent(new Event('play'));pauses"], @"0");
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"history.pushState({},'', '/watch?v=d1cjv4So_Ys');dispatchEvent(new Event('yt-navigate-finish'));"
+         "history.replaceState({},'', '/');dispatchEvent(new Event('yt-navigate-finish'));"
+         "const mini=document.createElement('ytd-miniplayer');document.body.append(mini);mini.append(video);"
+         "pauses=0;video.dispatchEvent(new Event('play'));pauses"], @"1");
+    // A channel trailer on a later route can use the same player ID.
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"history.pushState({},'', '/@other/featured');dispatchEvent(new Event('yt-navigate-finish'));"
+         "const trailer=document.createElement('video');trailer.pause=()=>pauses++;player.append(trailer);"
+         "pauses=0;trailer.dispatchEvent(new Event('play'));pauses"], @"0");
+}
+
 - (void)testBlockedRequestCountIsPerPageAndTab {
     BrowserWebView *first = [self webViewForPlayback:NO];
     BrowserWebView *second = [self webViewForPlayback:NO];
