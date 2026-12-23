@@ -312,8 +312,11 @@
                     end: first.start, entries: [], index: 0, target
                 };
             });
-            // Native HLS measures time from the start shared by both tracks.
-            this.base = Math.max(...this.tracks.map(t => t.start));
+            // WebKit measures HLS time from the first video fragment. If
+            // audio begins later, that gap is already on the native timeline.
+            // Adding it again here replays speech at a decoder handoff.
+            this.base = this.tracks[0].start;
+            this.from = Math.max(this.base, this.tracks[1].start);
             this.preroll = Math.max(6, 2 * target);
         }
         async post(op, fields) {
@@ -335,9 +338,21 @@
             }
             return this.post('put', { name, data });
         }
+        configurePlayer(player) {
+            // The local playlist is cross-origin. Use the CORS grant for
+            // YouTube already sent by the loopback server. Some embeds reject
+            // a no-cors media request before WebKit can read the playlist.
+            if (!player.hasAttribute('crossorigin')) {
+                player.crossOrigin = 'anonymous';
+                this.corsPlayer = player;
+            }
+        }
         close() {
             if (this.closed) return;
             clearInterval(this.timer);
+            if (this.corsPlayer?.getAttribute('crossorigin') === 'anonymous')
+                this.corsPlayer.removeAttribute('crossorigin');
+            this.corsPlayer = null;
             this.post('close').catch(() => {});
             this.closed = true;
         }
@@ -374,7 +389,7 @@
                 track.end = part.end;
                 track.pendingEnd = null;
                 // Start promptly even if YouTube supplied a large initial batch.
-                if (!this.url && part.end - this.base >= this.preroll) break;
+                if (!this.url && part.end - this.from >= this.preroll) break;
             }
             if (!entries.length) throw new Error('No HLS data');
             const ended = (source.duration > 0 && track.end >= source.duration - 0.08) ||
@@ -417,7 +432,7 @@
                         '#EXT-X-STREAM-INF:BANDWIDTH=8000000,AUDIO="aac"' + codecs + '\nvideo.m3u8\n');
                     if (this.closed) return;
                     this.url = root + 'index.m3u8';
-                    const playback = { url: this.url, base: this.base, from: this.base, until: Math.min(v.end, a.end) };
+                    const playback = { url: this.url, base: this.base, from: this.from, until: Math.min(v.end, a.end) };
                     if (source.warming === this) {
                         source.warming = null;
                         if (!source.canOverlap() || source.until - source.video.currentTime < 0.6) {
@@ -564,6 +579,7 @@
             if (this.kind) this.source.cancelNext();
             this.kind = info.kind;
             this.codec = info.codec;
+            this.init = null;
             this.reset();
         }
         finish() {
@@ -576,6 +592,9 @@
             });
         }
         appendBuffer(data) {
+            // A late append to a removed track belongs to the old quality.
+            // Never let it trigger a page reload for the active player.
+            if (!this.parse) throw new DOMException('SourceBuffer removed', 'InvalidStateError');
             try {
                 this.parse(
                     ArrayBuffer.isView(data)
@@ -588,14 +607,26 @@
             this.finish();
         }
         abort() {
+            if (!this.parse) throw new DOMException('SourceBuffer removed', 'InvalidStateError');
             this.source.cancelNext();
             clearTimeout(this.updateTimer);
-            this.updating = false;
+            if (this.updating) {
+                this.updating = false;
+                setTimeout(() => {
+                    event(this, 'abort');
+                    event(this, 'updateend');
+                });
+            }
+            // Discard an incomplete box, not the validated track metadata.
+            this.appendWindowStart = 0;
+            this.appendWindowEnd = Infinity;
             this.reset();
+            if (this.init) this.parse(this.init);
         }
         close() {
             this.source.cancelNext();
             clearTimeout(this.updateTimer);
+            this.updating = false;
             this.parts = [];
             this.init = this.parse = null;
         }
@@ -667,7 +698,14 @@
             const now = this.pending ?? (this.video?.currentTime || 0);
             let size = 0;
             for (const b of buffers) {
-                b.parts = b.parts.filter(p => p.end >= now - 20 && p.start <= now + 90);
+                // Dropping fetched media at a fixed 90-second horizon causes
+                // YouTube to request the same future fragments over and over.
+                // Bound the queue by fragment count and the byte budget below.
+                b.parts = b.parts.filter(p => p.end >= now - 20);
+                while (b.parts.length > 256) {
+                    if (b.parts[0].end <= now) b.parts.shift();
+                    else b.parts.pop();
+                }
                 for (const p of b.parts) size += p.bytes.length;
             }
             while (size > 64 * 1024 * 1024) {
@@ -809,6 +847,7 @@
             this.next = next;
             next.player = player;
             native.muted.set.call(player, true);
+            next.stream?.configurePlayer(player);
             native.src.set.call(player, next.url);
             const deadline = performance.now() + (next.stream ? 3600 : 2500);
             const tick = () => {
@@ -854,6 +893,7 @@
                 }
                 if (actual < cue + 0.18 || Math.abs(skew) > 0.033) return;
                 const muted = v.muted, volume = v.volume;
+                native.muted.set.call(current, true);
                 native.pause.value.call(current);
                 native.volume.set.call(player, volume);
                 native.muted.set.call(player, muted);
@@ -938,7 +978,16 @@
                 const target = peak <= 2.1 ? 2 : Math.max(10, Math.ceil(peak));
                 const origin = Math.max(video.parts[0].start, audio.parts[0].start);
                 const complete = this.duration > 0 && end >= this.duration - 0.08;
-                if (complete || end - origin >= Math.max(6, 2 * target) - 0.1) {
+                // YouTube's initial video batch can be slightly shorter than
+                // its two AAC fragments. It still covers a playlist refresh.
+                const primed = video.parts.length >= 2 && audio.parts.length >= 2 &&
+                    end - origin >= Math.max(6, 1.5 * target) - 0.1;
+                // A seek can start partway through the first AAC fragment.
+                // With just two long audio entries WebKit can wait for a
+                // playlist refresh even after seeked. Let the third join,
+                // or use MP4 for the first window and try HLS on the next.
+                const shortAudio = time > 0 && target > 2 && audio.parts.length < 3;
+                if (complete || (primed && !shortAudio)) {
                     const stream = new HLSStream(this, video, audio, target);
                     if (stage) {
                         this.warming = stream;
@@ -954,7 +1003,11 @@
                 }
                 if (!stage) {
                     this.batchStart ??= performance.now();
-                    if (performance.now() - this.batchStart < 1250) {
+                    // On a quality switch the third AAC fragment can arrive
+                    // 300–500 ms after the first pair. Start as soon as it
+                    // arrives, without charging the full cold-start timeout.
+                    const budget = primed && shortAudio ? 500 : 1250;
+                    if (performance.now() - this.batchStart < budget) {
                         this.schedule();
                         return;
                     }
@@ -1023,12 +1076,27 @@
                     this.watchdog = 0;
                     const offset = this.pending - this.base;
                     this.pending = null;
+                    // A new decoder starts at zero and doesn't seek by itself.
+                    // Pair the synthetic seeking event with seeked once that
+                    // first frame is available, or YouTube stops requesting data.
                     if (offset > 0) native.currentTime.set.call(player, offset);
+                    else if (this.pendingSeek) {
+                        const request = this.pendingSeek;
+                        const finish = () => {
+                            if (this.pendingSeek !== request || this.url !== next.url ||
+                                attached.get(v) !== this || this.output !== player) return;
+                            this.pendingSeek = null;
+                            event(v, 'seeked');
+                        };
+                        if (player.readyState >= 2) setTimeout(finish);
+                        else player.addEventListener('loadeddata', finish, { once: true });
+                    }
                     if (this.playPending) native.play.value.call(player).catch(() => {});
                     this.playPending = false;
                 },
                 { once: true }
             );
+            this.hls?.configurePlayer(player);
             native.src.set.call(player, next.url);
         }
         seek(t) {
@@ -1050,6 +1118,7 @@
                 this.playPending = false;
             } else {
                 this.hold(t);
+                this.pendingSeek = {};
                 event(this.video, 'seeking');
                 this.schedule();
             }
@@ -1197,6 +1266,7 @@
                     e.stopImmediatePropagation();
                     return;
                 }
+                if (name === 'seeked') x.pendingSeek = null;
                 if (name === 'pause' && x.holding && x.playPending) {
                     e.stopImmediatePropagation();
                     return;
