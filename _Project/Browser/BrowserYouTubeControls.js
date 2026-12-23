@@ -36,6 +36,7 @@
 
     window[Symbol.for('com.hhq365.tvbro.playerControls')] = (action, left, top) => {
         const scrim = openSheet();
+        if (action === 'settingsVisible') return !!scrim;
         if (action === 'back') {
             if (!scrim) return '';
             scrim.click();

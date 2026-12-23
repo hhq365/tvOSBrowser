@@ -448,8 +448,10 @@
 - (void)testYouTubeEmbedWaitsForMatchingVideoAndMetadataWithoutShowingWatchPlayer {
     for (NSString *setup in @[
         @"v.readyState=0;afterFirstPoll(()=>{v.readyState=3;seconds=59})",
-        @"let id='YE7VzlLtp-4';player.getVideoData=()=>({video_id:id});"
-         "afterFirstPoll(()=>{id='d1cjv4So_Ys';seconds=59})"
+        @"seconds=0;afterFirstPoll(()=>{seconds=59})",
+        @"seconds=0.2;afterFirstPoll(()=>{seconds=59})",
+        (@"let id='YE7VzlLtp-4';player.getVideoData=()=>({video_id:id});"
+          "afterFirstPoll(()=>{id='d1cjv4So_Ys';seconds=59})")
     ]) {
         BrowserWebView *page = [self youTubePlaybackFixtureWithQuery:@""];
         [page stringByEvaluatingJavaScriptFromString:setup];
@@ -459,11 +461,34 @@
     }
 }
 
+- (void)testYouTubeResumesAfterAnInitiallyZeroPositionAndASeek {
+    BrowserWebView *page = [self youTubePlaybackFixtureWithQuery:@""];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"seconds=0;Object.defineProperty(v,'seeking',{value:false,writable:true});"
+         "afterFirstPoll(()=>{v.seeking=true;afterFirstPoll(()=>{v.seeking=false;seconds=137.5;state=2})})"];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=0&start=137");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[starts,seeks].join(',')"], @"0,0");
+}
+
+- (void)testYouTubeBoundsZeroPositionChecksAndHonorsExplicitZero {
+    for (NSString *query in @[@"", @"&t=0", @"&start=0"]) {
+        BrowserWebView *page = [self youTubePlaybackFixtureWithQuery:query];
+        [page stringByEvaluatingJavaScriptFromString:
+            @"seconds=0;let polls=0;player.getPlayerState=()=>{polls++;return -1}"];
+        [page requestYouTubePlaybackForURL:page.pageURL];
+        XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1");
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"polls"], query.length ? @"1" : @"4");
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[starts,seeks].join(',')"], @"0,0");
+    }
+}
+
 - (void)testYouTubeEmbedIgnoresPreviewAdLiveAndFailedMediaPositions {
     for (NSString *setup in @[
         @"const preview=document.createElement('ytd-video-preview');document.body.append(preview);preview.append(player)",
         @"player.classList.add('ad-showing')",
         @"player.getPlayerResponse=()=>({playabilityStatus:{status:'OK'},videoDetails:{isLive:true}})",
+        @"Object.defineProperty(v,'ended',{value:true})",
         @"Object.defineProperty(v,'error',{value:{code:4}})",
         @"v.readyState=0;afterFirstPoll(()=>Object.defineProperty(v,'error',{value:{code:4}}))"
     ]) {
@@ -726,8 +751,9 @@
         @"controls('hover',.1,.1);controls('select',.5,.9);controls('select',.5,.6);"
          "[moves,selections,panel.hidden].join(',')"], @"0,1,false");
     XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
-        @"[controls('back'),panel.hidden,controls('back'),controls('select',.1,.1)].join(',')"],
-        @"handled,true,,toggle");
+        @"[controls('settingsVisible'),controls('back'),panel.hidden,controls('settingsVisible'),"
+         "moves,controls('back'),controls('select',.1,.1)].join(',')"],
+        @"true,handled,true,false,0,,toggle");
     XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
         @"panel.hidden=false;controls('select',.1,.1)==='handled' && panel.hidden"], @"1");
     XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:

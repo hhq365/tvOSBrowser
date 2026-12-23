@@ -70,6 +70,8 @@
 		F11F10000000000000000004 /* BrowserScrollHistory.m in Sources */ = {isa = PBXBuildFile; fileRef = F11F10000000000000000002 /* BrowserScrollHistory.m */; };
 		FCFA00000000000000000013 /* BrowserAdFilterTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000014 /* BrowserAdFilterTests.m */; };
 		FCFA00000000000000000015 /* BrowserZoomTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000016 /* BrowserZoomTests.m */; };
+		FCFA00000000000000000017 /* BrowserVideoCursorTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000018 /* BrowserVideoCursorTests.m */; };
+		FCFA00000000000000000019 /* BrowserRemoteInputController.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A942D700040001D58A1 /* BrowserRemoteInputController.m */; };
 		F11F10000000000000000005 /* BrowserScrollHistoryTests.m in Sources */ = {isa = PBXBuildFile; fileRef = F11F10000000000000000006 /* BrowserScrollHistoryTests.m */; };
 /* End PBXBuildFile section */
 
@@ -162,6 +164,7 @@
 		FCFA00000000000000000002 /* BrowserRemoteTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserRemoteTests.m; sourceTree = "<group>"; };
 		FCFA00000000000000000014 /* BrowserAdFilterTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserAdFilterTests.m; sourceTree = "<group>"; };
 		FCFA00000000000000000016 /* BrowserZoomTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserZoomTests.m; sourceTree = "<group>"; };
+		FCFA00000000000000000018 /* BrowserVideoCursorTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserVideoCursorTests.m; sourceTree = "<group>"; };
 		F11F10000000000000000006 /* BrowserScrollHistoryTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserScrollHistoryTests.m; sourceTree = "<group>"; };
 		FCFA00000000000000000003 /* BrowserUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = BrowserUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -353,6 +356,7 @@
 				FCFA00000000000000000002 /* BrowserRemoteTests.m */,
 				FCFA00000000000000000014 /* BrowserAdFilterTests.m */,
 				FCFA00000000000000000016 /* BrowserZoomTests.m */,
+				FCFA00000000000000000018 /* BrowserVideoCursorTests.m */,
 				F11F10000000000000000006 /* BrowserScrollHistoryTests.m */,
 				B002B8631BAE420500C744AF /* Products */,
 				9675E1FA20855F6500A4A84A /* Frameworks */,
@@ -592,6 +596,8 @@
 				F11F10000000000000000004 /* BrowserScrollHistory.m in Sources */,
 				FCFA00000000000000000013 /* BrowserAdFilterTests.m in Sources */,
 				FCFA00000000000000000015 /* BrowserZoomTests.m in Sources */,
+				FCFA00000000000000000017 /* BrowserVideoCursorTests.m in Sources */,
+				FCFA00000000000000000019 /* BrowserRemoteInputController.m in Sources */,
 				F11F10000000000000000005 /* BrowserScrollHistoryTests.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

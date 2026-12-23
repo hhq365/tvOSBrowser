@@ -162,6 +162,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     (void)notification;
     [self.webview cancelYouTubePlaybackRequest];
     [self.remoteInputController cancelHover];
+    [self.remoteInputController hideVideoCursor];
     [self.webview.youTubePlayer suspend];
     [self.remoteInputController cancelHeldPress];
     [self.tabCoordinator persistSession];
@@ -900,6 +901,29 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     return self.videoWebView != nil;
 }
 
+- (BOOL)browserRemoteInputControllerSupportsVideoCursor {
+    return self.videoWebView == self.webview && self.videoWebView.youTubePlayer.isFullScreen &&
+        !self.topBarFocusActive && !self.presentedViewController && !self.tabOverviewController.visible;
+}
+
+- (void)browserRemoteInputControllerCheckVideoMenu:(void (^)(BOOL))completion {
+    if (![self browserRemoteInputControllerSupportsVideoCursor]) {
+        completion(NO);
+        return;
+    }
+    [self.videoWebView.youTubePlayer checkSettingsVisible:completion];
+}
+
+- (void)browserRemoteInputControllerSelectVideoAtPoint:(CGPoint)point {
+    BrowserWebView *page = self.videoWebView;
+    BrowserYouTubePlayerView *player = page.youTubePlayer;
+    [player selectAtPoint:[self.view convertPoint:point toView:page]];
+    if (self.videoWebView == page && page.youTubePlayer == player && !player.isFullScreen) {
+        [self exitVideoMode];
+        [self.remoteInputController refreshInteractionState];
+    }
+}
+
 - (void)browserRemoteInputControllerHandleContextPress {
     NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:self.browserDOMPointForCursor webView:self.webview];
     NSURL *url = [NSURL URLWithString:link[@"href"] ?: @""];
@@ -933,6 +957,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)exitVideoMode {
+    [self.remoteInputController hideVideoCursor];
     BrowserWebView *webView = self.videoWebView;
     self.videoWebView = nil;
     [self.videoHint removeFromSuperview];
@@ -963,6 +988,8 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     if (![self.media controlVideoInWebView:self.webview press:type]) {
         [self exitVideoMode];
         [self.remoteInputController refreshInteractionState];
+    } else if (type == UIPressTypeUpArrow && !self.videoWebView.youTubePlayer.isFullScreen) {
+        [self.remoteInputController hideVideoCursor];
     }
 }
 
@@ -997,6 +1024,10 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
         completion(link && weakSelf.webview == source && [source.pageURL isEqual:url]);
     };
     if ([page.youTubePlayer hoverAtPoint:webPoint completion:finish]) return;
+    if (self.videoWebView) {
+        completion(NO);
+        return;
+    }
     [self.domInteractionService hoverAtViewPoint:webPoint webView:page completion:finish];
 }
 

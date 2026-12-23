@@ -15,6 +15,7 @@
 - (BOOL)hoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion;
 - (BOOL)selectAtPoint:(CGPoint)point;
 - (BOOL)dismissSettingsIfVisible;
+- (void)checkSettingsVisible:(void (^)(BOOL visible))completion;
 - (BOOL)control:(UIPressType)press;
 - (void)reloadPlayer;
 

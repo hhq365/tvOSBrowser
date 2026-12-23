@@ -563,8 +563,9 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "if(v?.error || p.classList.contains('ytp-error') || p.classList.contains('ad-showing'))return 'embed';"
             "if(!v || !(data?.video_id || details?.videoId) || v.readyState<1 || v.seeking)return 'wait';"
             "const live=details?.isLive || data?.isLive || v.duration===Infinity;"
-            "const seconds=!live && !v.ended && Number.isFinite(v.currentTime) ? Math.floor(v.currentTime) : 0;"
-            "return {seconds,paused:p.getPlayerState?.()===2};"
+            "const resumable=!live && !v.ended && Number.isFinite(v.currentTime);"
+            "const seconds=resumable ? Math.floor(v.currentTime) : 0;"
+            "return {seconds,atStart:resumable && seconds===0,paused:p.getPlayerState?.()===2};"
         "};"
         "window[Symbol.for('com.hhq365.tvbro.watchCover')]=update;"
         "addEventListener('popstate',()=>update());"
@@ -1387,7 +1388,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 - (void)resolveYouTubePlayerForPage:(NSURL *)url completion:(void (^)(NSURLRequest *))completion {
     if (self.youTubePlayerCheck || self.embeddedPlayback || ![self.pageURL isEqual:url]) return;
-    NSString *videoID = BrowserYouTubeVideoID(url, NULL);
+    NSInteger explicitStart = -1;
+    NSString *videoID = BrowserYouTubeParseVideo(url, -1, &explicitStart);
     if (!videoID) return;
     if ([self.restrictedYouTubeVideoID isEqual:videoID]) {
         completion(nil);
@@ -1397,10 +1399,12 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         completion(BrowserYouTubePlayerRequest(url, NSBundle.mainBundle.bundleIdentifier));
         return;
     }
-    // Give YouTube a short window to restore the position. The embed can play
-    // independently even when the watch page never gets a usable media source.
+    // Metadata can be ready at zero just before YouTube restores the playhead.
+    // Allow three extra polls within the original deadline unless the link
+    // specifies a start time, including zero.
     self.youTubePlayerCheck = [NSObject new];
-    [self checkYouTubePlayer:videoID until:CACurrentMediaTime() + 3 completion:completion];
+    [self checkYouTubePlayer:videoID until:CACurrentMediaTime() + 3
+                 zeroRetries:explicitStart < 0 ? 3 : 0 completion:completion];
 }
 
 - (void)checkYouTubeEmbedWithCompletion:(void (^)(BOOL, BOOL))completion {
@@ -1446,7 +1450,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     }
 }
 
-- (void)checkYouTubePlayer:(NSString *)videoID until:(CFTimeInterval)deadline completion:(void (^)(NSURLRequest *))completion {
+- (void)checkYouTubePlayer:(NSString *)videoID until:(CFTimeInterval)deadline
+               zeroRetries:(NSUInteger)zeroRetries completion:(void (^)(NSURLRequest *))completion {
     NSObject *check = self.youTubePlayerCheck;
     NSString *script = [NSString stringWithFormat:
         @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]?.('%@')", videoID];
@@ -1454,14 +1459,17 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     [self evaluateJavaScript:script completion:^(id decision) {
         typeof(self) self = weakSelf;
         if (!self || self.youTubePlayerCheck != check) return;
-        if ((!decision || [decision isEqual:@"wait"]) && CACurrentMediaTime() < deadline) {
+        NSDictionary *state = [decision isKindOfClass:NSDictionary.class] ? decision : nil;
+        BOOL recheckStart = zeroRetries > 0 && [state[@"atStart"] boolValue];
+        if ((!decision || [decision isEqual:@"wait"] || recheckStart) && CACurrentMediaTime() < deadline) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                if (self.youTubePlayerCheck == check) [self checkYouTubePlayer:videoID until:deadline completion:completion];
+                if (self.youTubePlayerCheck != check) return;
+                [self checkYouTubePlayer:videoID until:deadline
+                             zeroRetries:recheckStart ? zeroRetries - 1 : zeroRetries completion:completion];
             });
             return;
         }
         self.youTubePlayerCheck = nil;
-        NSDictionary *state = [decision isKindOfClass:NSDictionary.class] ? decision : nil;
         BOOL selected = [self.requestedYouTubeVideoID isEqual:videoID] &&
             CACurrentMediaTime() < self.youTubePlaybackRequestDeadline;
         [self cancelYouTubePlaybackRequest];

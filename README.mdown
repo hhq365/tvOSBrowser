@@ -61,7 +61,7 @@ On YouTube video grids, select the **grid icon** between Zoom out and Block ads 
 
 Rest the pointer on a video card for a muted preview. Previews use a separate temporary session so they do not set your signed-in viewing position. If a preview is unavailable, the thumbnail stays visible.
 
-Selecting a video closes the preview and opens its watch page with the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). TV Bro briefly waits for YouTube to restore your position for that video. A time in the link takes priority. If the position arrives too late, playback may start at the beginning. TV Bro saves no playback timestamps. A sign-in prompt or embedding restriction can leave the original watch page visible.
+Selecting a video closes the preview and opens its watch page with the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). TV Bro briefly waits for YouTube to restore your position for that video. If the watch page initially reports zero seconds, TV Bro checks again up to three times within the same three-second window. A time in the link takes priority, including an explicit start at zero. If the position arrives too late, playback may start at the beginning. TV Bro saves no playback timestamps. A sign-in prompt or embedding restriction can leave the original watch page visible.
 
 Select **Settings → Quality** in the player. To dismiss settings or a submenu, press **Back**, select **×** in the top right, or select the dimmed area around the menu. Playback and full screen stay as they were. Press **Back** again to leave full screen.
 
@@ -71,7 +71,9 @@ WebKit manages sign-in cookies for tabs and the main player. TV Bro discards its
 
 If playback is paused, press **Select** on the player to continue. Returning to a tab does not request autoplay again.
 
-Move the pointer over the video to show controls. Select the player's full-screen button or choose **Full screen** in TV Bro. Press **Back** to return to the watch page with the same playback position and pause state. In full screen, **Select** or **Play/Pause** toggles playback, **Left** and **Right** seek ten seconds and **Down** toggles mute. To go back to the video list, use the toolbar's back arrow or hold **Back** on the watch page.
+Move the pointer over the video to show controls. Select the player's full-screen button or choose **Full screen** in TV Bro. Press **Back** to return to the watch page with the same playback position and pause state. To go back to the video list, use the toolbar's back arrow or hold **Back** on the watch page.
+
+In full screen, swipe on the remote to show the pointer and player controls. Press **Select** to click a control or seek on the progress bar. The pointer hides after three seconds of inactivity and stays visible while settings are open. With the pointer hidden, **Select** toggles playback. **Play/Pause**, **Left** and **Right** (seek ten seconds), and **Down** (mute) work with or without the pointer.
 
 With **Block ads** enabled, TV Bro tries to press the embedded player's **Skip ad** button as soon as it becomes available. Ads without a skip button may still play.
 

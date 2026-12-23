@@ -1,0 +1,147 @@
+#import <XCTest/XCTest.h>
+#import "Browser/BrowserRemoteInputController.h"
+
+// Fire the inactivity timeout without sleeping or waiting for WebKit.
+@interface BrowserRemoteInputController (VideoCursorTests)
+@property (nonatomic, readonly) NSTimer *videoCursorTimer;
+@end
+
+@interface BrowserRemoteEventFixture : NSObject
+@property (nonatomic) CGPoint location;
+@property (nonatomic) UIPressPhase phase;
+@property (nonatomic) UIPressType type;
+@end
+
+@implementation BrowserRemoteEventFixture
+- (CGPoint)locationInView:(UIView *)view { return self.location; }
+@end
+
+@interface BrowserVideoCursorTests : XCTestCase {
+    UIView *_root;
+    UIScrollView *_page;
+    BrowserRemoteInputController *_input;
+    BOOL _supportsCursor;
+    void (^_menuCheck)(BOOL);
+    NSMutableArray *_actions;
+}
+@end
+
+@implementation BrowserVideoCursorTests
+
+- (void)setUp {
+    [super setUp];
+    _root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1920, 1080)];
+    _page = [[UIScrollView alloc] initWithFrame:_root.bounds];
+    _page.contentSize = CGSizeMake(3840, 2160);
+    _supportsCursor = YES;
+    _actions = [NSMutableArray array];
+    _input = [[BrowserRemoteInputController alloc] initWithHost:(id)self rootView:_root];
+    [_root addSubview:_input.cursorView];
+    [_input refreshInteractionState];
+}
+
+- (void)tearDown {
+    [_input hideVideoCursor];
+    [super tearDown];
+}
+
+// The host has an active video and no other native controls in focus.
+- (BOOL)browserRemoteInputControllerVideoActive { return YES; }
+- (BOOL)browserRemoteInputControllerSupportsVideoCursor { return _supportsCursor; }
+- (BOOL)browserRemoteInputControllerHomeActive { return NO; }
+- (BOOL)browserRemoteInputControllerTopBarFocusActive { return NO; }
+- (BOOL)browserRemoteInputControllerTabOverviewVisible { return NO; }
+- (UIViewController *)browserRemoteInputControllerPresentedViewController { return nil; }
+- (UIScrollView *)browserRemoteInputControllerActiveScrollView { return _page; }
+- (void)browserRemoteInputControllerSetWebInteractionEnabled:(BOOL)enabled {}
+- (void)browserRemoteInputControllerCancelHover {}
+- (void)browserRemoteInputControllerHoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion { completion(YES); }
+- (void)browserRemoteInputControllerCheckVideoMenu:(void (^)(BOOL))completion { _menuCheck = [completion copy]; }
+- (void)browserRemoteInputControllerHandleVideoPress:(UIPressType)type { [_actions addObject:@(type)]; }
+- (void)browserRemoteInputControllerSelectVideoAtPoint:(CGPoint)point { [_actions addObject:[NSValue valueWithCGPoint:point]]; }
+- (void)browserRemoteInputControllerHandlePlayPausePress { [_actions addObject:@(UIPressTypePlayPause)]; }
+
+- (void)swipeBy:(CGPoint)delta {
+    BrowserRemoteEventFixture *touch = [BrowserRemoteEventFixture new];
+    NSSet *touches = [NSSet setWithObject:touch];
+    [_input handleTouchesBegan:touches withEvent:(id)touch];
+    touch.location = delta;
+    [_input handleTouchesMoved:touches withEvent:(id)touch];
+    [_input handleTouchesEnded];
+}
+
+- (void)press:(UIPressType)type {
+    BrowserRemoteEventFixture *press = [BrowserRemoteEventFixture new];
+    NSSet *presses = [NSSet setWithObject:press];
+    press.type = type;
+    press.phase = UIPressPhaseBegan;
+    if (type == UIPressTypeSelect) [_input handleGlobalSelectPress:(id)press];
+    [_input handlePressesBegan:presses withEvent:(id)press];
+    press.phase = UIPressPhaseEnded;
+    if (type == UIPressTypeSelect) [_input handleGlobalSelectPress:(id)press];
+    [_input handlePressesEnded:presses withEvent:(id)press];
+}
+
+- (void)testSelectOnlyTargetsVideoControlsAfterDeliberateMovement {
+    CGRect pageCursor = _input.cursorView.frame;
+    [self swipeBy:CGPointMake(2, 3)];
+    [self press:UIPressTypeSelect];
+    XCTAssertEqualObjects(_actions, @[@(UIPressTypeSelect)]);
+
+    [self swipeBy:CGPointMake(1800, 1200)];
+    UIView *pointer = _root.subviews.lastObject;
+    XCTAssertFalse(pointer.hidden);
+    XCTAssertTrue(CGRectContainsPoint(_root.bounds, pointer.frame.origin));
+    XCTAssertTrue(_input.cursorView.hidden);
+    XCTAssertTrue(CGRectEqualToRect(pageCursor, _input.cursorView.frame));
+    XCTAssertTrue(CGPointEqualToPoint(_page.contentOffset, CGPointZero));
+    [_actions removeAllObjects];
+    [self press:UIPressTypeSelect];
+    [self press:UIPressTypeRightArrow];
+    [self press:UIPressTypePlayPause];
+    XCTAssertEqualObjects(_actions, (@[[NSValue valueWithCGPoint:pointer.frame.origin],
+                                      @(UIPressTypeRightArrow), @(UIPressTypePlayPause)]));
+}
+
+- (void)testMenuPinsPointerAndLateReplyCannotHideANewSwipe {
+    [self swipeBy:CGPointMake(200, 0)];
+    [_input.videoCursorTimer fire];
+    XCTAssertNotNil(_menuCheck);
+    if (!_menuCheck) return;
+    _menuCheck(YES);
+    XCTAssertEqual(_root.subviews.count, 2u);
+    [_input.videoCursorTimer fire];
+    [self swipeBy:CGPointMake(50, 0)];
+    _menuCheck(NO);
+    XCTAssertEqual(_root.subviews.count, 2u);
+    [_input.videoCursorTimer fire];
+    _menuCheck(NO);
+    XCTAssertEqual(_root.subviews.count, 1u);
+    [self press:UIPressTypeSelect];
+    XCTAssertEqualObjects(_actions, @[@(UIPressTypeSelect)]);
+}
+
+- (void)testInterruptedSelectDoesNotClickInTheNextPlayer {
+    [self swipeBy:CGPointMake(200, 0)];
+    BrowserRemoteEventFixture *press = [BrowserRemoteEventFixture new];
+    press.type = UIPressTypeSelect;
+    press.phase = UIPressPhaseBegan;
+    [_input handleGlobalSelectPress:(id)press];
+    [_input hideVideoCursor];
+    [self swipeBy:CGPointMake(0, 100)];
+    XCTAssertEqual(_root.subviews.count, 2u);
+    press.phase = UIPressPhaseEnded;
+    [_input handleGlobalSelectPress:(id)press];
+    [_input handlePressesEnded:[NSSet setWithObject:(id)press] withEvent:(id)press];
+    XCTAssertEqual(_actions.count, 0u);
+}
+
+- (void)testOtherVideoPlayersKeepTheirPlaybackShortcut {
+    _supportsCursor = NO;
+    [self swipeBy:CGPointMake(100, 100)];
+    XCTAssertEqual(_root.subviews.count, 1u);
+    [self press:UIPressTypeSelect];
+    XCTAssertEqualObjects(_actions, @[@(UIPressTypeSelect)]);
+}
+
+@end

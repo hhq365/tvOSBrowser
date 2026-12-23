@@ -11,6 +11,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)browserRemoteInputControllerTopBarFocusActive;
 - (BOOL)browserRemoteInputControllerHomeActive;
 - (BOOL)browserRemoteInputControllerVideoActive;
+- (BOOL)browserRemoteInputControllerSupportsVideoCursor;
+- (void)browserRemoteInputControllerSelectVideoAtPoint:(CGPoint)point;
+- (void)browserRemoteInputControllerCheckVideoMenu:(void (^)(BOOL visible))completion;
 - (void)browserRemoteInputControllerHandleVideoPress:(UIPressType)type;
 - (void)browserRemoteInputControllerHandleContextPress;
 - (void)browserRemoteInputControllerHandleLongMenuPress;
@@ -42,6 +45,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)cancelHeldPress;
 - (void)cancelHover;
+- (void)hideVideoCursor;
 - (void)handleGlobalSelectPress:(UIPress *)press;
 - (void)handlePressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event;
 - (BOOL)handlePressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event;

@@ -1,5 +1,7 @@
 #import "BrowserRemoteInputController.h"
 
+static const NSTimeInterval BrowserVideoCursorTimeout = 3.0;
+
 static UIImage *BrowserDefaultCursor(void) {
     static UIImage *image;
     static dispatch_once_t onceToken;
@@ -36,6 +38,9 @@ static UIImage *BrowserPointerCursor(void) {
 @property (nonatomic) CFTimeInterval manualScrollLastMovementTimestamp;
 @property (nonatomic) BOOL pageOwnsSelect;
 @property (nonatomic) BOOL videoOwnsSelect;
+@property (nonatomic) UIImageView *videoCursor;
+@property (nonatomic) NSTimer *videoCursorTimer;
+@property (nonatomic) NSValue *videoSelectPoint;
 @property (nonatomic) CFTimeInterval lastSelectPressTimestamp;
 @property (nonatomic) BOOL awaitingSecondSelectPress;
 @property (nonatomic) CFTimeInterval menuBegan;
@@ -94,6 +99,7 @@ static UIImage *BrowserPointerCursor(void) {
 }
 
 - (void)refreshInteractionState {
+    if (self.videoCursor && ![self.host browserRemoteInputControllerSupportsVideoCursor]) [self hideVideoCursor];
     UIScrollView *scrollView = [self.host browserRemoteInputControllerActiveScrollView];
     BOOL controlsActive = [self.host browserRemoteInputControllerTopBarFocusActive] ||
         [self.host browserRemoteInputControllerHomeActive] || [self.host browserRemoteInputControllerVideoActive];
@@ -112,7 +118,50 @@ static UIImage *BrowserPointerCursor(void) {
     self.cursorView.hidden = !self.cursorModeEnabled ||
         [self.host browserRemoteInputControllerTabOverviewVisible] ||
         controlsActive;
-    if (self.cursorView.hidden) [self cancelHover];
+    if (self.cursorView.hidden && !self.videoCursor) [self cancelHover];
+}
+
+// Keep the page pointer (including its saved history position) independent
+// from the temporary pointer over a full-screen player.
+- (void)hideVideoCursor {
+    // Leaving the player or suspending the app may interrupt a held Select.
+    self.videoOwnsSelect = NO;
+    self.videoSelectPoint = nil;
+    [self.videoCursorTimer invalidate];
+    self.videoCursorTimer = nil;
+    if (!self.videoCursor) return;
+    [self cancelHover];
+    [self.videoCursor removeFromSuperview];
+    self.videoCursor = nil;
+}
+
+- (void)resetVideoCursorTimeout {
+    if (!self.videoCursor) return;
+    if (self.videoCursorTimer.valid) {
+        self.videoCursorTimer.fireDate = [NSDate dateWithTimeIntervalSinceNow:BrowserVideoCursorTimeout];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    self.videoCursorTimer = [NSTimer scheduledTimerWithTimeInterval:BrowserVideoCursorTimeout repeats:NO block:^(NSTimer *timer) {
+        [weakSelf.host browserRemoteInputControllerCheckVideoMenu:^(BOOL visible) {
+            typeof(self) self = weakSelf;
+            // A new swipe or a different player invalidates an in-flight check.
+            if (!self || self.videoCursorTimer != timer) return;
+            self.videoCursorTimer = nil;
+            if (visible || self.videoSelectPoint) [self resetVideoCursorTimeout];
+            else [self hideVideoCursor];
+        }];
+    }];
+}
+
+- (void)showVideoCursor {
+    if (!self.videoCursor) {
+        self.videoCursor = [[UIImageView alloc] initWithFrame:self.cursorView.bounds];
+        self.videoCursor.image = BrowserDefaultCursor();
+        self.videoCursor.center = CGPointMake(CGRectGetMidX(self.rootView.bounds), CGRectGetMidY(self.rootView.bounds));
+        [self.rootView addSubview:self.videoCursor];
+    }
+    [self resetVideoCursorTimeout];
 }
 
 - (BOOL)applyManualScrollDelta:(CGPoint)delta {
@@ -194,12 +243,21 @@ static UIImage *BrowserPointerCursor(void) {
     if (press.phase == UIPressPhaseBegan) {
         self.videoOwnsSelect = [self.host browserRemoteInputControllerVideoActive] &&
             ![self.host browserRemoteInputControllerPresentedViewController];
+        // A Select that starts with the cursor hidden is always a playback
+        // command, even if the finger shifts slightly before release.
+        self.videoSelectPoint = self.videoOwnsSelect && self.videoCursor ?
+            [NSValue valueWithCGPoint:self.videoCursor.frame.origin] : nil;
+        if (self.videoSelectPoint) [self resetVideoCursorTimeout];
         self.pageOwnsSelect = !self.hasNativeFocus && ![self.host browserRemoteInputControllerTabOverviewVisible];
         self.contextTriggered = NO;
         if (self.pageOwnsSelect && self.cursorModeEnabled) {
             [self performSelector:@selector(showContextMenu) withObject:nil afterDelay:0.58];
         }
     } else if (press.phase == UIPressPhaseEnded || press.phase == UIPressPhaseCancelled) {
+        if (press.phase == UIPressPhaseCancelled) {
+            self.videoOwnsSelect = NO;
+            self.videoSelectPoint = nil;
+        }
         BOOL click = self.pageOwnsSelect && press.phase == UIPressPhaseEnded && !self.contextTriggered && !self.hasNativeFocus;
         [self cancelHeldPress];
         if (click) [self handleSelectPressEnded];
@@ -321,11 +379,13 @@ static UIImage *BrowserPointerCursor(void) {
     self.hoverTimer = nil;
     if (self.hoverToken || !self.hoverPending) return;
     self.hoverPending = NO;
-    if (self.cursorView.hidden || self.hasNativeFocus) return;
+    if (!self.videoCursor && (self.cursorView.hidden || self.hasNativeFocus)) return;
+    if (self.videoCursor && ![self.host browserRemoteInputControllerSupportsVideoCursor]) return;
     NSObject *token = [NSObject new];
     self.hoverToken = token;
     __weak typeof(self) weakSelf = self;
-    [self.host browserRemoteInputControllerHoverAtPoint:self.cursorView.frame.origin completion:^(BOOL link) {
+    UIImageView *pointer = self.videoCursor ?: self.cursorView;
+    [self.host browserRemoteInputControllerHoverAtPoint:pointer.frame.origin completion:^(BOOL link) {
         typeof(self) self = weakSelf;
         if (self.hoverToken != token) return;
         self.hoverToken = nil;
@@ -353,12 +413,17 @@ static UIImage *BrowserPointerCursor(void) {
 
 - (void)moveCursorByX:(CGFloat)dx y:(CGFloat)dy {
     if (!isfinite(dx) || !isfinite(dy) || (dx == 0 && dy == 0)) return;
-    [self.host browserRemoteInputControllerWillMove];
-    CGRect frame = self.cursorView.frame;
+    if (!self.videoCursor) [self.host browserRemoteInputControllerWillMove];
+    UIImageView *pointer = self.videoCursor ?: self.cursorView;
+    CGRect frame = pointer.frame;
     CGFloat x = frame.origin.x + dx, y = frame.origin.y + dy;
     frame.origin.x = MIN(MAX(x, 0), CGRectGetWidth(self.rootView.bounds) - 8);
     frame.origin.y = MIN(MAX(y, 0), CGRectGetHeight(self.rootView.bounds) - 8);
-    self.cursorView.frame = frame;
+    pointer.frame = frame;
+    if (self.videoCursor) {
+        [self scheduleHoverWhileScrolling:NO];
+        return;
+    }
     CGPoint overflow = CGPointMake(x - frame.origin.x, y - frame.origin.y);
     [self applyManualScrollDelta:overflow];
     [self scheduleHoverWhileScrolling:!CGPointEqualToPoint(overflow, CGPointZero)];
@@ -426,6 +491,7 @@ static UIImage *BrowserPointerCursor(void) {
         return NO;
     }
     if ([self.host browserRemoteInputControllerPresentedViewController]) return NO;
+    [self resetVideoCursorTimeout];
     if (press.type == UIPressTypeMenu) {
         if (self.menuBegan > 0 && CACurrentMediaTime() - self.menuBegan >= 0.55)
             [self.host browserRemoteInputControllerHandleLongMenuPress];
@@ -442,7 +508,15 @@ static UIImage *BrowserPointerCursor(void) {
         // A toolbar button can enter video mode during this very Select.
         if (press.type == UIPressTypeSelect && self.videoOwnsSelect) {
             self.videoOwnsSelect = NO;
-            [self.host browserRemoteInputControllerHandleVideoPress:press.type];
+            NSValue *point = self.videoSelectPoint;
+            self.videoSelectPoint = nil;
+            if (point) {
+                if (self.videoCursor && [self.host browserRemoteInputControllerSupportsVideoCursor]) {
+                    [self.host browserRemoteInputControllerSelectVideoAtPoint:point.CGPointValue];
+                }
+            } else {
+                [self.host browserRemoteInputControllerHandleVideoPress:press.type];
+            }
         }
         return YES;
     }
@@ -453,8 +527,11 @@ static UIImage *BrowserPointerCursor(void) {
 }
 
 - (BOOL)handleTouchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)touches;
     (void)event;
+    if ([self.host browserRemoteInputControllerSupportsVideoCursor]) {
+        self.lastTouchLocation = [touches.anyObject locationInView:self.rootView];
+        return YES;
+    }
     if (self.hasNativeFocus) {
         return NO;
     }
@@ -470,6 +547,21 @@ static UIImage *BrowserPointerCursor(void) {
 
 - (BOOL)handleTouchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
+    if ([self.host browserRemoteInputControllerSupportsVideoCursor]) {
+        CGPoint location = [touches.anyObject locationInView:self.rootView];
+        CGPoint previous = self.lastTouchLocation;
+        if (CGPointEqualToPoint(previous, CGPointMake(-1, -1))) {
+            self.lastTouchLocation = location;
+            return YES;
+        }
+        CGFloat dx = location.x - previous.x, dy = location.y - previous.y;
+        // Ignore the small amount of motion that often accompanies a click.
+        if (self.videoOwnsSelect || (!self.videoCursor && hypot(dx, dy) < 8)) return YES;
+        self.lastTouchLocation = location;
+        [self showVideoCursor];
+        [self moveCursorByX:dx y:dy];
+        return YES;
+    }
     if (self.hasNativeFocus) {
         return NO;
     }

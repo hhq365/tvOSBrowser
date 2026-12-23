@@ -237,6 +237,17 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     return [[BrowserTVMedia new] controlVideoInWebView:self.player press:press];
 }
 
+- (void)checkSettingsVisible:(void (^)(BOOL))completion {
+    if (!self.player || !self.fullScreen || self.hidden) {
+        completion(NO);
+        return;
+    }
+    [self.player evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.playerControls')]?.('settingsVisible')"
+                        completion:^(id result) {
+        completion([result isEqual:@YES]);
+    }];
+}
+
 - (BOOL)dismissSettingsIfVisible {
     if (!self.player || self.hidden || !self.window) return NO;
     NSString *action = [self.player stringByEvaluatingJavaScriptFromString:
@@ -257,7 +268,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         return YES;
     }
     NSString *action = [self.player stringByEvaluatingJavaScriptFromString:script];
-    if ([action isEqualToString:@"fullscreen"]) self.fullScreen = YES;
+    if ([action isEqualToString:@"fullscreen"]) self.fullScreen = !self.fullScreen;
     else if ([action isEqualToString:@"toggle"] || (select && self.loadError)) [self control:UIPressTypeSelect];
     return YES;
 }
