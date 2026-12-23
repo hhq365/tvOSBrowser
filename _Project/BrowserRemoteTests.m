@@ -694,6 +694,91 @@
     XCTAssertTrue([app.buttons[@"Inline 22 paused muted"] waitForExistenceWithTimeout:3]);
 }
 
+- (void)testVideoJS10ShadowControlsUseTheirOwnSlottedMedia {
+    self.continueAfterFailure = NO;
+    // The default v10 HTML skin contains a media-container in its shadow
+    // tree. The video and its remote-friendly media methods live outside it.
+    NSString *html = @"<!doctype html><style>video{width:50vw;height:35vh}"
+                      "video-skin{display:block;position:fixed;right:calc(50% - 16px);bottom:calc(50% - 16px);"
+                      "width:320px;height:180px}native-hls-video{display:contents}</style>"
+                      "<video playsinline></video><video-player><video-skin><native-hls-video></native-hls-video>"
+                      "</video-skin></video-player><script>"
+                      "const player=document.querySelector('video-player'),skin=player.firstElementChild,media=skin.firstElementChild;"
+                      "const shadow=skin.attachShadow({mode:'open'});"
+                      "shadow.innerHTML='<media-container class=\"media-skin media-container video-skin\" data-preset=\"video\">"
+                      "<slot></slot><media-fullscreen-button role=\"button\" style=\"position:absolute;bottom:0;right:0;width:205px;height:90px\">"
+                      "<span style=\"display:block;width:100%;height:100%\"></span></media-fullscreen-button></media-container>';"
+                      "const icon=shadow.querySelector('span');let shown=false,leak=false;"
+                      "Object.assign(media,{paused:true,currentTime:7,duration:60,seekable:{length:0},muted:false,"
+                      "play(){this.paused=false;return Promise.resolve()},pause(){this.paused=true}});"
+                      "player.store={target:{media,container:shadow.firstChild},toggleControls(on){shown=on}};"
+                      "icon.onclick=()=>leak=true;"
+                      "function report(){const full=skin.clientWidth===innerWidth&&skin.clientHeight===innerHeight&&shown;"
+                      " const restored=skin.clientWidth===320&&skin.clientHeight===180&&!document.documentElement.style.overflow;"
+                      " const text=leak?'Leaked':[full?'Full':restored?'Small':'Other',media.currentTime,"
+                      " media.paused?'paused':'playing',media.muted?'muted':'audible'].join(' ');"
+                      " if(icon.textContent!==text)icon.textContent=text}"
+                      "setInterval(report,80);report()</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Small 7 paused audible"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Full 7 paused audible"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    [self press:XCUIRemoteButtonRight];
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue([app.buttons[@"Full 17 playing muted"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"Small 17 playing muted"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testVideoJS10SeekDoesNotTogglePlaybackOrEnterVideoMode {
+    self.continueAfterFailure = NO;
+    NSString *html = @"<!doctype html><div class='media-skin media-container video-skin' data-preset='video'>"
+                      "<video playsinline></video><div class='media-time-slider' style='position:fixed;inset:40% 10%'>"
+                      "<div class='media-time-slider-chapters' style='height:100%'></div></div></div>"
+                      "<button>Before seek</button><script>"
+                      "const label=document.querySelector('button'),v=document.querySelector('video');"
+                      "Object.defineProperties(v,{duration:{value:120},currentTime:{set(t){"
+                      " if(Math.abs(t-60)<5)label.textContent='Halfway'}}});"
+                      "document.querySelector('.media-skin').onclick=()=>label.textContent='Unwanted click';</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Before seek"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Halfway"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testVideoJS10NativeHLSReleasesOnlyThePreviousEpisode {
+    self.continueAfterFailure = NO;
+    // Keep the test offline. The host releases each source synchronously
+    // before WebKit starts loading, with a stale currentSrc like tvOS.
+    NSString *html = @"<!doctype html><video-player><media-container><hls-video></hls-video>"
+                      "<media-play-button role='button' style='position:fixed;inset:30%'>Play episode</media-play-button>"
+                      "</media-container></video-player><script>"
+                      "for(const k of ['MediaSource','ManagedMediaSource','WebKitMediaSource'])"
+                      " Object.defineProperty(window,k,{value:undefined});"
+                      "const p=document.querySelector('video-player'),h=p.querySelector('hls-video'),btn=p.querySelector('media-play-button');"
+                      "const v=document.createElement('video');v.preload='none';h.attachShadow({mode:'open'}).appendChild(v);"
+                      "p.store={target:{media:h,container:p.firstElementChild},toggleControls(){}};"
+                      "let episode=7,previous='';const url=()=>'https://media.invalid/'+episode+'.m3u8';"
+                      "Object.defineProperty(v,'currentSrc',{get:()=>previous});"
+                      "function update(){h.source={src:url()};h.dispatchEvent(new Event('sourcechange'))}"
+                      "h.paused=true;h.pause=()=>{};update();"
+                      "h.play=async()=>{update();const kept=v.getAttribute('src')===url();previous=url();episode++;update();"
+                      " btn.textContent=kept&&!v.hasAttribute('src')?'Released '+(episode-1):'Stale source'};"
+                      "btn.onclick=()=>btn.textContent='Extra toggle';</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Play episode"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Released 7"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Released 8"] waitForExistenceWithTimeout:3]);
+}
+
 - (void)testVideoFullScreenAndNativeFallback {
     self.continueAfterFailure = NO;
     // Report the actual video rectangle through WebKit accessibility. Simulate

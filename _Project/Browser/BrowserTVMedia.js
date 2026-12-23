@@ -1,31 +1,51 @@
 // Evaluated in the page by BrowserTVMedia. Only the command and numeric video ID
 // come from the app. Keep the actual media and its playback session in WebKit.
-function tvBroMedia(command, id, hit) {
-    // Intercept only the player's own fullscreen button. Its browser mode can
-    // leave tvOS in fullscreen state without showing a fullscreen player.
+function tvBroMedia(command, id, hit, x) {
+    // Browser fullscreen can leave tvOS in fullscreen state without showing
+    // a fullscreen player. Only intercept controls belonging to this media.
     let controlVideo;
-    if (command === 'expandButton') {
+    if (command === 'selectControl') {
         const youtube = hit?.closest('.ytp-fullscreen-button')?.closest('#movie_player.html5-video-player');
         if (youtube) {
             // YouTube can disable the browser Fullscreen API on tvOS.
             controlVideo = youtube.querySelector('video');
             if (!controlVideo) return '0';
-        } else {
+        } else if (hit?.closest('.dplayer,.video-js')) {
             const button = hit?.closest('.dplayer button.dplayer-full-icon, .dplayer button.dplayer-full-in-icon, .video-js .vjs-fullscreen-control');
             if (!button || button.disabled || button.matches('[aria-disabled="true"]')) return '0';
             const player = button.closest('.dplayer,.video-js');
             controlVideo = player.matches('.video-js') ? player.querySelector('video.vjs-tech') :
                 player.querySelector('video.dplayer-video-current') || player.querySelector('video');
             if (!controlVideo || controlVideo.closest('.dplayer,.video-js') !== player) return '0';
+        } else {
+            const modern = tvBroVideoJS10(hit);
+            if (!modern) return '0';
+            if (modern.control?.matches('media-time-slider,.media-time-slider')) {
+                return tvBroSeekVideoJS10(modern, x) ? 'inline' : '0';
+            }
+            // During failed MSE startup the skin can hide its Play button
+            // and leave only the HLS component's empty video surface.
+            if (modern.control?.matches('media-play-button,button.media-play-button') ||
+                (hit.localName === 'video' && hit.getRootNode().host === modern.video)) {
+                if (!tvBroPrepareVideoJSHLS(modern.video)) return '0';
+                // Attaching the native source can already start autoplay.
+                // A second toggle from the button would immediately pause it.
+                modern.video.play().catch(() => {});
+                return 'inline';
+            }
+            if (!modern.control) return '0';
+            controlVideo = modern.video;
         }
     }
     const key = Symbol.for('com.hhq365.tvbro.video');
     const state = window[key] || (window[key] = {ids: new WeakMap(), next: Date.now(), selected: 0});
-    if (command === 'playerControls') return state.presentation?.adapter ? '1' : '0';
+    if (command === 'playerControls') return state.presentation?.adapter || state.presentation?.show ? '1' : '0';
     const videos = [];
     function collect(doc) {
         if (!doc) return;
-        videos.push(...doc.querySelectorAll('video'));
+        for (const v of doc.querySelectorAll(tvBroVideoJSMedia)) {
+            if (v.localName === 'video' || tvBroVideoJS10(v)?.video === v) videos.push(v);
+        }
         for (const frame of doc.querySelectorAll('iframe,frame')) {
             try { collect(frame.contentDocument); } catch (_) { /* Cross-origin frame */ }
         }
@@ -38,7 +58,8 @@ function tvBroMedia(command, id, hit) {
     function bestVideo() {
         let best = null, score = -1;
         for (const v of videos) {
-            const r = v.getBoundingClientRect();
+            // Video.js media components use display:contents.
+            const r = (v.localName === 'video' ? v : tvBroVideoJS10(v)?.root || v).getBoundingClientRect();
             const area = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) *
                          Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
             const value = area + (playing(v) ? innerWidth * innerHeight + 1 : 0);
@@ -163,7 +184,8 @@ function tvBroMedia(command, id, hit) {
 
         // Cancel asynchronous fallback on Back, removal, tab navigation or a
         // second Up. Observe the ancestor chain, not every change on the page.
-        const player = playerFor(video);
+        const modern = tvBroVideoJS10(video);
+        const player = modern?.root || playerFor(video);
         const root = video.closest('.dplayer,.video-js');
         const layers = [];
         const observer = new MutationObserver(() => {
@@ -199,6 +221,12 @@ function tvBroMedia(command, id, hit) {
                 cleanup.push(adapter.exit);
                 return;
             }
+        }
+        if (modern) {
+            expand();
+            session.show = modern.show;
+            modern.show();
+            return;
         }
         if (inPage || root) {
             expand();
@@ -261,13 +289,20 @@ function tvBroMedia(command, id, hit) {
             if (active) active.close();
             state.selected = uid(video);
             for (const v of videos) if (v !== video && playing(v)) v.pause();
-            if (!playing(video)) video.play().catch(() => {});
+            if (!playing(video)) {
+                tvBroPrepareVideoJSHLS(video);
+                video.play().catch(() => {});
+            }
         }
+        if (command !== 'expand') active?.show?.();
         switch (command) {
             case 'toggle':
                 if (adapter?.control(command)) break;
                 if (playing(video)) video.pause();
-                else video.play().catch(() => {});
+                else {
+                    tvBroPrepareVideoJSHLS(video);
+                    video.play().catch(() => {});
+                }
                 break;
             case 'back': case 'forward': {
                 const ranges = video.seekable;

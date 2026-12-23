@@ -151,8 +151,9 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                  "return true;"
              "}"
              "const player = resolvedElement?.closest('.dplayer,.video-js');"
-             "if (player) {"
-                 "tvBroPagePlayer(player)?.show(x,y);"
+             "const adapter = player ? tvBroPagePlayer(player) : tvBroVideoJS10(resolvedElement);"
+             "if (adapter) {"
+                 "adapter.show(x,y);"
                  "interactiveElement = closestMatch(resolveElement(document,x,y),interactiveSelector);"
              "}"
              "return !!interactiveElement;", BrowserDOMInteractionService.pagePlayerScript];

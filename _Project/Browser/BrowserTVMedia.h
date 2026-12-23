@@ -13,7 +13,7 @@
 - (BOOL)hasVideoInWebView:(BrowserWebView *)webView;
 - (BOOL)usesPlayerControlsInWebView:(BrowserWebView *)webView;
 - (BOOL)expandVideoInWebView:(BrowserWebView *)webView;
-- (BOOL)expandVideoForControlAtPoint:(CGPoint)point inWebView:(BrowserWebView *)webView
+- (BOOL)handleVideoControlAtPoint:(CGPoint)point inWebView:(BrowserWebView *)webView
                      usingDOMService:(BrowserDOMInteractionService *)dom;
 - (void)exitFullscreenInWebView:(BrowserWebView *)webView;
 

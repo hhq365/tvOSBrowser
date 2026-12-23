@@ -45,8 +45,9 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 
 ## Full-screen video
 
-- On sites using Video.js (爱看机器人) or DPlayer (泥视频), move the pointer over the player and select its full-screen button. TV Bro uses Video.js full-window mode or DPlayer web full-screen mode to keep the site's controls and playback position. If the player cannot fill the screen, TV Bro expands it within the page.
-- For Video.js, you can also seek on the page by pointing at the progress bar and pressing **Select**. The clickable area includes the space immediately above and below the track within the control.
+- On sites using Video.js or DPlayer, move the pointer over the player and select its full-screen button. TV Bro uses Video.js 8 full-window mode or DPlayer web full-screen mode when available. For Video.js 10 HTML and React skins, TV Bro expands the player within the page, keeping the existing video and controls.
+- To seek in a Video.js video, point at the progress bar and press **Select**. Video.js 8 also accepts presses in the padding above and below the track.
+- If a Video.js 10 `hls-video` player stays blank on tvOS without Media Source Extensions, select its play button or video surface. TV Bro can use WebKit's native HLS support for a plain `.m3u8` source when the underlying video is still empty. The website keeps its own player version.
 - In full screen, **Select** toggles playback, **Left** and **Right** skip ten seconds, and **Down** toggles mute. **Back** restores the page and keeps paused videos paused.
 - **Full screen** in the bottom toolbar or **More** expands the current YouTube player. Elsewhere it expands the selected video, or chooses a playing video and then the largest visible one. The video stays in its original page with its current playback position and aspect ratio. On pages without a video this closes the toolbars.
 - For several videos, use **Page videos → select a video → Full screen on page**. This also works with `blob:` and Media Source Extensions when the video already plays in WebKit. TV Bro keeps the original player controls and subtitles where it can identify their container. Cross-origin frames and some custom players remain inaccessible.

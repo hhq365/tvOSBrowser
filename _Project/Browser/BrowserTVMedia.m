@@ -47,14 +47,17 @@
     return [[self run:@"expand" videoID:0 inWebView:webView] isEqualToString:@"1"];
 }
 
-- (BOOL)expandVideoForControlAtPoint:(CGPoint)point inWebView:(BrowserWebView *)webView
+- (BOOL)handleVideoControlAtPoint:(CGPoint)point inWebView:(BrowserWebView *)webView
                      usingDOMService:(BrowserDOMInteractionService *)dom {
     // Resolve the icon and its video in the same evaluation, including same-origin frames.
     NSString *source = self.mediaScript;
     if (!source.length) return NO;
-    NSString *body = [NSString stringWithFormat:@"return (%@)('expandButton', 0, resolvedElement);", source];
+    NSString *body = [NSString stringWithFormat:@"return (%@)('selectControl', 0, resolvedElement, x);", source];
     NSString *result = [dom evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:body];
-    return [result isEqualToString:@"1"];
+    if ([result isEqualToString:@"inline"]) return YES;
+    if (![result isEqualToString:@"1"]) return NO;
+    if (self.onVideoMode) self.onVideoMode();
+    return YES;
 }
 
 - (void)exitFullscreenInWebView:(BrowserWebView *)webView {

@@ -597,8 +597,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
         return;
     }
     CGPoint domPoint = [self browserDOMPointForCursor];
-    if ([self.media expandVideoForControlAtPoint:domPoint inWebView:self.webview usingDOMService:self.domInteractionService]) {
-        [self enterVideoMode];
+    if ([self.media handleVideoControlAtPoint:domPoint inWebView:self.webview usingDOMService:self.domInteractionService]) {
         return;
     }
     [self.pageActionCoordinator handlePageSelectionAtDOMPoint:domPoint webView:self.webview];
