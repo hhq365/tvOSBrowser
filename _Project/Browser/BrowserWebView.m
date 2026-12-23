@@ -516,7 +516,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         // A same-document Back can leave the original player in the list.
         // It may even finish buffering after WebKit resumes the browsing tab.
         "const listPath=/^\\/(?:$|results$|playlist$|feed(?:\\/|$)|@|channel\\/|c\\/|user\\/)/;"
-        "const preview='ytd-video-preview,#video-preview," BROWSER_YOUTUBE_CARD_SELECTOR "';"
+        "const preview='ytd-video-preview,#video-preview,yt-lockup-view-model," BROWSER_YOUTUBE_CARD_SELECTOR "';"
         "function pauseWatchMedia(media){"
             "if(!media.closest('#movie_player,ytd-miniplayer') || media.closest(preview))return;"
             "media.autoplay=false;media.pause();"
@@ -546,14 +546,22 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "if(attached){clearTimeout(timeout);expired=false;}"
             "if(!expired && !style.isConnected && document.documentElement)document.documentElement.append(style);"
         "}"
-        // The watch page can briefly contain the previous video during navigation.
-        // Only pass on a position YouTube has already restored for this video.
+        // On tvOS the watch page can receive the account's start position but
+        // never load media metadata. Only trust the current video's response.
+        "function configuredStart(response){"
+            "const details=response?.videoDetails,config=response?.playerConfig?.playbackStartConfig;"
+            "if(details?.videoId!==current || !config)return 0;"
+            "const value=config.startSeconds ?? config.startPosition?.streamTimeMillis;"
+            "if(typeof value!=='number' && !(typeof value==='string' && /^\\d+$/.test(value)))return 0;"
+            "const seconds=Math.floor(config.startSeconds==null ? value/1000 : Number(value));"
+            "return Number.isSafeInteger(seconds) && seconds>0 && seconds<Number(details.lengthSeconds) ? seconds : 0;"
+        "}"
         "function reveal(){clearTimeout(timeout);expired=true;style.remove();return 'page'}"
         "window[Symbol.for('com.hhq365.tvbro.watchPlayer')]=(expected,restore=false)=>{"
             "update();"
             "if(current!==expected)return 'wait';"
             "if(restore)return reveal();"
-            "const p=document.querySelector('#movie_player'),v=p?.querySelector('video');"
+            "const p=document.querySelector('#movie_player');"
             "const watch=p?.closest('ytd-watch-flexy[video-id]')||document.querySelector('ytd-watch-flexy[video-id]');"
             "if(watch && watch.getAttribute('video-id')!==current)return 'wait';"
             "if(!p?.getBoundingClientRect().width || p.closest(preview))return 'wait';"
@@ -561,12 +569,18 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "if([data?.video_id,details?.videoId].some(id=>id && id!==current))return 'wait';"
             "const status=response?.playabilityStatus?.status;"
             "if(status==='LOGIN_REQUIRED')return reveal();"
-            "if(v?.error || p.classList.contains('ytp-error') || p.classList.contains('ad-showing'))return 'embed';"
+            "const v=p.querySelector('video.html5-main-video') || p.querySelector('video');"
+            "const ad=p.matches('.ad-showing,.ad-interrupting');"
+            "const paused=!ad && p.getPlayerState?.()===2;"
+            "if(details?.isLive || data?.isLive || (!ad && (v?.duration===Infinity || v?.ended)))return {seconds:0,paused};"
+            "const start=configuredStart(response);"
+            "if(start)return {seconds:start,paused};"
+            // Never copy a clock from an ad or a failed decoder. A matching
+            // playbackStartConfig may still arrive during the next few polls.
+            "if(ad || v?.error || p.classList.contains('ytp-error'))return {seconds:0,atStart:true};"
             "if(!v || !(data?.video_id || details?.videoId) || v.readyState<1 || v.seeking)return 'wait';"
-            "const live=details?.isLive || data?.isLive || v.duration===Infinity;"
-            "const resumable=!live && !v.ended && Number.isFinite(v.currentTime);"
-            "const seconds=resumable ? Math.floor(v.currentTime) : 0;"
-            "return {seconds,atStart:resumable && seconds===0,paused:p.getPlayerState?.()===2};"
+            "const seconds=Number.isFinite(v.currentTime) ? Math.floor(v.currentTime) : 0;"
+            "return {seconds,atStart:seconds<3,paused};"
         "};"
         "window[Symbol.for('com.hhq365.tvbro.watchCover')]=update;"
         "addEventListener('popstate',()=>update());"
@@ -1403,12 +1417,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         completion(BrowserYouTubePlayerRequest(url, NSBundle.mainBundle.bundleIdentifier));
         return;
     }
-    // Metadata can be ready at zero just before YouTube restores the playhead.
-    // Allow three extra polls within the original deadline unless the link
-    // specifies a start time, including zero.
+    // A newly playing video can advance a second or two before YouTube
+    // restores the playhead. Keep the same overall startup deadline.
     self.youTubePlayerCheck = [NSObject new];
     [self checkYouTubePlayer:videoID until:CACurrentMediaTime() + 3
-                 zeroRetries:explicitStart < 0 ? 3 : 0 completion:completion];
+                 zeroRetries:explicitStart < 0 ? 6 : 0 completion:completion];
 }
 
 - (void)checkYouTubeEmbedWithCompletion:(void (^)(BOOL, BOOL))completion {
