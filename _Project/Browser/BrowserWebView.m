@@ -513,14 +513,24 @@ static void BrowserInstallUserScript(id userContentController, NSString *source,
 static NSString *BrowserYouTubeWatchCoverScript(void) {
     return @"(()=>{"
         "if(!['https://www.youtube.com','https://youtube.com','https://m.youtube.com'].includes(location.origin))return;"
-        "const style=document.createElement('style');"
-        "style.textContent='#movie_player{opacity:0!important;pointer-events:none!important;transition:none!important}"
-                           "#player-api,#player-container-inner,#player-container-id,ytd-player{background-color:black!important}';"
+        "const style=document.createElement('style'),leaving=document.createElement('style');"
+        "const hidden='{opacity:0!important;pointer-events:none!important;transition:none!important}';"
+        // YouTube mounts the desktop player outside the watch layout first.
+        // Its initial box and black backdrop can both move when columns appear.
+        "const temporary='body>#player>#player-wrap';"
+        "style.textContent='#movie_player,'+temporary+hidden+"
+            "'#player-api,#player-container-inner,#player-container-id,ytd-player{background-color:black!important}';"
         "let current,timeout,returnedList,expired=false,attempted=false;"
         // A same-document Back can leave the original player in the list.
         // It may even finish buffering after WebKit resumes the browsing tab.
         "const listPath=/^\\/(?:$|results$|playlist$|feed(?:\\/|$)|@|channel\\/|c\\/|user\\/)/;"
         "const preview='ytd-video-preview,#video-preview,yt-lockup-view-model," BROWSER_YOUTUBE_CARD_SELECTOR "';"
+        "const excluded='ytd-miniplayer,'+preview;"
+        "const watchRoot=id=>document.querySelector('ytd-watch-flexy[video-id='+CSS.escape(id)+']');"
+        // The URL changes before the old watch tree disappears. Cover that
+        // tree through its last paint, including a replacement or mini player.
+        "leaving.textContent=':is(ytd-watch-flexy #movie_player,ytd-watch-flexy #player-container-inner,"
+            "ytd-watch-flexy ytd-player,ytd-miniplayer,#player-container-id,'+temporary+'):not(:is('+preview+') *)'+hidden;"
         // The watch player can start while we wait for the account's resume
         // position. Silence it without pausing it or changing YouTube's clock.
         "const silenced=new Set();"
@@ -554,9 +564,11 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         "function update(attached=false){"
             "const url=new URL(location.href),ids=url.searchParams.getAll('v');"
             "const id=!url.username && !url.password && url.pathname==='/watch' && ids.length===1 && /^[a-zA-Z0-9_-]{11}$/.test(ids[0]) ? ids[0] : null;"
-            "if(returnedList!==url.pathname)returnedList=null;"
+            "if(returnedList && returnedList!==url.pathname){returnedList=null;leaving.remove()}"
             "if(id!==current){"
-                "if(current && !id && listPath.test(url.pathname))returnedList=url.pathname;"
+                "if(current && !id && listPath.test(url.pathname)){"
+                    "returnedList=url.pathname;document.documentElement?.append(leaving);"
+                "}"
                 "clearTimeout(timeout);current=id;expired=false;attempted=false;"
                 "if(!id){if(returnedList)stopWatch();uncover();return;}"
                 // If no player can take over, leave the original page usable.
@@ -569,6 +581,25 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
                 "document.querySelectorAll('#movie_player video,#movie_player audio').forEach(silence);"
             "}"
         "}"
+        // Probe the actual watch slot independently of the playback clock.
+        // The temporary player may already have the correct resume position.
+        "window[Symbol.for('com.hhq365.tvbro.watchFrame')]=expected=>{"
+            "if(attempted&&expired)return 'expired';"
+            "if(returnedList || (location.pathname==='/watch' && current!==expected))return null;"
+            "const scope=watchRoot(expected)||document;"
+            "for(const selector of ['#movie_player','#player-container-inner','#player-container-id']){"
+                "for(const p of scope.querySelectorAll(selector)){"
+                    "if(p.closest(temporary+','+excluded))continue;"
+                    "const owner=p.closest('ytd-watch-flexy[video-id]');"
+                    "if(owner && owner.getAttribute('video-id')!==expected)continue;"
+                    "const r=p.getBoundingClientRect();"
+                    "if(r.width<100 || r.height<60 || (r.width>=innerWidth-1 && r.height>=innerHeight-1))continue;"
+                    "const masthead=document.querySelector('#masthead-container,ytm-mobile-topbar-renderer');"
+                    "return [r.left+scrollX,r.top+scrollY,r.width,r.height,innerWidth,masthead?.getBoundingClientRect().bottom||0];"
+                "}"
+            "}"
+            "return null;"
+        "};"
         // On tvOS the watch page can receive the account's start position but
         // never load media metadata. Only trust the current video's response.
         // Keep an incomplete or invalid position distinct from a zero start.
@@ -592,12 +623,16 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
                 "attempted=true;expired=false;clearTimeout(timeout);timeout=setTimeout(reveal,10000);update();"
             "}"
             "if(expired)return 'page';"
-            "const p=document.querySelector('#movie_player');"
-            "const watch=p?.closest('ytd-watch-flexy[video-id]')||document.querySelector('ytd-watch-flexy[video-id]');"
-            "if(watch && watch.getAttribute('video-id')!==current)return 'wait';"
-            "if(!p?.getBoundingClientRect().width || p.closest(preview))return 'wait';"
+            "const watch=watchRoot(current);"
+            "const findPlayer=root=>[...root.querySelectorAll('#movie_player')].find(p=>!p.closest(excluded));"
+            "const p=(watch && findPlayer(watch)) || findPlayer(document);"
+            "if(!p?.getBoundingClientRect().width)return 'wait';"
+            "const owner=p.closest('ytd-watch-flexy[video-id]');"
+            "if(owner && owner.getAttribute('video-id')!==current)return 'wait';"
             "const response=p.getPlayerResponse?.(),details=response?.videoDetails,data=p.getVideoData?.();"
-            "if([data?.video_id,details?.videoId].some(id=>id && id!==current))return 'wait';"
+            "const ids=[data?.video_id,details?.videoId];"
+            "if(ids.some(id=>id && id!==current))return 'wait';"
+            "if(!watch && !ids.includes(current) && document.querySelector('ytd-watch-flexy[video-id]'))return 'wait';"
             "const status=response?.playabilityStatus?.status;"
             "if(status==='LOGIN_REQUIRED')return reveal();"
             "const v=p.querySelector('video.html5-main-video') || p.querySelector('video');"
