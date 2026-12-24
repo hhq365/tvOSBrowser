@@ -73,7 +73,7 @@ The foreground embed gets a private playback address on the device. TV Bro updat
 
 If YouTube starts sending fragments at a resume point, TV Bro uses the requested time to keep those fragments in memory while the decoder loads metadata. After a seek or quality change, TV Bro checks both tracks before starting HLS. If the first batch is small, playback can start with MP4 while HLS prepares. At normal speed a muted standby decoder can take over when its position agrees within 33 milliseconds.
 
-If HLS stalls, TV Bro can continue with MP4 at the current position and try HLS once more. When the visible decoder needs to reload, TV Bro can briefly hold the last frame on screen until the next frame is ready. Seeking outside the active window, changing quality or waiting for missing audio or video can still interrupt playback. A decoder failure can trigger a retry with H.264 and then YouTube’s standard playback.
+If HLS stalls, TV Bro can continue with MP4 at the current position and try HLS once more. When the visible decoder needs to reload, TV Bro can briefly hold the last frame on screen until the next frame is ready. Seeking outside the active window, changing quality or waiting for missing audio or video can still interrupt playback. A decoder failure can trigger a retry with H.264 and then YouTube’s standard playback. Each retry reuses the app’s original embed request and passes the current position when available. The retry does not save a watch position locally.
 
 WebKit manages sign-in cookies for tabs and the main player. TV Bro discards its old cookie backup on upgrade. You may need to sign in again if your previous session depended on that backup.
 

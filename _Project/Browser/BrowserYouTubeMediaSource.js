@@ -505,7 +505,15 @@
         // Keep the H.264 quality choices if an advertised decoder fails at
         // runtime. A fragment makes each retry one-shot and local to this view.
         const retryAVC = !avcOnly && source?.sourceBuffers.some(b => advanced.test(b.codec));
-        history.replaceState(history.state, '', retryAVC ? '#tvbro-avc' : '#tvbro-standard');
+        const retry = new URL(location.href);
+        retry.hash = retryAVC ? 'tvbro-avc' : 'tvbro-standard';
+        const time = Math.floor(source?.pending ?? source?.video?.currentTime);
+        if (Number.isSafeInteger(time) && !source.video?.closest('.ad-showing,.ad-interrupting')) {
+            if (time > 0) retry.searchParams.set('start', time);
+            // Zero before metadata means the initial resume time still applies.
+            else if (time === 0 && source.pendingSeek) retry.searchParams.delete('start');
+        }
+        history.replaceState(history.state, '', retry);
         location.reload();
     }
 

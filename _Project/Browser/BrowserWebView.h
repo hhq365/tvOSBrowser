@@ -29,6 +29,8 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 @property (nullable, nonatomic, weak) id<BrowserWebViewDelegate> delegate;
 @property (nullable, nonatomic, weak) BrowserYouTubePlayerView *youTubePlayer;
 @property (nullable, nonatomic, readonly, strong) NSURLRequest *request;
+// The app-issued embed request, including the active codec retry and Referer.
+@property (nullable, nonatomic, readonly, copy) NSURLRequest *embedRequest;
 // The committed top-level page, including same-document history changes.
 @property (nullable, nonatomic, readonly, copy) NSURL *pageURL;
 @property (nullable, nonatomic, readonly, strong) UIScrollView *scrollView;

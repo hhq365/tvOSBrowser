@@ -77,6 +77,36 @@
     }
 }
 
+- (void)testYouTubeCodecRetryPreservesAppRefererAndOnlyChangesTimeAndMode {
+    NSURL *link = [NSURL URLWithString:@"https://youtu.be/d1cjv4So_Ys?t=12"];
+    NSURLRequest *original = BrowserYouTubePlayerRequest(link, @"com.example.tvbro");
+    NSString *base = @"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1";
+    NSURL *avc = [NSURL URLWithString:[base stringByAppendingString:@"&start=137#tvbro-avc"]];
+    NSURL *standard = [NSURL URLWithString:[base stringByAppendingString:@"&start=138#tvbro-standard"]];
+    NSURLRequest *first = BrowserYouTubeRetryRequest(original, avc);
+    XCTAssertEqualObjects(first.URL, avc);
+    XCTAssertEqualObjects([first valueForHTTPHeaderField:@"Referer"], @"https://com.example.tvbro");
+    NSURLRequest *second = BrowserYouTubeRetryRequest(first, standard);
+    XCTAssertEqualObjects(second.URL, standard);
+    XCTAssertEqualObjects([second valueForHTTPHeaderField:@"Referer"], @"https://com.example.tvbro");
+    XCTAssertNil(BrowserYouTubeRetryRequest(first, avc));
+    XCTAssertNil(BrowserYouTubeRetryRequest(second, avc));
+    XCTAssertNil(BrowserYouTubeRetryRequest(original, original.URL));
+    NSURL *beginning = [NSURL URLWithString:[base stringByAppendingString:@"#tvbro-avc"]];
+    XCTAssertEqualObjects(BrowserYouTubeRetryRequest(original, beginning).URL, beginning);
+    for (NSString *suffix in @[@"&start=10&start=20#tvbro-avc", @"&start=-1#tvbro-avc", @"&other=1#tvbro-avc",
+                                @"#unknown"]) {
+        XCTAssertNil(BrowserYouTubeRetryRequest(original, [NSURL URLWithString:[base stringByAppendingString:suffix]]));
+    }
+    for (NSString *part in @[@"www.youtube.com", @"d1cjv4So_Ys"]) {
+        NSString *changed = [avc.absoluteString stringByReplacingOccurrencesOfString:part withString:@"example.org"];
+        XCTAssertNil(BrowserYouTubeRetryRequest(original, [NSURL URLWithString:changed]));
+    }
+    NSURLRequest *preview = BrowserYouTubePreviewRequest(link, @"com.example.tvbro");
+    NSURL *retryPreview = [NSURL URLWithString:[preview.URL.absoluteString stringByAppendingString:@"#tvbro-avc"]];
+    XCTAssertNil(BrowserYouTubeRetryRequest(preview, retryPreview));
+}
+
 - (void)testYouTubePreviewIsMutedAndIgnoresWatchParameters {
     NSURL *url = [NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys&t=1m&start=42&list=example&mute=0&controls=1"];
     NSURLRequest *preview = BrowserYouTubePreviewRequest(url, @"com.Example.TVBro");
