@@ -690,6 +690,16 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     "})();";
 }
 
+// Each failure has its own identity, even if a later visit uses the same URL.
+@interface BrowserPageRecovery : NSObject
+@property (nonatomic, copy) NSURLRequest *request;
+@property (nonatomic) BOOL retryRequest;
+@property (nonatomic) BOOL waiting;
+@end
+
+@implementation BrowserPageRecovery
+@end
+
 @interface BrowserWebView ()
 
 @property (nullable, nonatomic, strong) id runtimeWebView;
@@ -712,9 +722,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nullable, nonatomic) NSURL *fittedPageURL;
 @property (nullable, nonatomic, readwrite, copy) NSURL *pageURL;
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
-@property (nonatomic, copy) NSURL *pendingRecoveryURL;
+@property (nonatomic, weak) id activeNavigation;
+@property (nonatomic) BrowserPageRecovery *pendingRecovery;
 @property (nonatomic, copy) NSURL *lastRecoveryURL;
 @property (nonatomic) NSTimeInterval lastRecoveryTime;
+@property (nonatomic) NSUInteger recoveryAttempts;
 @property (nonatomic) NSObject *emptyPageCheck;
 @property (nonatomic) NSObject *youTubePlayerCheck;
 @property (nonatomic, copy) NSString *requestedYouTubeVideoID;
@@ -1026,7 +1038,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (request == nil || self.runtimeWebView == nil) {
         return;
     }
-    self.pendingRecoveryURL = nil;
+    self.pendingRecovery = nil;
     if (self.embeddedPlayback) {
         self.userStartedEmbed = NO;
         self.embedRequest = request;
@@ -1044,7 +1056,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)stopLoading {
-    self.pendingRecoveryURL = nil;
+    self.pendingRecovery = nil;
+    self.activeNavigation = nil;
+    [self.scrollHistory dismissListSnapshot];
     self.pendingRequest = nil;
     SEL stop = NSSelectorFromString(@"stopLoading");
     if ([self.runtimeWebView respondsToSelector:stop]) {
@@ -1053,7 +1067,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)reload {
-    self.pendingRecoveryURL = nil;
+    self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
     // Before the first commit WKWebView can have no reloadable entry, or
     // still point at the list the user was leaving for a watch page.
@@ -1067,7 +1081,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)goBack {
-    self.pendingRecoveryURL = nil;
+    self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
     SEL selector = NSSelectorFromString(@"goBack");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
@@ -1077,7 +1091,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)goForward {
-    self.pendingRecoveryURL = nil;
+    self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
     SEL selector = NSSelectorFromString(@"goForward");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
@@ -1148,6 +1162,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)pauseAllMediaPlayback {
+    [self.scrollHistory dismissListSnapshot];
     self.userStartedEmbed = NO;
     [self cancelYouTubePlaybackRequest];
     [self.youTubePlayer suspend];
@@ -1725,12 +1740,13 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    self.activeNavigation = navigation;
     self.emptyPageCheck = nil;
     [self cancelYouTubePreview];
     [self.scrollHistory navigationStarted];
     self.youTubePlayerCheck = nil;
     self.restrictedYouTubeVideoID = nil;
-    self.pendingRecoveryURL = nil;
+    self.pendingRecovery = nil;
     self.loading = YES;
     self.pageURL = nil;
     self.title = nil;
@@ -1748,6 +1764,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didFinishNavigation:(id)navigation {
+    self.activeNavigation = nil;
+    self.pendingRecovery = nil;
     self.loading = NO;
     [self publishPageURL];
     [self refreshPageTitle];
@@ -1766,6 +1784,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error {
+    if ([self deferFailedListRequest:error navigation:navigation]) return;
+    [self.scrollHistory dismissListSnapshot];
     [self cancelYouTubePlaybackRequest];
     self.loading = NO;
     if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
@@ -1774,6 +1794,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error {
+    if ([self deferFailedListRequest:error navigation:navigation]) return;
+    [self.scrollHistory dismissListSnapshot];
     [self cancelYouTubePlaybackRequest];
     self.loading = NO;
     [self updateContentFilteringForURL:self.currentURL];
@@ -1800,7 +1822,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         else [self.scrollHistory cancelRestoration];
         // A pushState watch URL can differ from the last network request.
         if (![self.lastRequest.URL isEqual:url]) self.lastRequest = [NSURLRequest requestWithURL:url];
-        self.pendingRecoveryURL = url;
+        [self prepareYouTubeRecoveryForRequest:self.lastRequest networkFailure:NO];
     }
     // Invalidate asynchronous player checks before any foreground callbacks.
     // Embedded players have their own retry policy and must keep their Referer.
@@ -1810,14 +1832,86 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     }
 }
 
-// Only the foreground tab may recover. A slow continuation request alone must
-// never cause a reload or discard the user's place in an infinite list.
+- (BOOL)waitingForListRecovery {
+    // Once the retry starts, the saved row still belongs to the old document
+    // until WebKit commits its replacement, even if the snapshot times out.
+    if (self.loading && self.scrollHistory.awaitingListDocument) return YES;
+    return self.pendingRecovery && BrowserYouTubeIsListURL(self.pendingRecovery.request.URL);
+}
+
+- (NSUInteger)recentAttemptsForURL:(NSURL *)url {
+    if (![url isEqual:self.lastRecoveryURL] || NSProcessInfo.processInfo.systemUptime - self.lastRecoveryTime >= 60) return 0;
+    return self.recoveryAttempts;
+}
+
+// Subresource and continuation requests belong to the live document. Only
+// replay a failed main-frame GET with the original URL and headers.
+- (BOOL)deferFailedListRequest:(NSError *)error navigation:(id)navigation {
+    if (self.embeddedPlayback || !self.loading || ![error.domain isEqual:NSURLErrorDomain]) return NO;
+    switch (error.code) {
+        case NSURLErrorTimedOut:
+        case NSURLErrorNetworkConnectionLost:
+        case NSURLErrorNotConnectedToInternet:
+        case NSURLErrorCannotFindHost:
+        case NSURLErrorCannotConnectToHost:
+        case NSURLErrorDNSLookupFailed:
+            break;
+        default:
+            return NO;
+    }
+    NSURLRequest *request = self.lastRequest;
+    NSURL *url = request.URL;
+    NSURL *failed = error.userInfo[NSURLErrorFailingURLErrorKey];
+    if (!failed && [error.userInfo[NSURLErrorFailingURLStringErrorKey] isKindOfClass:NSString.class]) {
+        failed = [NSURL URLWithString:error.userInfo[NSURLErrorFailingURLStringErrorKey]];
+    }
+    if (![request.HTTPMethod isEqual:@"GET"] || !BrowserYouTubeIsListURL(url) ||
+        ![url isEqual:failed] || (self.pageURL && ![url isEqual:self.pageURL])) return NO;
+    // A stopped or superseded navigation can still fail after another visit
+    // to exactly the same URL. It must not interrupt the newer load.
+    if (navigation != self.activeNavigation) return YES;
+    [self.scrollHistory preserveListPositionForRecovery];
+    self.emptyPageCheck = nil;
+    self.loading = NO;
+    self.pageURL = nil;
+    [self prepareYouTubeRecoveryForRequest:request networkFailure:YES];
+    return YES;
+}
+
+- (void)prepareYouTubeRecoveryForRequest:(NSURLRequest *)request networkFailure:(BOOL)networkFailure {
+    BrowserPageRecovery *recovery = [BrowserPageRecovery new];
+    recovery.request = request;
+    recovery.retryRequest = networkFailure;
+    self.pendingRecovery = recovery;
+    NSUInteger attempts = [self recentAttemptsForURL:request.URL];
+    if (!BrowserYouTubeIsListURL(request.URL) || (!networkFailure && !attempts)) return;
+
+    // A lost process must rebuild the document. Leave the first recovery
+    // immediate, then back off instead of repeatedly restarting WebKit.
+    NSUInteger step = networkFailure ? attempts : attempts - 1;
+    NSTimeInterval delay = step < 5 ? (1 << step) : 30;
+    recovery.waiting = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        BrowserWebView *page = weakSelf;
+        if (page.pendingRecovery != recovery) return;
+        recovery.waiting = NO;
+        [page recoverYouTubePageIfNeeded];
+    });
+}
+
+// A staged background tab can still have a window. Check the owner again
+// when a delay expires and leave the request pending until the tab returns.
 - (void)recoverYouTubePageIfNeeded {
-    NSURL *url = self.pendingRecoveryURL;
-    if (!url) return;
-    self.pendingRecoveryURL = nil;
-    if (self.loading || ![url isEqual:self.lastRequest.URL] || self.pageURL) return;
-    [self retryYouTubePage:url];
+    BrowserPageRecovery *recovery = self.pendingRecovery;
+    if (!recovery || recovery.waiting) return;
+    if ([self.delegate respondsToSelector:@selector(webViewMayRecoverYouTubePage:)] &&
+        ![self.delegate webViewMayRecoverYouTubePage:self]) return;
+    self.pendingRecovery = nil;
+    NSURL *url = recovery.request.URL;
+    if (self.loading || self.pageURL || ![url isEqual:self.lastRequest.URL] ||
+        !BrowserCanRetryYouTubePage(url, self.lastRequest)) return;
+    [self retryYouTubePage:url failedRequest:recovery.retryRequest ? recovery.request : nil];
 }
 
 // Some failed loads finish normally but leave an empty document. Check just
@@ -1848,15 +1942,16 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                 BrowserWebView *view = weakSelf;
                 if (view.emptyPageCheck != token || ![empty isEqual:@YES] || !stillActive() ||
                     view.isLoading || view.youTubePlayer) return;
-                if (confirming) [view retryYouTubePage:view.pageURL];
+                if (confirming) [view retryYouTubePage:view.pageURL failedRequest:nil];
                 else [view checkEmptyPage:token whileActive:stillActive confirming:YES];
             }];
     });
 }
 
-- (void)retryYouTubePage:(NSURL *)url {
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if ([url isEqual:self.lastRecoveryURL] && now - self.lastRecoveryTime < 60) {
+- (void)retryYouTubePage:(NSURL *)url failedRequest:(NSURLRequest *)request {
+    NSUInteger attempts = [self recentAttemptsForURL:url];
+    if (attempts && !BrowserYouTubeIsListURL(url)) {
+        [self.scrollHistory dismissListSnapshot];
         if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
             NSError *error = [NSError errorWithDomain:BrowserContentProcessErrorDomain code:1 userInfo:@{
                 NSLocalizedDescriptionKey: @"YouTube stopped responding again. Reload this page?"
@@ -1866,8 +1961,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         return;
     }
     self.lastRecoveryURL = url;
-    self.lastRecoveryTime = now;
-    [self reload];
+    self.lastRecoveryTime = NSProcessInfo.processInfo.systemUptime;
+    self.recoveryAttempts = attempts + 1;
+    if (request) [self loadRequest:request];
+    else [self reload];
 }
 
 - (NSURLRequest *)requestFromNavigationAction:(id)navigationAction {
@@ -1967,6 +2064,14 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
     }
     if (shouldAllow && isMainFrameRequest && request != nil) {
+        self.pendingRecovery = nil;
+        // A real reload of the same scrolled list can also come from the
+        // site. Ordinary continuation requests never enter this path.
+        if (navigationType == 3 && [self.pageURL isEqual:request.URL] &&
+            BrowserYouTubeIsListURL(request.URL) && [request.HTTPMethod isEqual:@"GET"] &&
+            self.scrollView.contentOffset.y > 0) {
+            [self.scrollHistory preserveListPositionForRecovery];
+        }
         [self.scrollHistory savePosition];
         self.lastRequest = request;
         // Also covers link clicks and WebKit back/forward navigations.

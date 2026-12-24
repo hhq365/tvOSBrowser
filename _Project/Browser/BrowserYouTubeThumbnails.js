@@ -12,7 +12,7 @@
     const cards = 'ytd-rich-item-renderer,ytd-video-renderer,ytd-playlist-video-renderer,ytm-video-with-context-renderer,yt-lockup-view-model';
     const waiting = new WeakMap();
     const visible = new Map();
-    let active = 0, idleTimer = 0, dwellTimer = 0;
+    let active = 0, idleTimer = 0, dwellTimer = 0, releaseTimer = 0;
 
     function load(img, url) {
         active++;
@@ -77,25 +77,37 @@
         src.set.call(this, url);
     }
 
-    // Only intercept assignments during list scrolling. Leave the initial page,
-    // player, avatars, and images that already have a source alone.
+    // A continuation often arrives after scrolling stops at the last row.
+    // Load visible cards promptly, but keep late offscreen images deferred.
     function restore() {
-        idleTimer = 0;
+        releaseTimer = 0;
         if (Object.getOwnPropertyDescriptor(proto, 'src')?.set === setThumbnail) {
             Object.defineProperty(proto, 'src', src);
         }
+    }
+    function settled() {
+        idleTimer = 0;
+        releaseTimer = setTimeout(restore, 2200);
         drain();
     }
     // A same-document Back can reveal the previous grid without a scroll.
-    addEventListener('yt-navigate-finish', drain);
+    addEventListener('yt-navigate-finish', () => {
+        if (listPath.test(location.pathname)) return drain();
+        clearTimeout(idleTimer);
+        clearTimeout(releaseTimer);
+        idleTimer = 0;
+        restore();
+    });
     addEventListener('scroll', () => {
-        if (!idleTimer) {
-            if (!listPath.test(location.pathname)) return;
+        if (!listPath.test(location.pathname)) return;
+        if (!idleTimer && !releaseTimer) {
             const current = Object.getOwnPropertyDescriptor(proto, 'src');
             if (!current?.configurable || current.set !== src.set) return;
             Object.defineProperty(proto, 'src', {...src, set: setThumbnail});
         }
+        clearTimeout(releaseTimer);
+        releaseTimer = 0;
         clearTimeout(idleTimer);
-        idleTimer = setTimeout(restore, 300);
+        idleTimer = setTimeout(settled, 300);
     }, {passive: true});
 })();
