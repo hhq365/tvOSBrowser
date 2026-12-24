@@ -2,6 +2,60 @@
 (() => {
     if (location.origin !== 'https://www.youtube.com' || !location.pathname.startsWith('/embed/')) return;
 
+    // Read the foreground element's absolute video time, including the MP4
+    // adapter's offset. The hidden watch player and ads have separate clocks.
+    const id = location.pathname.slice('/embed/'.length);
+    const params = new URL(location.href).searchParams;
+    const start = Number(params.get('start'));
+    // A newly created, cued player can also ignore its start on the first Play.
+    let suspendedAt = params.get('autoplay') === '0' && Number.isSafeInteger(start) && start > 0 ? start : 0;
+    let soughtToStart = false;
+    function content() {
+        const p = document.getElementById('movie_player');
+        const v = p?.querySelector('video.html5-main-video') || p?.querySelector('video');
+        if (!v || p.matches('.ad-showing,.ad-interrupting,.ytp-error')) return;
+        const data = p.getVideoData?.(), details = p.getPlayerResponse?.()?.videoDetails;
+        if ([data?.video_id, details?.videoId].some(value => value && value !== id) ||
+            data?.isLive || details?.isLive || v.duration === Infinity) return;
+        return { p, v };
+    }
+
+    window[Symbol.for('com.hhq365.tvbro.position')] = (expected, suspend, previous) => {
+        if (expected !== id || location.pathname !== '/embed/' + id) return;
+        const video = content();
+        if (!video) return;
+        const { p, v } = video;
+        if (v.ended || p.getPlayerState?.() === 0) {
+            suspendedAt = 0;
+            return 0;
+        }
+        const duration = v.duration || p.getDuration?.(), time = v.currentTime;
+        if (soughtToStart && (v.seeking || time < 1)) return 0;
+        const valid = !v.error && !v.seeking && v.readyState >= 2 &&
+            Number.isFinite(duration) && time >= 1 && time < duration;
+        // A decoder reset to zero must not erase a previously confirmed pause.
+        if (valid) soughtToStart = false;
+        if (suspend) suspendedAt = valid ? Math.floor(time) : previous;
+        return valid ? Math.floor(time) : undefined;
+    };
+    // The adapter can need a new decoder before we see another playing event.
+    window[Symbol.for('com.hhq365.tvbro.suspendedTime')] = v =>
+        suspendedAt && v && v === content()?.v ? suspendedAt : 0;
+
+    // A surviving WebView may have lost its network stream. Wait for Play,
+    // and seek only if that same video actually restarted at zero.
+    document.addEventListener('playing', ({target}) => {
+        if (!suspendedAt) return;
+        const video = content();
+        if (!video || video.v !== target || target.seeking) return;
+        const seconds = suspendedAt;
+        suspendedAt = 0;
+        if (target.currentTime < 1 && seconds < (target.duration || video.p.getDuration?.())) {
+            if (video.p.seekTo) video.p.seekTo(seconds, true);
+            else target.currentTime = seconds;
+        }
+    }, true);
+
     // Replace the gear with a thin cross. Keep the same 48px pointer target
     // as the adjacent controls and retain YouTube's localized close action.
     document.addEventListener('DOMContentLoaded', () => {
@@ -73,8 +127,12 @@
         const slider = hit?.closest('.ytp-progress-bar,.ytPlayerProgressBarDragContainer');
         if (slider) {
             const r = slider.getBoundingClientRect(), duration = player.getDuration?.();
-            if (r.width && Number.isFinite(duration) && duration > 0 && !player.classList.contains('ad-showing'))
-                player.seekTo?.(Math.max(0, Math.min(1, (x - r.x) / r.width)) * duration, true);
+            if (r.width && Number.isFinite(duration) && duration > 0 && !player.classList.contains('ad-showing')) {
+                const time = Math.max(0, Math.min(1, (x - r.x) / r.width)) * duration;
+                suspendedAt = 0;
+                soughtToStart = time < 1;
+                player.seekTo?.(time, true);
+            }
             return 'handled';
         }
         const target = hit?.closest(button);

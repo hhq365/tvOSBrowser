@@ -7,6 +7,7 @@
 @property (nonatomic, copy) NSString *previousURL;
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *URLString;
+@property (nonatomic, copy) NSDictionary *youTubeResume;
 @property (nonatomic, strong) UIImage *snapshotImage;
 @property (nonatomic, readonly) UIImage *siteIcon;
 @property (nonatomic) CGPoint savedScrollOffset;

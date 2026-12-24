@@ -1048,6 +1048,11 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     }
 }
 
+- (void)webViewDidSuspendYouTubePlayback:(BrowserWebView *)webView {
+    // The final asynchronous sample can arrive after willResignActive saved the session.
+    if ([self.tabCoordinator tabForWebView:webView]) [self.tabCoordinator persistSession];
+}
+
 - (void)webViewDidLoseContentProcess:(BrowserWebView *)webView {
     if (webView == self.videoWebView) [self exitVideoMode];
     [webView.youTubePlayer removeFromSuperview];

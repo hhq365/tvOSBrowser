@@ -113,6 +113,36 @@ static inline NSString * _Nullable BrowserYouTubeVideoID(NSURL * _Nullable url, 
     return BrowserYouTubeParseVideo(url, 0, startSeconds);
 }
 
+// Only the current watch page in this tab owns a position. Keep an explicit
+// link start (including zero) distinct from a new, untimed visit.
+static inline NSDictionary * _Nullable BrowserYouTubeResumeRecord(NSURL * _Nullable url, NSInteger seconds) {
+    if (seconds <= 0 || seconds > INT32_MAX || ![url.path isEqual:@"/watch"]) return nil;
+    NSInteger start = -1;
+    NSString *video = BrowserYouTubeParseVideo(url, -1, &start);
+    return video ? @{@"video": video, @"linkStart": @(start), @"seconds": @(seconds)} : nil;
+}
+
+static inline NSInteger BrowserYouTubeResumeSeconds(NSDictionary * _Nullable record, NSURL * _Nullable url) {
+    if (![record isKindOfClass:NSDictionary.class] || ![record[@"seconds"] isKindOfClass:NSNumber.class]) return 0;
+    NSInteger seconds = [record[@"seconds"] integerValue];
+    return [record isEqual:BrowserYouTubeResumeRecord(url, seconds)] ? seconds : 0;
+}
+
+// Keep the app Referer and any codec fallback marker on a paused retry.
+static inline NSURLRequest * _Nonnull BrowserYouTubePausedRequest(NSURLRequest * _Nonnull request, NSInteger seconds) {
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO];
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSURLQueryItem *item in parts.queryItems) {
+        if ([item.name isEqual:@"start"] && seconds > 0) continue;
+        [items addObject:[item.name isEqual:@"autoplay"] ? [NSURLQueryItem queryItemWithName:@"autoplay" value:@"0"] : item];
+    }
+    if (seconds > 0) [items addObject:[NSURLQueryItem queryItemWithName:@"start" value:@(seconds).stringValue]];
+    parts.queryItems = items;
+    NSMutableURLRequest *paused = request.mutableCopy;
+    paused.URL = parts.URL;
+    return paused;
+}
+
 static inline NSURLRequest * _Nullable BrowserYouTubeEmbedRequest(NSURL * _Nullable url,
                                                                  NSString * _Nullable bundleID, BOOL preview,
                                                                  NSInteger resumeSeconds, BOOL autoplay) {
@@ -140,7 +170,8 @@ static inline NSURLRequest * _Nullable BrowserYouTubePreviewRequest(NSURL * _Nul
 
 // WebKit replaces the app Referer with the embed's own URL on location.reload().
 // Reissue only the same foreground embed, allowing a new playback time and
-// the adapter's one-shot fallback marker. Never copy headers to a new target.
+// the adapter's one-shot fallback marker. A suspended player may turn off
+// autoplay, never enable it. Never copy headers to a new target.
 static inline NSURLRequest * _Nullable BrowserYouTubeRetryRequest(NSURLRequest * _Nullable original,
                                                                  NSURL * _Nullable target) {
     if (![target.fragment isEqual:@"tvbro-avc"] && ![target.fragment isEqual:@"tvbro-standard"]) return nil;
@@ -154,6 +185,11 @@ static inline NSURLRequest * _Nullable BrowserYouTubeRetryRequest(NSURLRequest *
     NSMutableArray *items = [NSMutableArray array];
     for (NSURLQueryItem *item in parts.queryItems) {
         if ([item.name isEqual:@"controls"] && [item.value isEqual:@"0"]) return nil;
+        if ([item.name isEqual:@"autoplay"] && [item.value isEqual:@"1"] &&
+            [retry.queryItems containsObject:[NSURLQueryItem queryItemWithName:@"autoplay" value:@"0"]]) {
+            [items addObject:[NSURLQueryItem queryItemWithName:@"autoplay" value:@"0"]];
+            continue;
+        }
         if (![item.name isEqual:@"start"]) [items addObject:item];
     }
     NSURLQueryItem *start = retry.queryItems.lastObject;
