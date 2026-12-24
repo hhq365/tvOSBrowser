@@ -711,6 +711,66 @@
     XCTAssertNil(page.youTubeResume);
 }
 
+- (void)testRestoredYouTubeEmbedRetriesAtThePlayingPositionOnlyAfterPlay {
+    NSURL *watch = [NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    NSURLRequest *original = BrowserYouTubeEmbedRequest(watch, @"com.example.tvbro", NO, 0, NO);
+    // This can be the first test to run, before the runner has a visible window.
+    UIApplication *app = UIApplication.sharedApplication;
+    NSPredicate *active = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        UIWindowScene *scene = (UIWindowScene *)app.connectedScenes.anyObject;
+        return app.applicationState == UIApplicationStateActive && scene.keyWindow != nil;
+    }];
+    [self expectationForPredicate:active evaluatedWithObject:app handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    UIWindowScene *scene = (UIWindowScene *)app.connectedScenes.anyObject;
+    for (NSString *mode in @[@"playing", @"quality", @"queued", @"first", @"paused", @"suspended", @"cued", @"cancelled"]) {
+        BrowserStartupFixture *embed = [[BrowserStartupFixture alloc] initForEmbeddedPlaybackWithUserAgent:@"TVBroTest"];
+        embed.delegate = self;
+        embed.frame = CGRectMake(0, 0, 640, 360);
+        [scene.keyWindow addSubview:embed];
+        [self addTeardownBlock:^{ [embed removeFromSuperview]; }];
+        [self loadHTML:@"<div id='movie_player'><video></video><video class='html5-main-video'></video></div>"
+                inView:embed url:original.URL.absoluteString];
+        XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+            @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+        XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:@"document.visibilityState"], @"visible");
+        [embed setValue:original forKey:@"embedRequest"];
+        embed.userStartedEmbed = ![mode isEqual:@"cued"];
+        NSString *setup =
+            @"const [other,v]=document.querySelectorAll('video');"
+             "const invalid=new Uint8Array([0,0,0,4,109,111,111,102]);"
+             "function track(video){const s=new MediaSource();video.src=URL.createObjectURL(s);s.duration=300;"
+                 "return s.addSourceBuffer('video/mp4; codecs=avc1.640028')}"
+             "let main=track(v);track(other).appendBuffer(invalid);"
+             "Object.defineProperties(v,{currentTime:{value:137.8,writable:true},readyState:{value:4},paused:{value:false}});"
+             "location.hash";
+        XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:setup], @"");
+        if ([mode isEqual:@"first"]) [embed stringByEvaluatingJavaScriptFromString:@"v.currentTime=0.25"];
+        if (embed.userStartedEmbed) [embed stringByEvaluatingJavaScriptFromString:@"v.dispatchEvent(new Event('playing'))"];
+        if ([mode isEqual:@"quality"]) [embed stringByEvaluatingJavaScriptFromString:
+            @"document.getElementById('movie_player').getVideoData=()=>({video_id:'d1cjv4So_Ys'});main=track(v)"];
+        if ([mode isEqual:@"queued"]) [embed stringByEvaluatingJavaScriptFromString:
+            @"main.source.hold(137.8);v.pause();v.play()"];
+        if ([mode isEqual:@"paused"]) [embed stringByEvaluatingJavaScriptFromString:@"v.pause()"];
+        if ([mode isEqual:@"cancelled"]) embed.userStartedEmbed = NO;
+        if ([mode isEqual:@"suspended"]) {
+            [embed stringByEvaluatingJavaScriptFromString:@"window[Symbol.for('com.hhq365.tvbro.position')]('d1cjv4So_Ys',true,0)"];
+            [embed setMediaPlaybackSuspended:YES];
+            XCTAssertFalse(embed.userStartedEmbed);
+        }
+        [embed stringByEvaluatingJavaScriptFromString:@"main.appendBuffer(invalid)"];
+        [self expectationForPredicate:[NSPredicate predicateWithFormat:@"retriedRequest != nil"] evaluatedWithObject:embed handler:nil];
+        [self waitForExpectationsWithTimeout:3 handler:nil];
+        BOOL playing = [@[@"playing", @"quality", @"queued"] containsObject:mode];
+        NSString *query = playing ? @"playsinline=1&autoplay=1&start=137" : @"playsinline=1&autoplay=0&start=137";
+        if ([mode isEqual:@"first"]) query = @"playsinline=1&autoplay=1";
+        XCTAssertEqualObjects(embed.retriedRequest.URL.query, query, @"%@", mode);
+        XCTAssertEqualObjects(embed.retriedRequest.URL.fragment, @"tvbro-standard");
+        XCTAssertEqualObjects([embed.retriedRequest valueForHTTPHeaderField:@"Referer"], @"https://com.example.tvbro");
+        [embed removeFromSuperview];
+    }
+}
+
 - (void)testRestoredYouTubeEmbedWaitsForPlayIfTheDecoderIgnoredStart {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadHTML:@"<div id='movie_player'><video></video></div>" inView:embed
@@ -1583,6 +1643,62 @@
              "return s.url?.endsWith('/index.m3u8')&&s.until===18.03;"
          "}finally{v.removeAttribute('src')}" inView:embed];
     XCTAssertEqualObjects(result, @"true");
+}
+
+- (void)testYouTubeDecoderEndOnlyFinishesAtTheActualVideoEnd {
+    // Install the adapter after substituting the decoder clock and flags.
+    // WebKit sets both flags before dispatching timeupdate, pause and ended.
+    BrowserWebView *view = [self webViewForPlayback:NO];
+    [self loadHTML:@"<video playsinline></video>" inView:view url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipIf([[view stringByEvaluatingJavaScriptFromString:
+        @"!!(window.MediaSource||window.ManagedMediaSource||window.WebKitMediaSource)"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSURL *url = [[NSBundle bundleForClass:BrowserWebView.class] URLForResource:@"BrowserYouTubeMediaSource" withExtension:@"js"];
+    NSString *adapter = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertNotNil(adapter);
+    [view stringByEvaluatingJavaScriptFromString:
+        @"let stopped=false,clock=0;Object.defineProperties(HTMLMediaElement.prototype,{"
+         "ended:{configurable:true,get:()=>stopped},paused:{configurable:true,get:()=>stopped},"
+         "currentTime:{configurable:true,get:()=>clock,set:t=>clock=t}});"];
+    [view stringByEvaluatingJavaScriptFromString:adapter];
+    NSString *result = [view stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),events=[];"
+         "for(const name of ['pause','ended'])v.addEventListener(name,()=>events.push(name));"
+         "const fire=name=>v.dispatchEvent(new Event(name));"
+         "for(const mode of ['cached','extended','unknown','short','mp4','final','paused']){"
+             "const s=new MediaSource();v.src=URL.createObjectURL(s);s.duration=mode==='unknown'?NaN:150;"
+             "s.url=URL.createObjectURL(new Blob());s.base=120;s.until=['extended','short','paused'].includes(mode)?130:150;"
+             "let retries=0;s.render=()=>{if(s.holding)retries++};s.schedule=()=>{};"
+             "if(['cached','extended','unknown'].includes(mode))s.hls={tracks:[{ended:true},{ended:true}],"
+                 "close(){},fail(){retries++;s.stopHLS(v.currentTime)}};"
+             "clock=mode==='final'?29.96:10;stopped=false;events.length=0;fire('playing');"
+             "stopped=true;fire('timeupdate');"
+             "const final=mode==='final';if(v.ended!==final||v.paused!==final)return 'flags '+mode;"
+             "fire('pause');if(mode==='paused')v.pause();fire('ended');"
+             "if(final){if(events.join()!=='pause,ended'||retries)return 'lost end'}"
+             "else if(events.length||retries!==1||v.currentTime!==130||v.paused!==(mode==='paused')||v.ended)"
+                 "return 'interrupted '+mode+' '+[events,retries,v.currentTime,v.paused,v.ended];"
+             "v.removeAttribute('src');"
+         "}return 'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testYouTubeWindowChangePreservesPlayIntentUntilMetadata {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<video playsinline></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),s=new MediaSource(),events=[];"
+         "const emit=name=>v.dispatchEvent(new Event(name));"
+         "v.src=URL.createObjectURL(s);s.duration=300;s.url=URL.createObjectURL(new Blob());"
+         "for(const name of ['pause','abort','emptied','loadstart'])v.addEventListener(name,()=>events.push(name));"
+         "s.hold(137);v.play();s.loadWindow({url:URL.createObjectURL(new Blob()),base:135,from:135,until:165});"
+         "for(const name of ['pause','abort','emptied','loadstart'])emit(name);"
+         "if(events.length||v.paused||v.ended||v.currentTime!==137)return 'reset '+events;"
+         "v.pause();emit('pause');if(!v.paused||events.join()!=='pause')return 'pause ignored';"
+         "emit('loadedmetadata');if(!v.paused||s.playPending||s.holding)return 'resumed despite pause';"
+         "v.removeAttribute('src');return 'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
 }
 
 - (void)testYouTubeSeekingToStartFinishesOnceWhenFirstFrameArrives {

@@ -391,11 +391,13 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
              "if(v?.error && !v.currentTime)return 'retry';"
              "if(!p?.playVideo || !p?.getPlayerState)return '';"
              "const state=p.getPlayerState();"
-             "if(state===1 || (state===3 && v && !v.paused && v.readyState>0))p.pauseVideo();"
-             "else p.playVideo();"
-             "return 'handled'})()"];
+             "if(state===1 || (state===3 && v && !v.paused && v.readyState>0)){p.pauseVideo();return 'pause'}"
+             "p.playVideo();return 'play'})()"];
         if ([action isEqualToString:@"retry"]) [self reloadPlayer];
-        else if ([action isEqualToString:@"handled"]) [self capturePositionBeforeSuspending:NO];
+        else if ([action isEqualToString:@"play"] || [action isEqualToString:@"pause"]) {
+            self.player.userStartedEmbed = self.layoutTimer && [action isEqualToString:@"play"];
+            [self capturePositionBeforeSuspending:NO];
+        }
         if (action.length) return YES;
     }
     return [[BrowserTVMedia new] controlVideoInWebView:self.player press:press];

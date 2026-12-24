@@ -580,6 +580,10 @@
     let failed = false;
     function fallback(source) {
         if (failed) return;
+        const v = source?.video, root = document.getElementById('movie_player');
+        const main = root?.querySelector('video.html5-main-video') || root?.querySelector('video');
+        // A retired or secondary decoder must not reload the active video.
+        if (source && (!v?.isConnected || (main && main !== v))) return;
         failed = true;
         // Keep the H.264 quality choices if an advertised decoder fails at
         // runtime. A fragment makes each retry one-shot and local to this view.
@@ -587,9 +591,16 @@
         const retry = new URL(location.href);
         retry.hash = retryAVC ? 'tvbro-avc' : 'tvbro-standard';
         const paused = suspendedTime(source);
-        if (paused) retry.searchParams.set('autoplay', '0');
-        const time = Math.floor(source?.pending ?? (paused || source?.video?.currentTime));
-        if (Number.isSafeInteger(time) && !source.video?.closest('.ad-showing,.ad-interrupting')) {
+        const time = Math.floor(source?.pending ?? (paused || v?.currentTime));
+        // A new quality or a Play during a handoff can precede the first
+        // native playing event. An explicit pause clears both flags.
+        const playing = source?.playPending || source?.playing;
+        if (paused || document.hidden || playing === false) retry.searchParams.set('autoplay', '0');
+        if (Number.isSafeInteger(time) && !v?.closest('.ad-showing,.ad-interrupting')) {
+            // A restored tab opens cued, even after the user subsequently
+            // presses Play. The app verifies that action before allowing 0→1.
+            if (playing && (source.playPending || !v.paused) && !v.ended && !paused && !document.hidden)
+                retry.searchParams.set('autoplay', '1');
             if (time > 0) retry.searchParams.set('start', time);
             // Zero before metadata means the initial resume time still applies.
             else if (time === 0 && source.pendingSeek) retry.searchParams.delete('start');
@@ -1072,6 +1083,7 @@
         useWindow(next) {
             if (this.url) revoke(this.url);
             this.audioOnly = null;
+            this.resumeFloor = null;
             this.url = next.url;
             this.from = next.from;
             this.base = next.base;
@@ -1104,11 +1116,17 @@
             sample.now = now;
             return time - sample.start >= 2 && now - sample.since >= 2000;
         }
-        // A Blob has a finite duration. Do not let the end of a temporary
-        // playback window reach YouTube as the end of the entire video.
-        hasMore() {
-            if (this.hls?.tracks.every(t => t.ended)) return false;
-            return !Number.isFinite(this.duration) || this.until < this.duration - 0.15;
+        // Publishing the final playlist doesn't mean the decoder has played
+        // it. Use the window edge for scheduling, the playhead for end events.
+        hasMore(time = this.until) {
+            if (Number.isFinite(this.duration) && this.duration > 0) return time < this.duration - 0.15;
+            if (time < this.until - 0.15) return true;
+            if (this.hls ? !this.hls.tracks.every(t => t.ended) : this.readyState !== 'ended') return true;
+            const ranges = this.buffered;
+            return ranges.length > 0 && time < ranges.end(ranges.length - 1) - 0.15;
+        }
+        interrupted() {
+            return this.url && native.ended.get.call(this.output) && this.hasMore(this.video.currentTime);
         }
         hold(time) {
             this.cancelNext();
@@ -1242,6 +1260,7 @@
         }
         stopHLS(time) {
             this.hold(time);
+            if (this.url) this.switching = true;
             this.hls.close();
             this.hls = null;
             this.batchStart = null;
@@ -1256,6 +1275,7 @@
             const v = this.video, player = this.output;
             if (this.url && !this.pendingSeek) this.holdLastFrame();
             this.playPending = !v.paused || this.playPending;
+            if (this.url) this.switching = true;
             this.useWindow(next);
             this.loading = true;
             this.holding = false;
@@ -1273,6 +1293,10 @@
                     clearTimeout(this.watchdog);
                     this.watchdog = 0;
                     const target = this.pending, offset = target - this.base;
+                    // WebKit can report playing at local time zero while the
+                    // replacement decoder is still seeking to the handoff.
+                    if (this.switching && offset > 0) this.resumeFloor = target;
+                    this.switching = false;
                     this.pending = null;
                     if (offset > 0) native.currentTime.set.call(player, offset);
                     if (this.pendingSeek) {
@@ -1317,6 +1341,8 @@
             this.clearStill?.();
             this.cancelNext();
             this.audioOnly = null;
+            this.resumeFloor = null;
+            this.earlyEnd = undefined;
             this.batchStart = null;
             if (this.hls && !this.loading && this.url) {
                 if (Math.abs(t - this.video.currentTime) < 0.015) return;
@@ -1413,8 +1439,10 @@
         duration: x => x.duration,
         buffered: x => x.buffered,
         seekable: x => ranges(x.duration > 0 ? [[0, x.duration]] : []),
-        paused: (x, v) => (x.holding ? !x.playPending : native.paused.get.call(v)),
-        currentTime: (x, v) => x.pending ?? x.base + native.currentTime.get.call(v)
+        paused: (x, v) => x.holding || x.switching ? !x.playPending :
+            native.paused.get.call(v) && !(x.playing && x.interrupted()),
+        ended: (x, v) => !x.holding && !x.switching && native.ended.get.call(v) && !x.hasMore(x.video.currentTime),
+        currentTime: (x, v) => x.pending ?? Math.max(x.resumeFloor ?? 0, x.base + native.currentTime.get.call(v))
     })) {
         const desc = {
             ...native[key],
@@ -1440,7 +1468,7 @@
     const playerEvents = ['timeupdate', 'play', 'playing', 'pause', 'waiting', 'ended', 'error', 'seeking',
         'seeked', 'ratechange', 'volumechange', 'stalled', 'canplay', 'emptied', 'abort', 'loadedmetadata',
         'loadeddata', 'loadstart', 'canplaythrough', 'durationchange', 'progress', 'suspend'];
-    for (const key of ['muted', 'volume', 'playbackRate', 'videoWidth', 'videoHeight', 'readyState', 'seeking', 'ended', 'error']) {
+    for (const key of ['muted', 'volume', 'playbackRate', 'videoWidth', 'videoHeight', 'readyState', 'seeking', 'error']) {
         const proto = key.startsWith('video') ? HTMLVideoElement.prototype : media;
         const d = Object.getOwnPropertyDescriptor(proto, key);
         if (!d?.get || !d.configurable) continue;
@@ -1462,7 +1490,7 @@
         if (x && (!x.url || x.loading || x.holding)) {
             x.playPending = true;
             x.waitForData();
-            if (x.holding) return Promise.resolve();
+            if (x.holding || x.switching) return Promise.resolve();
         }
         return native.play.value.call(x?.output || this);
     };
@@ -1470,6 +1498,7 @@
         const x = attached.get(this);
         if (x) {
             x.cancelNext();
+            x.playing = false;
             x.playPending = false;
         }
         return native.pause.value.call(x?.output || this);
@@ -1487,24 +1516,38 @@
                 }
                 if (name === 'seeked') x.pendingSeek = null;
                 if (name === 'pause' || name === 'seeking' || name === 'emptied') x.audioOnly = null;
-                if (name === 'pause' && x.holding && x.playPending) {
+                // A decoder replacement is internal to the same MediaSource.
+                // WebKit sets paused and ended before dispatching either event.
+                if (name === 'playing' || name === 'play') x.playing = true;
+                if ((x.switching && (name === 'abort' || name === 'emptied' || name === 'loadstart')) ||
+                    (name === 'pause' && !v.paused) ||
+                    (name === 'ended' && (x.switching || x.holding))) {
                     e.stopImmediatePropagation();
                     return;
                 }
-                if (x.hls && (name === 'error' || (name === 'ended' && x.hasMore()))) {
+                if (name === 'pause') x.playing = false;
+                if (x.hls && name === 'error') {
                     e.stopImmediatePropagation();
                     x.hls.fail();
                     return;
                 }
-                if (name === 'ended' && x.url && x.hasMore()) {
+                if (name === 'ended' && x.url && x.hasMore(v.currentTime)) {
                     e.stopImmediatePropagation();
-                    x.hold(x.pending ?? x.until);
+                    if (x.hls) return x.hls.fail();
+                    // A truncated decoder can stop well before the window edge.
+                    // Retry there once, without skipping the rest of the video.
+                    const early = v.currentTime < x.until - 0.15;
+                    if (early && x.earlyEnd != null && Math.abs(v.currentTime - x.earlyEnd) < 0.15) return fallback(x);
+                    x.earlyEnd = early ? v.currentTime : undefined;
+                    x.hold(early ? v.currentTime : x.until);
                     x.render();
                     if (!x.loading) x.schedule();
                     return;
                 }
                 if (name === 'error' && x.url) return fallback(x);
                 if (name === 'timeupdate') {
+                    if (x.resumeFloor != null && x.base + native.currentTime.get.call(x.output) >= x.resumeFloor)
+                        x.resumeFloor = null;
                     if (!failed && v instanceof HTMLVideoElement && (x.audioOnly || !v.videoWidth) &&
                         x.missingPicture(native.currentTime.get.call(x.output), performance.now())) {
                         // Prefer the buffered MP4 window before using the existing

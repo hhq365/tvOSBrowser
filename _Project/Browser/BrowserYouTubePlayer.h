@@ -128,19 +128,25 @@ static inline NSInteger BrowserYouTubeResumeSeconds(NSDictionary * _Nullable rec
     return [record isEqual:BrowserYouTubeResumeRecord(url, seconds)] ? seconds : 0;
 }
 
-// Keep the app Referer and any codec fallback marker on a paused retry.
-static inline NSURLRequest * _Nonnull BrowserYouTubePausedRequest(NSURLRequest * _Nonnull request, NSInteger seconds) {
+// Keep the app Referer and any codec fallback marker when playback changes.
+static inline NSURLRequest * _Nonnull BrowserYouTubeRequestAtPosition(NSURLRequest * _Nonnull request,
+                                                                      NSInteger seconds, BOOL autoplay) {
     NSURLComponents *parts = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO];
     NSMutableArray *items = [NSMutableArray array];
     for (NSURLQueryItem *item in parts.queryItems) {
         if ([item.name isEqual:@"start"] && seconds > 0) continue;
-        [items addObject:[item.name isEqual:@"autoplay"] ? [NSURLQueryItem queryItemWithName:@"autoplay" value:@"0"] : item];
+        [items addObject:[item.name isEqual:@"autoplay"] ?
+            [NSURLQueryItem queryItemWithName:@"autoplay" value:autoplay ? @"1" : @"0"] : item];
     }
     if (seconds > 0) [items addObject:[NSURLQueryItem queryItemWithName:@"start" value:@(seconds).stringValue]];
     parts.queryItems = items;
-    NSMutableURLRequest *paused = request.mutableCopy;
-    paused.URL = parts.URL;
-    return paused;
+    NSMutableURLRequest *updated = request.mutableCopy;
+    updated.URL = parts.URL;
+    return updated;
+}
+
+static inline NSURLRequest * _Nonnull BrowserYouTubePausedRequest(NSURLRequest * _Nonnull request, NSInteger seconds) {
+    return BrowserYouTubeRequestAtPosition(request, seconds, NO);
 }
 
 static inline NSURLRequest * _Nullable BrowserYouTubeEmbedRequest(NSURL * _Nullable url,

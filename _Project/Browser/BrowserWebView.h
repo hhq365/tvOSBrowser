@@ -33,6 +33,8 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 @property (nullable, nonatomic, readonly, strong) NSURLRequest *request;
 // The app-issued embed request, including the active codec retry and Referer.
 @property (nullable, nonatomic, readonly, copy) NSURLRequest *embedRequest;
+// Only a Play action on the remote can start a previously cued embed.
+@property (nonatomic) BOOL userStartedEmbed;
 // The committed top-level page, including same-document history changes.
 @property (nullable, nonatomic, readonly, copy) NSURL *pageURL;
 @property (nullable, nonatomic, readonly, strong) UIScrollView *scrollView;
