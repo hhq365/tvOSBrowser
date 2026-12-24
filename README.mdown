@@ -61,9 +61,13 @@ On YouTube video grids, select the **grid icon** between Zoom out and Block ads 
 
 Rest the pointer on a video card for a muted preview. Previews use a separate temporary session so they do not set your signed-in viewing position. If a preview is unavailable, the thumbnail stays visible.
 
-During fast scrolling, TV Bro defers thumbnails on cards that pass quickly through the screen. If WebKit closes a list, TV Bro reloads it in the foreground and tries to restore the scroll position as rows arrive. You can take over by moving the pointer or scrolling. Recommendations can change after a reload.
+Scrolling closes the current preview. TV Bro prioritizes visible thumbnails, including when the next batch arrives just after you stop scrolling.
 
-TV Bro retries an interrupted YouTube page or a page that stays empty after loading. If the same page fails again within a minute, choose **Reload Page** to try again. If only the embedded player stops responding, it gets one separate retry. Press **Select** on the player to retry after an error.
+If the current YouTube list reloads while you are partway down, TV Bro briefly keeps the last view on screen while it restores your position. It fades back to the live list when the row is ready or after three seconds. Move the pointer or scroll to take over immediately. Recommendations can change after a reload.
+
+If WebKit closes a YouTube list, TV Bro restores it automatically. Repeated interruptions use progressively longer delays of up to 30 seconds without a dialog. A temporary network failure during a list navigation retries only the failed GET request. A slow batch of recommendations never triggers a reload. Retries wait for the tab to be active. Use **Stop** or navigate away to cancel.
+
+TV Bro also checks for pages that stay empty after loading. If a YouTube watch page fails again within a minute, choose **Reload Page** to try again. If only the embedded player stops responding, it gets one separate retry. Press **Select** on the player to retry after an error.
 
 Selecting a video closes the preview and opens its watch page with the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). TV Bro silences the hidden watch player and shows one loading indicator while it checks the start position and prepares playback. The indicator clears for playback, manual controls, sign-in prompts and errors. When resuming a video, TV Bro can show the picture as soon as the video is ready and playback advances, even if YouTube still reports buffering. If the video cannot play in an embed, TV Bro can restore the original watch page and its audio.
 

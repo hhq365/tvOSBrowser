@@ -8,6 +8,16 @@
 
 @interface BrowserWebView (HistoryProcessLossTest)
 - (void)webViewWebContentProcessDidTerminate:(id)webView;
+- (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation;
+- (void)webView:(id)webView decidePolicyForNavigationAction:(id)action decisionHandler:(void (^)(NSInteger))handler;
+@end
+
+@interface BrowserListNavigationAction : NSObject
+@property (nonatomic) NSURLRequest *request;
+@property (nonatomic) NSInteger navigationType;
+@end
+
+@implementation BrowserListNavigationAction
 @end
 
 @interface BrowserScrollHistoryTests : XCTestCase <BrowserWebViewDelegate>
@@ -256,23 +266,111 @@
     [self waitForExpectationsWithTimeout:3 handler:nil];
 }
 
-- (void)testProcessLossRestoresLastOffsetAsNewBatchesArrive {
+- (BrowserWebView *)visibleListAtOffset:(CGFloat)offset {
     BrowserWebView *page = [self listFixture];
+    UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+    page.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [scene.keyWindow addSubview:page];
+    [page layoutIfNeeded];
+    [self addTeardownBlock:^{ [page removeFromSuperview]; }];
+    page.scrollView.contentOffset = CGPointMake(0, offset);
+    // A last displayed frame only exists after UIKit presents the view.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"requestAnimationFrame(()=>requestAnimationFrame(()=>window.painted=true))"];
+    NSPredicate *painted = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"window.painted"] boolValue];
+    }];
+    [self expectationForPredicate:painted evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    return page;
+}
+
+- (void)testProcessLossRestoresLastOffsetAsNewBatchesArrive {
+    BrowserWebView *page = [self visibleListAtOffset:2500];
     NSURL *url = page.pageURL;
     id<BrowserHistoryFixtureLoader> runtime = [page valueForKey:@"runtimeWebView"];
-    page.scrollView.contentOffset = CGPointMake(0, 2500);
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
     // WebKit clears the offset and layout before delivering termination.
     page.scrollView.contentOffset = CGPointZero;
     page.scrollView.contentSize = page.bounds.size;
     [page webViewWebContentProcessDidTerminate:runtime];
     XCTAssertNil(page.pageURL);
+    XCTAssertTrue(page.waitingForListRecovery);
+    [page webView:runtime didStartProvisionalNavigation:nil];
+    XCTAssertTrue(page.waitingForListRecovery);
+    XCTAssertTrue(page.scrollHistory.showingListSnapshot);
+    XCTAssertFalse(page.subviews.lastObject.userInteractionEnabled);
     self.loaded = [self expectationWithDescription:@"Replacement document"];
     [runtime loadHTMLString:
         @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
-         "<style>body{height:1700px;margin:0}</style><body><script>"
-         "addEventListener('scroll',()=>{if(scrollY+innerHeight>=1699)document.body.style.height='5000px'})"
+         "<style>body{height:1700px;margin:0;background:white}</style><body><script>"
+         "addEventListener('scroll',()=>{if(scrollY+innerHeight>=1699)window.requestedMore=true})"
          "</script>" baseURL:url];
-    [self waitForPage:page offset:2500];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    NSPredicate *firstBatch = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"window.requestedMore"] boolValue];
+    }];
+    [self expectationForPredicate:firstBatch evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:2 handler:nil];
+    XCTAssertFalse(page.waitingForListRecovery);
+    XCTAssertTrue(page.scrollHistory.showingListSnapshot);
+    [page stringByEvaluatingJavaScriptFromString:
+        @"document.body.style.height='5000px';"
+         "document.body.innerHTML='<ytd-video-renderer style=\"position:absolute;top:2700px\">Video</ytd-video-renderer>'"];
+    NSPredicate *revealed = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return !page.scrollHistory.showingListSnapshot && fabs(page.scrollView.contentOffset.y - 2500) < 1;
+    }];
+    [self expectationForPredicate:revealed evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+}
+
+- (void)testListSnapshotWaitsForVisibleContentAtTheRestoredOffset {
+    BrowserWebView *page = [self visibleListAtOffset:2500];
+    BrowserScrollHistory *history = page.scrollHistory;
+    BrowserListNavigationAction *action = [BrowserListNavigationAction new];
+    action.request = [NSURLRequest requestWithURL:page.pageURL];
+    [page webView:page decidePolicyForNavigationAction:action decisionHandler:nil];
+    XCTAssertFalse(history.showingListSnapshot);
+    action.navigationType = 3; // WKNavigationTypeReload
+    [page webView:page decidePolicyForNavigationAction:action decisionHandler:nil];
+    XCTAssertTrue(history.showingListSnapshot);
+    [history navigationStarted];
+    page.scrollView.contentOffset = CGPointZero;
+    [history didNavigateToItem:[NSObject new]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 2500, 1);
+    // The document is tall enough, but its only card is above the viewport.
+    NSPredicate *revealed = [NSPredicate predicateWithFormat:@"showingListSnapshot == NO"];
+    [self expectationForPredicate:revealed evaluatedWithObject:history handler:nil].inverted = YES;
+    [self waitForExpectationsWithTimeout:1.2 handler:nil];
+    XCTAssertTrue(history.showingListSnapshot);
+    [page stringByEvaluatingJavaScriptFromString:@"document.querySelector('ytd-video-renderer').style.top='2700px'"];
+    [self expectationForPredicate:revealed evaluatedWithObject:history handler:nil];
+    [self waitForExpectationsWithTimeout:1.5 handler:nil];
+}
+
+- (void)testListSnapshotDismissalAndSlowRecovery {
+    BrowserWebView *page = [self visibleListAtOffset:2100];
+    BrowserScrollHistory *history = page.scrollHistory;
+    [history preserveListPositionForRecovery];
+    XCTAssertTrue(history.showingListSnapshot);
+    [history cancelRestoration];
+    XCTAssertFalse(history.showingListSnapshot);
+    [history preserveListPositionForRecovery];
+    XCTAssertTrue(history.showingListSnapshot);
+    [page stopLoading];
+    XCTAssertFalse(history.showingListSnapshot);
+    [history cancelRestoration];
+
+    // Never hold a frozen frame indefinitely. The offset still survives.
+    [history preserveListPositionForRecovery];
+    [history navigationStarted];
+    page.scrollView.contentOffset = CGPointZero;
+    XCTAssertTrue(history.showingListSnapshot);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"showingListSnapshot == NO"]
+             evaluatedWithObject:history handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    [history didNavigateToItem:[NSObject new]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 2100, 1);
 }
 
 - (void)testListRecoveryMatchesSameOrReplacedEntryAndAllowsUserTakeover {

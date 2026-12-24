@@ -160,6 +160,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 - (void)handleApplicationWillResignActive:(NSNotification *)notification {
     (void)notification;
+    [self.webview.scrollHistory dismissListSnapshot];
     [self.webview cancelYouTubePlaybackRequest];
     [self.remoteInputController cancelHover];
     [self.remoteInputController hideVideoCursor];
@@ -284,7 +285,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     }
     [self.tvBar updateWithTabs:self.viewModel.tabs activeIndex:self.viewModel.activeTabIndex
                       address:home ? @"" : address canBack:self.webview.canGoBack
-                   canForward:self.webview.canGoForward loading:self.webview.isLoading
+                   canForward:self.webview.canGoForward loading:self.webview.isLoading || self.webview.waitingForListRecovery
                   zoomPercent:home ? 100 : self.webview.zoomPercent
                    adBlocking:[BrowserWebView adBlockingEnabledForURL:self.webview.request.URL]
                blockedAdCount:self.webview.blockedAdCount];
@@ -418,8 +419,10 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     } else if ([action isEqualToString:@"forward"]) {
         if (self.webview.canGoForward) [self.webview goForward];
     } else if ([action isEqualToString:@"reload"]) {
-        if (self.webview.isLoading) [self.webview stopLoading];
-        else {
+        if (self.webview.isLoading || self.webview.waitingForListRecovery) {
+            [self.webview stopLoading];
+            [self browserTabCoordinatorRefreshControls];
+        } else {
             [self.webview reload];
         }
     } else if ([action isEqualToString:@"home"]) {
@@ -586,6 +589,8 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 - (void)browserHandlePrimaryAction {
     [self.webview cancelYouTubePlaybackRequest];
+    // The card under a retained frame may belong to a different batch.
+    if (self.webview.scrollHistory.showingListSnapshot || self.webview.waitingForListRecovery) return;
     [self.webview.scrollHistory cancelRestoration];
     if (!self.remoteInputController.cursorModeEnabled || self.webview == nil) {
         return;
@@ -734,6 +739,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 - (void)browserTabOverviewControllerSetCursorModeEnabled:(BOOL)enabled {
     [self.remoteInputController setCursorModeEnabled:enabled];
+    if (!self.tabOverviewController.visible) [self recoverActiveYouTubePageIfNeeded];
 }
 
 - (void)browserTabOverviewControllerPresentViewController:(UIViewController *)viewController {
@@ -842,6 +848,9 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)browserRemoteInputControllerWillMove {
+    // There is no live list to scroll during backoff. An extra swipe must
+    // not discard the saved row before the replacement document exists.
+    if (self.webview.waitingForListRecovery) return;
     [self.webview.scrollHistory cancelRestoration];
 }
 
@@ -925,6 +934,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)browserRemoteInputControllerHandleContextPress {
+    if (self.webview.scrollHistory.showingListSnapshot || self.webview.waitingForListRecovery) return;
     NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:self.browserDOMPointForCursor webView:self.webview];
     NSURL *url = [NSURL URLWithString:link[@"href"] ?: @""];
     BOOL isLink = url.host.length && [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
@@ -1012,7 +1022,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 - (void)browserRemoteInputControllerHoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion {
     BrowserWebView *page = self.webview;
     CGPoint webPoint = [self.view convertPoint:point toView:page];
-    if (!page.pageURL || !CGRectContainsPoint(page.bounds, webPoint)) {
+    if (!page.pageURL || page.scrollHistory.showingListSnapshot || !CGRectContainsPoint(page.bounds, webPoint)) {
         [page cancelYouTubePreview];
         completion(NO);
         return;
@@ -1041,11 +1051,13 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 #pragma mark - BrowserWebViewDelegate
 
+- (BOOL)webViewMayRecoverYouTubePage:(BrowserWebView *)webView {
+    return webView == self.webview && self.viewIfLoaded.window && !self.tabOverviewController.visible &&
+        UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+}
+
 - (void)recoverActiveYouTubePageIfNeeded {
-    if (self.viewIfLoaded.window && !self.tabOverviewController.visible &&
-        UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
-        [self.webview recoverYouTubePageIfNeeded];
-    }
+    [self.webview recoverYouTubePageIfNeeded];
 }
 
 - (void)webViewDidSuspendYouTubePlayback:(BrowserWebView *)webView {
@@ -1063,6 +1075,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     [self.remoteInputController stopManualScrollInertia];
     [self.remoteInputController cancelHover];
     [self recoverActiveYouTubePageIfNeeded];
+    if (webView.waitingForListRecovery) [self browserTabCoordinatorRefreshControls];
 }
 
 - (void)webView:(id)webView offerDownload:(NSURL *)url {

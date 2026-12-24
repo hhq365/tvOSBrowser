@@ -10,6 +10,8 @@
 @interface BrowserWebView (ProcessLossTest)
 - (void)webViewWebContentProcessDidTerminate:(id)webView;
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation;
+- (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error;
+- (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error;
 - (void)webView:(id)webView didFinishNavigation:(id)navigation;
 @end
 
@@ -51,6 +53,7 @@
 @property (nonatomic) NSUInteger embedRestrictionCount;
 @property (nonatomic) NSUInteger processLossCount;
 @property (nonatomic) NSError *recoveryError;
+@property (nonatomic) BOOL inactiveTab;
 @end
 
 @implementation BrowserAdFilterTests
@@ -91,7 +94,11 @@
 }
 
 - (void)webView:(id)webView didFailLoadWithError:(NSError *)error {
-    if ([error.domain isEqual:BrowserContentProcessErrorDomain]) self.recoveryError = error;
+    self.recoveryError = error;
+}
+
+- (BOOL)webViewMayRecoverYouTubePage:(BrowserWebView *)webView {
+    return !self.inactiveTab;
 }
 
 - (BrowserWebView *)webViewForPlayback:(BOOL)playback {
@@ -133,7 +140,7 @@
     XCTAssertEqualObjects([self pageIconURLStringForView:tab], @"https://example.org/assets/new.ico?v=2");
 }
 
-- (void)testYouTubeListRecoversOnlyOnceAndOnlyWhenReactivated {
+- (void)testRepeatedListLossBacksOffWithoutAnAlert {
     BrowserListFixture *tab = [[BrowserListFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
     tab.delegate = self;
     [self loadHTML:@"<p>Videos</p>" inView:tab url:@"https://www.youtube.com/results?search_query=demo"];
@@ -146,6 +153,128 @@
     XCTAssertEqual(tab.reloadCount, 1u);
     [tab webViewWebContentProcessDidTerminate:runtime];
     [tab recoverYouTubePageIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 1u);
+    XCTAssertNil(self.recoveryError);
+    XCTAssertTrue(tab.waitingForListRecovery);
+    // Control refreshes must not bypass the delay or schedule duplicates.
+    [tab recoverYouTubePageIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 1u);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"reloadCount == 2"] evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertFalse(tab.waitingForListRecovery);
+    [tab recoverYouTubePageIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 2u);
+    XCTAssertNil(self.recoveryError);
+}
+
+- (void)testDelayedListRecoveryWaitsForTheActiveTabAndSurvivesOnlyItsOwnVisit {
+    BrowserListFixture *tab = [[BrowserListFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    NSString *url = @"https://www.youtube.com/feed/subscriptions";
+    [self loadHTML:@"<p>Videos</p>" inView:tab url:url];
+    id runtime = [tab valueForKey:@"runtimeWebView"];
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    [tab recoverYouTubePageIfNeeded];
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    self.inactiveTab = YES;
+    NSPredicate *retried = [NSPredicate predicateWithFormat:@"reloadCount > 1"];
+    [self expectationForPredicate:retried evaluatedWithObject:tab handler:nil].inverted = YES;
+    [self waitForExpectationsWithTimeout:1.5 handler:nil];
+    XCTAssertTrue(tab.waitingForListRecovery);
+    self.inactiveTab = NO;
+    [tab recoverYouTubePageIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 2u);
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    [self loadHTML:@"<p>New visit</p>" inView:tab url:url];
+    XCTAssertFalse(tab.waitingForListRecovery);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"reloadCount > 2"]
+              evaluatedWithObject:tab handler:nil].inverted = YES;
+    [self waitForExpectationsWithTimeout:2.3 handler:nil];
+    XCTAssertNil(self.recoveryError);
+}
+
+- (void)testListNetworkFailureRetriesOnlyTheFailedGET {
+    BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    id runtime = [tab valueForKey:@"runtimeWebView"];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
+        [NSURL URLWithString:@"https://www.youtube.com/results?search_query=demo"]];
+    [request setValue:@"TVBroTest" forHTTPHeaderField:@"User-Agent"];
+    [tab setValue:request forKey:@"lastRequest"];
+    NSError *timeout = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut
+                                      userInfo:@{NSURLErrorFailingURLErrorKey:request.URL}];
+    [tab webView:runtime didStartProvisionalNavigation:nil];
+    [tab webView:runtime didFailProvisionalNavigation:nil withError:timeout];
+    [tab recoverYouTubePageIfNeeded];
+    XCTAssertNil(tab.retriedRequest);
+    XCTAssertNil(self.recoveryError);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"retriedRequest != nil"] evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualObjects(tab.retriedRequest.URL, request.URL);
+    XCTAssertEqualObjects(tab.retriedRequest.allHTTPHeaderFields, request.allHTTPHeaderFields);
+    XCTAssertEqualObjects(tab.retriedRequest.HTTPMethod, @"GET");
+    tab.retriedRequest = nil;
+    [tab webView:runtime didStartProvisionalNavigation:nil];
+    [tab webView:runtime didFailNavigation:nil withError:timeout];
+    XCTAssertTrue(tab.waitingForListRecovery);
+    [tab stopLoading];
+    XCTAssertFalse(tab.waitingForListRecovery);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"retriedRequest != nil"]
+              evaluatedWithObject:tab handler:nil].inverted = YES;
+    [self waitForExpectationsWithTimeout:2.3 handler:nil];
+}
+
+- (void)testListNetworkRetryRejectsFormsOtherURLsAndPermanentErrors {
+    BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    id runtime = [tab valueForKey:@"runtimeWebView"];
+    NSURL *list = [NSURL URLWithString:@"https://www.youtube.com/"];
+    NSURL *other = [NSURL URLWithString:@"https://www.youtube.com.example.org/"];
+    for (NSArray *sample in @[@[list, @"POST", list, @(NSURLErrorNetworkConnectionLost)],
+                              @[list, @"GET", other, @(NSURLErrorTimedOut)],
+                              @[other, @"GET", other, @(NSURLErrorTimedOut)],
+                              @[list, @"GET", list, @(NSURLErrorCancelled)],
+                              @[list, @"GET", list, @(NSURLErrorServerCertificateUntrusted)]]) {
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:sample[0]];
+        request.HTTPMethod = sample[1];
+        [tab setValue:request forKey:@"lastRequest"];
+        NSError *error = [NSError errorWithDomain:NSURLErrorDomain code:[sample[3] integerValue]
+                                         userInfo:@{NSURLErrorFailingURLErrorKey:sample[2]}];
+        [tab webView:runtime didStartProvisionalNavigation:nil];
+        [tab webView:runtime didFailProvisionalNavigation:nil withError:error];
+        XCTAssertFalse(tab.waitingForListRecovery);
+        XCTAssertEqual(self.recoveryError, error);
+    }
+}
+
+- (void)testEarlierListTimeoutCannotInterruptANewVisitToTheSameURL {
+    BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    id runtime = [tab valueForKey:@"runtimeWebView"];
+    NSURL *url = [NSURL URLWithString:@"https://www.youtube.com/"];
+    [tab setValue:[NSURLRequest requestWithURL:url] forKey:@"lastRequest"];
+    NSError *error = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNetworkConnectionLost
+                                     userInfo:@{NSURLErrorFailingURLStringErrorKey:url.absoluteString}];
+    id old = [NSObject new], current = [NSObject new];
+    [tab webView:runtime didStartProvisionalNavigation:old];
+    [tab webView:runtime didStartProvisionalNavigation:current];
+    [tab webView:runtime didFailProvisionalNavigation:old withError:error];
+    XCTAssertTrue(tab.isLoading);
+    XCTAssertFalse(tab.waitingForListRecovery);
+    XCTAssertNil(self.recoveryError);
+    [tab webView:runtime didFailProvisionalNavigation:current withError:error];
+    XCTAssertTrue(tab.waitingForListRecovery);
+    [tab stopLoading];
+}
+
+- (void)testRepeatedWatchLossKeepsThePlayerRecoveryLimit {
+    BrowserListFixture *tab = [[BrowserListFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    [self loadHTML:@"<video></video>" inView:tab url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    for (int i = 0; i < 2; i++) {
+        [tab webViewWebContentProcessDidTerminate:[tab valueForKey:@"runtimeWebView"]];
+        [tab recoverYouTubePageIfNeeded];
+    }
     XCTAssertEqual(tab.reloadCount, 1u);
     XCTAssertEqualObjects(self.recoveryError.domain, BrowserContentProcessErrorDomain);
 }
@@ -402,6 +531,33 @@
         [self loadHTML:html inView:tab url:url];
         XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:assign], @"true,true");
     }
+}
+
+- (void)testYouTubeScrollDefersLateOffscreenBatchUntilVisible {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    [self loadHTML:@"<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">"
+          "<style>img{width:100px;height:60px;position:absolute;top:9000px}</style><body>"
+        inView:tab url:@"https://www.youtube.com/"];
+    [tab stringByEvaluatingJavaScriptFromString:
+        @"const setter=()=>Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src').set;"
+         "const original=setter(),url='https://i.ytimg.com/vi/d1cjv4So_Ys/hq720.jpg';"
+         "window.dispatchEvent(new Event('scroll'));"
+         "setTimeout(()=>{"
+            "document.body.insertAdjacentHTML('beforeend','<ytd-rich-item-renderer><img></ytd-rich-item-renderer>'.repeat(24));"
+            "for(const img of document.images)img.src=url;"
+            "document.images[0].style.top='20px';"
+         "},600)"];
+    NSPredicate *loaded = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[tab stringByEvaluatingJavaScriptFromString:
+            @"document.images.length===24 && document.images[0].src===url"] isEqual:@"1"];
+    }];
+    [self expectationForPredicate:loaded evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"[...document.images].slice(1).every(img=>!img.src)"], @"1");
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"history.pushState({},'', '/watch?v=d1cjv4So_Ys');"
+         "dispatchEvent(new Event('yt-navigate-finish'));setter()===original"], @"1");
 }
 
 - (void)testYouTubeScrollSkipsPassingCardsButLoadsSettledThumbnails {
@@ -2142,6 +2298,14 @@
         @"[enters,document.querySelector('video').muted,document.querySelector('a').href].join(',')"],
         @"0,false,https://www.youtube.com/watch?v=d1cjv4So_Ys&t=137");
     [self hoverInTab:tab overThumbnail:NO];
+    XCTAssertNil([tab valueForKey:@"youTubePreview"]);
+    XCTAssertNil(preview.superview);
+}
+
+- (void)testYouTubeScrollImmediatelyReleasesThePreview {
+    BrowserWebView *tab = [self hoverFixture];
+    BrowserWebView *preview = [self waitForPreviewInTab:tab];
+    tab.scrollView.contentOffset = CGPointMake(0, 80);
     XCTAssertNil([tab valueForKey:@"youTubePreview"]);
     XCTAssertNil(preview.superview);
 }

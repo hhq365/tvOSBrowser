@@ -24,6 +24,7 @@ static char BrowserListOffsetContext;
     CGPoint _listOffset;
     NSURL *_recoveryURL;
     BrowserHistoryPosition *_recoveryPosition;
+    UIView *_listSnapshot;
     BrowserHistoryPosition *_restoringPosition;
     NSObject *_restoreToken;
     BOOL _interruptedBeforeCommit;
@@ -63,6 +64,7 @@ static char BrowserListOffsetContext;
     if (!_listURL || _recoveryPosition) return;
     CGPoint offset = _scroll.contentOffset;
     if (!isfinite(offset.x) || !isfinite(offset.y)) return;
+    if (!CGPointEqualToPoint(offset, _listOffset)) [_page cancelYouTubePreview];
     if (offset.y > 0) {
         _listOffset = offset;
     } else if (_listOffset.y > 0) {
@@ -75,8 +77,76 @@ static char BrowserListOffsetContext;
     }
 }
 
+- (BOOL)showingListSnapshot {
+    return _listSnapshot != nil;
+}
+
+- (BOOL)awaitingListDocument {
+    return _recoveryPosition != nil && !_page.pageURL;
+}
+
+- (void)dismissListSnapshot {
+    [_listSnapshot removeFromSuperview];
+    _listSnapshot = nil;
+}
+
+- (void)fadeListSnapshot {
+    UIView *snapshot = _listSnapshot;
+    if (!snapshot || !snapshot.alpha) return;
+    [UIView animateWithDuration:0.15 animations:^{
+        snapshot.alpha = 0;
+    } completion:^(__unused BOOL finished) {
+        if (self->_listSnapshot == snapshot) [self dismissListSnapshot];
+    }];
+}
+
+- (void)checkVisibleListContent:(NSObject *)token {
+    // A placeholder grid can already be tall enough to reach the saved
+    // offset. Only probe while covering a recovery, never during a swipe.
+    __weak typeof(self) weakSelf = self;
+    [_page evaluateJavaScript:
+        @"(()=>{for(const card of document.querySelectorAll('" BROWSER_YOUTUBE_CARD_SELECTOR ",yt-lockup-view-model,[role=dialog]')){"
+            "const r=card.getBoundingClientRect();"
+            "if(!r.width || !r.height || r.bottom<=0 || r.top>=innerHeight || r.right<=0 || r.left>=innerWidth)continue;"
+            "if(card.innerText?.trim() || card.querySelector('img')?.naturalWidth)return true;"
+         "}return false})()"
+        completion:^(id visible) {
+            BrowserScrollHistory *history = weakSelf;
+            if (history && history->_restoreToken == token && history->_stableSamples && [visible isEqual:@YES]) {
+                [history fadeListSnapshot];
+            }
+        }];
+}
+
+- (void)keepVisibleList {
+    // WebKit has already reset the scroll view on process loss, but UIKit
+    // still has the last displayed frame until this transaction commits.
+    // Take it only on recovery, never on the scrolling path.
+    BrowserWebView *page = _page;
+    UIWindow *window = page.window;
+    if (_listSnapshot || !window || page.hidden || page.youTubePlayer || _listOffset.y <= 0 ||
+        ![_listURL isEqual:page.pageURL] || UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+        !CGRectIntersectsRect([page convertRect:page.bounds toView:window], window.bounds)) return;
+    UIView *snapshot = [page snapshotViewAfterScreenUpdates:NO];
+    if (!snapshot) return;
+    snapshot.frame = page.bounds;
+    snapshot.userInteractionEnabled = NO;
+    snapshot.accessibilityElementsHidden = YES;
+    [page addSubview:snapshot];
+    _listSnapshot = snapshot;
+    // A slow network or a sign-in prompt must not leave a frozen page.
+    // Offset recovery can continue after this visual timeout.
+    __weak typeof(self) weakSelf = self;
+    __weak UIView *frame = snapshot;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        BrowserScrollHistory *history = weakSelf;
+        if (frame && history && history->_listSnapshot == frame) [history fadeListSnapshot];
+    });
+}
+
 - (void)preserveListPositionForRecovery {
     if (!_listURL || _recoveryPosition) return;
+    [self keepVisibleList];
     // A second failure while rebuilding a long grid must not replace the
     // original target with the end of a partially loaded batch.
     _recoveryURL = _listURL;
@@ -101,6 +171,7 @@ static char BrowserListOffsetContext;
 }
 
 - (void)cancelRestoration {
+    [self dismissListSnapshot];
     // During a slow navigation the user can move the pointer before the new
     // history item is available. Don't move it back when the page arrives.
     if (_page.isLoading && !_page.pageURL) _interruptedBeforeCommit = YES;
@@ -144,6 +215,7 @@ static char BrowserListOffsetContext;
     NSURL *url = _page.pageURL;
     if (!url) return;
     if (![_listURL isEqual:url]) {
+        if (![_recoveryURL isEqual:url]) [self dismissListSnapshot];
         _listURL = BrowserYouTubeIsListURL(url) ? url : nil;
         _listOffset = CGPointZero;
     }
@@ -241,7 +313,9 @@ static char BrowserListOffsetContext;
 
     BOOL reached = next.y >= target.y - 1 && next.x >= target.x - 1;
     if (!moved && reached && (!position.videoID || (found && stableLayout)) && !_page.isLoading) {
-        if (++_stableSamples >= (found ? 6 : 3)) {
+        _stableSamples++;
+        if (stableLayout && _listSnapshot.alpha > 0) [self checkVisibleListContent:token];
+        if (!_listSnapshot && _stableSamples >= (found ? 6 : 3)) {
             [self cancelRestoration];
             return;
         }
