@@ -9,6 +9,8 @@
 
 @interface BrowserWebView (ProcessLossTest)
 - (void)webViewWebContentProcessDidTerminate:(id)webView;
+- (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation;
+- (void)webView:(id)webView didFinishNavigation:(id)navigation;
 @end
 
 // Count reloads without navigating the offline fixture to a real YouTube URL.
@@ -18,6 +20,14 @@
 
 @implementation BrowserListFixture
 - (void)reload { self.reloadCount++; }
+@end
+
+@interface BrowserStartupFixture : BrowserWebView
+@property (nonatomic) NSURLRequest *retriedRequest;
+@end
+
+@implementation BrowserStartupFixture
+- (void)loadRequest:(NSURLRequest *)request { self.retriedRequest = request; }
 @end
 
 // The preview is a separate instance of the same class. Exercise its real
@@ -39,6 +49,8 @@
 @interface BrowserAdFilterTests : XCTestCase <BrowserWebViewDelegate>
 @property (nonatomic) XCTestExpectation *loaded;
 @property (nonatomic) NSUInteger embedRestrictionCount;
+@property (nonatomic) NSUInteger processLossCount;
+@property (nonatomic) NSError *recoveryError;
 @end
 
 @implementation BrowserAdFilterTests
@@ -72,6 +84,14 @@
 
 - (void)webViewDidEncounterYouTubeEmbedRestriction:(id)webView {
     self.embedRestrictionCount++;
+}
+
+- (void)webViewDidLoseContentProcess:(BrowserWebView *)webView {
+    self.processLossCount++;
+}
+
+- (void)webView:(id)webView didFailLoadWithError:(NSError *)error {
+    if ([error.domain isEqual:BrowserContentProcessErrorDomain]) self.recoveryError = error;
 }
 
 - (BrowserWebView *)webViewForPlayback:(BOOL)playback {
@@ -118,15 +138,108 @@
     tab.delegate = self;
     [self loadHTML:@"<p>Videos</p>" inView:tab url:@"https://www.youtube.com/results?search_query=demo"];
     id runtime = [tab valueForKey:@"runtimeWebView"];
-    [tab recoverTerminatedYouTubeListIfNeeded];
+    [tab recoverYouTubePageIfNeeded];
     XCTAssertEqual(tab.reloadCount, 0u);
     [tab webViewWebContentProcessDidTerminate:runtime];
     XCTAssertEqual(tab.reloadCount, 0u);
-    [tab recoverTerminatedYouTubeListIfNeeded];
+    [tab recoverYouTubePageIfNeeded];
     XCTAssertEqual(tab.reloadCount, 1u);
     [tab webViewWebContentProcessDidTerminate:runtime];
-    [tab recoverTerminatedYouTubeListIfNeeded];
+    [tab recoverYouTubePageIfNeeded];
     XCTAssertEqual(tab.reloadCount, 1u);
+    XCTAssertEqualObjects(self.recoveryError.domain, BrowserContentProcessErrorDomain);
+}
+
+- (void)testRecoveryBeforeFirstCommitRetriesOnlyYouTubeGET {
+    BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    id runtime = [tab valueForKey:@"runtimeWebView"];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
+        [NSURL URLWithString:@"https://www.youtube.com/feed/subscriptions"]];
+    [request setValue:@"TVBroTest" forHTTPHeaderField:@"User-Agent"];
+    request.HTTPMethod = @"POST";
+    [tab setValue:request forKey:@"lastRequest"];
+    [tab webView:runtime didStartProvisionalNavigation:nil];
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    [tab recoverYouTubePageIfNeeded];
+    XCTAssertNil(tab.retriedRequest);
+    XCTAssertEqual(self.processLossCount, 0u);
+
+    request.HTTPMethod = @"GET";
+    [tab webView:runtime didStartProvisionalNavigation:nil];
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    XCTAssertEqual(self.processLossCount, 1u);
+    XCTAssertNil(tab.retriedRequest);
+    [tab recoverYouTubePageIfNeeded];
+    XCTAssertEqualObjects(tab.retriedRequest.URL, request.URL);
+    XCTAssertEqualObjects([tab.retriedRequest valueForHTTPHeaderField:@"User-Agent"], @"TVBroTest");
+}
+
+- (void)testCompletedFormSubmissionIsNotRetriedAfterProcessLoss {
+    BrowserListFixture *tab = [[BrowserListFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    [self loadHTML:@"<p>Results</p>" inView:tab url:@"https://www.youtube.com/results"];
+    id runtime = [tab valueForKey:@"runtimeWebView"];
+    NSMutableURLRequest *form = [NSMutableURLRequest requestWithURL:tab.pageURL];
+    form.HTTPMethod = @"POST";
+    form.HTTPBody = [@"query=sample" dataUsingEncoding:NSUTF8StringEncoding];
+    [tab setValue:form forKey:@"lastRequest"];
+    [tab webView:runtime didFinishNavigation:nil];
+    XCTAssertNil([tab valueForKeyPath:@"lastRequest.HTTPBody"]);
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    [tab recoverYouTubePageIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 0u);
+}
+
+- (void)testLossOnWatchPageDoesNotReloadThePreviousList {
+    BrowserListFixture *tab = [[BrowserListFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    tab.delegate = self;
+    [self loadHTML:@"<p>Videos</p>" inView:tab url:@"https://www.youtube.com/"];
+    id runtime = [tab valueForKey:@"runtimeWebView"];
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    [tab recoverYouTubePageIfNeeded];
+    [self loadHTML:@"<p>Videos</p>" inView:tab url:@"https://www.youtube.com/"];
+    [tab stringByEvaluatingJavaScriptFromString:@"history.pushState({},'', '/watch?v=d1cjv4So_Ys')"];
+    NSURL *watch = [NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    NSPredicate *committed = [NSPredicate predicateWithFormat:@"pageURL == %@", watch];
+    [self expectationForPredicate:committed evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    [tab webViewWebContentProcessDidTerminate:runtime];
+    XCTAssertNil(tab.pageURL);
+    XCTAssertEqualObjects([tab valueForKeyPath:@"lastRequest.URL"], watch);
+    [tab recoverYouTubePageIfNeeded];
+    XCTAssertEqual(tab.reloadCount, 2u);
+    XCTAssertNil(self.recoveryError);
+}
+
+- (void)testEmbeddedLossNotifiesOwnerWithoutReloadingTheTab {
+    BrowserListFixture *embed = [[BrowserListFixture alloc] initForEmbeddedPlaybackWithUserAgent:@"TVBroTest"];
+    embed.delegate = self;
+    [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    [embed webViewWebContentProcessDidTerminate:[embed valueForKey:@"runtimeWebView"]];
+    XCTAssertEqual(self.processLossCount, 1u);
+    XCTAssertNil(embed.pageURL);
+    [embed recoverYouTubePageIfNeeded];
+    XCTAssertEqual(embed.reloadCount, 0u);
+}
+
+- (void)testOnlyAnEmptyForegroundDocumentTriggersRecovery {
+    NSMutableArray<BrowserListFixture *> *tabs = [NSMutableArray array];
+    for (NSString *body in @[@"<video></video>", @"<div role='dialog'>Sign in</div>", @"", @""]) {
+        BrowserListFixture *tab = [[BrowserListFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+        tab.delegate = self;
+        // Unlike the app, the offline runner hosts its fixtures offscreen.
+        NSString *html = [@"<script>Object.defineProperty(document,'hidden',{value:false})</script><body>"
+            stringByAppendingString:body];
+        [self loadHTML:html inView:tab url:@"https://www.youtube.com/"];
+        BOOL active = tabs.count != 2;
+        [tab checkForEmptyYouTubePageWhileActive:^BOOL{ return active; }];
+        [tabs addObject:tab];
+    }
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"reloadCount == 1"]
+              evaluatedWithObject:tabs.lastObject handler:nil];
+    [self waitForExpectationsWithTimeout:20 handler:nil];
+    XCTAssertEqualObjects([tabs valueForKey:@"reloadCount"], (@[@0, @0, @0, @1]));
 }
 
 - (void)testNavigatingAwayCancelsPendingListRecovery {
@@ -135,7 +248,7 @@
     [self loadHTML:@"<p>Videos</p>" inView:tab url:@"https://www.youtube.com/"];
     [tab webViewWebContentProcessDidTerminate:[tab valueForKey:@"runtimeWebView"]];
     [self loadHTML:@"<p>New page</p>" inView:tab url:@"https://www.youtube.com/feed/subscriptions"];
-    [tab recoverTerminatedYouTubeListIfNeeded];
+    [tab recoverYouTubePageIfNeeded];
     XCTAssertEqual(tab.reloadCount, 0u);
 }
 
@@ -291,6 +404,36 @@
     }
 }
 
+- (void)testYouTubeScrollSkipsPassingCardsButLoadsSettledThumbnails {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    NSString *html = @"<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">"
+                      "<style>img{width:100px;height:60px;position:absolute;top:20px}</style>"
+                      "<ytd-rich-item-renderer><img></ytd-rich-item-renderer>"
+                      "<ytd-playlist-video-renderer><img style='left:150px'></ytd-playlist-video-renderer>";
+    [self loadHTML:html inView:tab url:@"https://www.youtube.com/playlist?list=demo"];
+    // Keep scrolling while one card passes through the viewport and one stays.
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"const [passing,staying]=document.images;"
+         "const swipe=()=>window.dispatchEvent(new Event('scroll'));"
+         "swipe();const timer=setInterval(swipe,60);"
+         "const url='https://i.ytimg.com/vi/d1cjv4So_Ys/hq720.jpg';"
+         "passing.src=url;staying.src=url;"
+         "const observer=new IntersectionObserver(([entry])=>{"
+             "if(!entry.isIntersecting)return;"
+             "observer.disconnect();passing.style.top='9000px';"
+         "});observer.observe(passing);"
+         "!passing.src && !staying.src"], @"1");
+    NSPredicate *loaded = [NSPredicate predicateWithBlock:^BOOL(NSString *image, NSDictionary *bindings) {
+        return [[tab stringByEvaluatingJavaScriptFromString:[image stringByAppendingString:@".src===url"]] isEqual:@"1"];
+    }];
+    [self expectationForPredicate:loaded evaluatedWithObject:@"staying" handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"clearInterval(timer);passing.style.top='20px';passing.hasAttribute('src')"], @"0");
+    [self expectationForPredicate:loaded evaluatedWithObject:@"passing" handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+}
+
 - (void)testPageIconFallbackUsesPageOriginAndSkipsBlankTab {
     BrowserWebView *tab = [self webViewForPlayback:NO];
     XCTAssertNil([self pageIconURLStringForView:tab]);
@@ -318,6 +461,24 @@
     XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:@"window.firstMeasurement"], @"0,640,360");
     XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
         @"const p=document.getElementById('movie_player');p.replaceWith(p.cloneNode(true));measure()"], @"0,640,360");
+}
+
+- (void)testStagedWatchPageGetsOneForegroundAttemptAfterTheCoverTimesOut {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com/"];
+    // Fire the document's timer before the tab is selected, then the new
+    // foreground timer while no usable slot is available.
+    NSString *states = [tab stringByEvaluatingJavaScriptFromString:
+        @"const cover=window[Symbol.for('com.hhq365.tvbro.watchCover')],"
+         "watch=window[Symbol.for('com.hhq365.tvbro.watchPlayer')],id='d1cjv4So_Ys';"
+         "const schedule=window.setTimeout;let expire;"
+         "window.setTimeout=(cb,ms)=>{if(ms===10000){expire=cb;return 0}return schedule(cb,ms)};"
+         "history.pushState({},'','/watch?v='+id);cover();expire();"
+         "const staged=cover('expired');watch(id);"
+         "const foreground=getComputedStyle(player).opacity;expire();"
+         "window.setTimeout=schedule;"
+         "[staged,foreground,cover('expired'),watch(id),getComputedStyle(player).opacity].join(',')"];
+    XCTAssertEqualObjects(states, @"false,0,true,page,1");
 }
 
 - (void)testYouTubeWatchMaskLeavesOtherPlayersVisible {
@@ -748,6 +909,33 @@
         XCTAssertTrue([self embedReadyToReveal:embed], @"%@", setup);
     }
     [self loadHTML:html inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?autoplay=0"];
+    XCTAssertTrue([self embedReadyToReveal:embed]);
+}
+
+- (void)testResumedPictureCanOutrunYouTubeBufferingState {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:
+        @"<div id='movie_player'><video class='html5-main-video'></video></div>"
+         "<script>const p=document.querySelector('#movie_player'),v=p.querySelector('video');"
+         "p.getPlayerState=()=>3;"
+         "Object.defineProperties(v,{currentSrc:{value:'first',writable:true},currentTime:{value:0,writable:true},readyState:{value:3},"
+            "videoWidth:{value:1920},paused:{value:false,writable:true},seeking:{value:false,writable:true}})</script>"
+        inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?autoplay=1&start=137"];
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    // The resume target can appear on the clock before a single frame plays.
+    [embed stringByEvaluatingJavaScriptFromString:@"v.currentTime=137"];
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    [embed stringByEvaluatingJavaScriptFromString:@"v.seeking=true;v.currentTime=137.1"];
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    [embed stringByEvaluatingJavaScriptFromString:@"v.seeking=false;v.paused=true;v.currentTime=137.2"];
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    [embed stringByEvaluatingJavaScriptFromString:
+        @"v.paused=false;const old=document.createElement('video');old.hidden=true;p.prepend(old)"];
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    [embed stringByEvaluatingJavaScriptFromString:@"v.currentSrc='replacement';v.currentTime=137.35"];
+    XCTAssertFalse([self embedReadyToReveal:embed]);
+    [embed stringByEvaluatingJavaScriptFromString:@"v.currentTime=137.5"];
     XCTAssertTrue([self embedReadyToReveal:embed]);
 }
 
@@ -1189,6 +1377,73 @@
          "v.dispatchEvent(new Event('loadeddata'));v.dispatchEvent(new Event('loadeddata'));"
          "v.removeAttribute('src');return log.join(',')})()"];
     XCTAssertEqualObjects(result, @"seeking,metadata,seeked");
+}
+
+- (void)testYouTubeResumedSeekNeedsAdvancingVideoAndFinishesOnlyOnce {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<body></body>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?start=137"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{for(const mode of ['missing','native','replaced','new seek','detached']){"
+            "const s=new MediaSource(),v=document.createElement('video');document.body.append(v);"
+            "v.src=URL.createObjectURL(s);"
+            "const windowAt135=()=>({url:URL.createObjectURL(new Blob()),base:135,from:135,until:160});"
+            "const fire=name=>v.dispatchEvent(new Event(name));"
+            "const tick=time=>{v.currentTime=time;fire('timeupdate')};"
+            "let count=0;v.addEventListener('seeked',()=>count++);"
+            "Object.defineProperties(v,{currentTime:{value:135,writable:true},paused:{value:true,writable:true},"
+                "seeking:{value:false,writable:true},readyState:{value:4,writable:true},videoWidth:{value:1920,writable:true}});"
+            "s.seek(137);s.loadWindow(windowAt135());fire('loadedmetadata');fire('loadeddata');"
+            "v.paused=false;tick(135);tick(136);"
+            "v.seeking=true;tick(137);tick(137.1);v.seeking=false;"
+            "v.readyState=1;tick(137.2);tick(137.3);v.readyState=4;"
+            "v.videoWidth=0;tick(137.4);tick(137.5);v.videoWidth=1920;"
+            "tick(137.6);tick(137.6);v.seeking=true;tick(137.7);v.seeking=false;tick(137.8);"
+            "if(count)return 'premature '+mode;"
+            "if(mode==='native')fire('seeked');"
+            "if(mode==='replaced')s.useWindow(windowAt135());"
+            "if(mode==='new seek')s.seek(138);"
+            "if(mode==='detached')v.removeAttribute('src');"
+            "tick(138);tick(138.2);tick(138.5);"
+            "v.removeAttribute('src');v.remove();"
+            "if(count!==(mode==='missing'||mode==='native'?1:0))return mode+' '+count;"
+         "}return 'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testYouTubeMissingPictureRequiresContinuousPlaybackInOneWindow {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<div><video playsinline></video></div>" inView:embed
+               url:@"https://www.youtube.com/embed/d1cjv4So_Ys?start=137"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const s=new MediaSource(),v=document.querySelector('video');v.src=URL.createObjectURL(s);"
+         "Object.defineProperty(document,'hidden',{value:false,writable:true});"
+         "Object.defineProperties(v,{paused:{value:false,writable:true},seeking:{value:false,writable:true},"
+             "readyState:{value:3},videoWidth:{value:0,writable:true}});"
+         "s.addSourceBuffer('audio/mp4; codecs=mp4a.40.2');"
+         "const windowAt135=()=>({url:URL.createObjectURL(new Blob()),base:135,from:135,until:200});"
+         "s.useWindow(windowAt135());"
+         "let time=2,now=0,failures=0;"
+         "const sample=s.missingPicture.bind(s);s.missingPicture=()=>sample(time,now);"
+         "s.hls={fail(){failures++;s.hls=null}};"
+         "function tick(seconds=0.5){time+=seconds;now+=500;v.dispatchEvent(new Event('timeupdate'))}"
+         "function run(){for(let i=0;i<6;++i)tick()}"
+         "run();if(failures)return 'no video track';"
+         "s.addSourceBuffer('video/mp4; codecs=avc1.640028');"
+         "for(const [obj,key,val] of [[v,'paused',true],[v,'seeking',true],[v,'videoWidth',1920],"
+            "[document,'hidden',true],[s,'pending',137],[v.parentElement,'className','ad-showing']]){"
+             "const saved=obj[key];obj[key]=val;run();obj[key]=saved;tick();tick();"
+             "if(failures)return key;"
+         "}"
+         "tick();v.dispatchEvent(new Event('pause'));tick();tick();"
+         "tick(137);tick();tick();now+=4000;tick();tick();tick();"
+         "s.useWindow(windowAt135());tick();tick();tick();tick();"
+         "if(failures)return 'seek, time gap or stale window';"
+         "tick();tick();v.removeAttribute('src');return failures===1?'ok':'missing recovery';})()"];
+    XCTAssertEqualObjects(result, @"ok");
 }
 
 - (void)testYouTubePreloadKeepsDistantFragmentsWithinBudget {

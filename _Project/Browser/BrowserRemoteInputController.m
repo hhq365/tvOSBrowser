@@ -2,6 +2,14 @@
 
 static const NSTimeInterval BrowserVideoCursorTimeout = 3.0;
 
+static CGFloat BrowserManualScrollOffset(CGFloat offset, CGFloat delta, CGFloat length, CGFloat viewport) {
+    // WebKit can briefly report a shorter document while keeping the old offset.
+    // Clamping against that size would turn a downward swipe into a jump to the top.
+    if (!isfinite(offset) || !isfinite(length) || !isfinite(viewport) || viewport <= 0 ||
+        offset < 0 || offset > length - viewport) return offset;
+    return MIN(MAX(offset + delta, 0), length - viewport);
+}
+
 static UIImage *BrowserDefaultCursor(void) {
     static UIImage *image;
     static dispatch_once_t onceToken;
@@ -172,11 +180,9 @@ static UIImage *BrowserPointerCursor(void) {
     }
 
     CGPoint contentOffset = scrollView.contentOffset;
-    CGFloat maxOffsetX = MAX(0.0, scrollView.contentSize.width - CGRectGetWidth(scrollView.bounds));
-    CGFloat maxOffsetY = MAX(0.0, scrollView.contentSize.height - CGRectGetHeight(scrollView.bounds));
-    CGFloat nextOffsetX = MIN(MAX(contentOffset.x + delta.x, 0.0), maxOffsetX);
-    CGFloat nextOffsetY = MIN(MAX(contentOffset.y + delta.y, 0.0), maxOffsetY);
-    CGPoint nextOffset = CGPointMake(nextOffsetX, nextOffsetY);
+    CGSize size = scrollView.contentSize, viewport = scrollView.bounds.size;
+    CGPoint nextOffset = CGPointMake(BrowserManualScrollOffset(contentOffset.x, delta.x, size.width, viewport.width),
+                                     BrowserManualScrollOffset(contentOffset.y, delta.y, size.height, viewport.height));
     // A held direction can reach the current end before the next batch arrives.
     if (!isfinite(nextOffset.x) || !isfinite(nextOffset.y) || CGPointEqualToPoint(contentOffset, nextOffset)) return NO;
     [scrollView setContentOffset:nextOffset animated:NO];

@@ -107,6 +107,21 @@
     XCTAssertNil(BrowserYouTubeRetryRequest(preview, retryPreview));
 }
 
+- (void)testYouTubeDirectStandardRetryKeepsManualPlaybackAndResumeTime {
+    // A failed H.264 decoder goes straight to standard playback.
+    NSURL *link = [NSURL URLWithString:@"https://youtu.be/d1cjv4So_Ys"];
+    NSURLRequest *manual = BrowserYouTubeEmbedRequest(link, @"com.example.tvbro", NO, 137, NO);
+    NSURL *target = [NSURL URLWithString:
+        @"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=0&start=139#tvbro-standard"];
+    NSURLRequest *retry = BrowserYouTubeRetryRequest(manual, target);
+    XCTAssertEqualObjects(retry.URL, target);
+    XCTAssertEqualObjects([retry valueForHTTPHeaderField:@"Referer"], @"https://com.example.tvbro");
+    XCTAssertNil(BrowserYouTubeRetryRequest(retry, target));
+    NSURL *autoplay = [NSURL URLWithString:[target.absoluteString stringByReplacingOccurrencesOfString:
+        @"autoplay=0" withString:@"autoplay=1"]];
+    XCTAssertNil(BrowserYouTubeRetryRequest(manual, autoplay));
+}
+
 - (void)testYouTubePreviewIsMutedAndIgnoresWatchParameters {
     NSURL *url = [NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys&t=1m&start=42&list=example&mute=0&controls=1"];
     NSURLRequest *preview = BrowserYouTubePreviewRequest(url, @"com.Example.TVBro");

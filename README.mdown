@@ -61,7 +61,11 @@ On YouTube video grids, select the **grid icon** between Zoom out and Block ads 
 
 Rest the pointer on a video card for a muted preview. Previews use a separate temporary session so they do not set your signed-in viewing position. If a preview is unavailable, the thumbnail stays visible.
 
-Selecting a video closes the preview and opens its watch page with the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). TV Bro silences the hidden watch player and shows one loading indicator while it checks the start position and prepares playback. The indicator clears for playback, manual controls, sign-in prompts and errors. If the video cannot play in an embed, TV Bro can restore the original watch page and its audio.
+During fast scrolling, TV Bro defers thumbnails on cards that pass quickly through the screen. If WebKit closes a list, TV Bro reloads it in the foreground and tries to restore the scroll position as rows arrive. You can take over by moving the pointer or scrolling. Recommendations can change after a reload.
+
+TV Bro retries an interrupted YouTube page or a page that stays empty after loading. If the same page fails again within a minute, choose **Reload Page** to try again. If only the embedded player stops responding, it gets one separate retry. Press **Select** on the player to retry after an error.
+
+Selecting a video closes the preview and opens its watch page with the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). TV Bro silences the hidden watch player and shows one loading indicator while it checks the start position and prepares playback. The indicator clears for playback, manual controls, sign-in prompts and errors. When resuming a video, TV Bro can show the picture as soon as the video is ready and playback advances, even if YouTube still reports buffering. If the video cannot play in an embed, TV Bro can restore the original watch page and its audio.
 
 A time in the link takes priority, including an explicit start at zero. Otherwise, TV Bro uses the start position YouTube provides for that video. If YouTube repeatedly returns a complete response without a resume point and there is no pending seek, the embedded player can start before the hidden video loads its metadata. When the position is unclear, TV Bro checks the watch player's clock for up to three seconds. It ignores the first two seconds of automatic playback on the hidden page. Playback can start at the beginning if YouTube hasn't supplied a position in time. TV Bro saves no playback timestamps.
 
@@ -73,7 +77,9 @@ The foreground embed gets a private playback address on the device. TV Bro updat
 
 If YouTube starts sending fragments at a resume point, TV Bro uses the requested time to keep those fragments in memory while the decoder loads metadata. After a seek or quality change, TV Bro checks both tracks before starting HLS. If the first batch is small, playback can start with MP4 while HLS prepares. At normal speed a muted standby decoder can take over when its position agrees within 33 milliseconds.
 
-If HLS stalls, TV Bro can continue with MP4 at the current position and try HLS once more. When the visible decoder needs to reload, TV Bro can briefly hold the last frame on screen until the next frame is ready. Seeking outside the active window, changing quality or waiting for missing audio or video can still interrupt playback. A decoder failure can trigger a retry with H.264 and then YouTube’s standard playback. Each retry reuses the app’s original embed request and passes the current position when available. The retry does not save a watch position locally.
+If HLS stalls, TV Bro can continue with MP4 at the current position and try HLS once more. When the visible decoder needs to reload, TV Bro can briefly hold the last frame on screen until the next frame is ready. Seeking outside the active window, changing quality or waiting for missing audio or video can still interrupt playback.
+
+If both tracks are present and playback advances for at least two seconds without video dimensions, TV Bro tries to recover using buffered MP4 data or another decoder. A decoder failure can trigger a retry with H.264 and then YouTube’s standard playback. Each retry reuses the app’s original embed request and passes the current position when available. The retry does not save a watch position locally.
 
 WebKit manages sign-in cookies for tabs and the main player. TV Bro discards its old cookie backup on upgrade. You may need to sign in again if your previous session depended on that backup.
 

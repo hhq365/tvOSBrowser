@@ -989,6 +989,7 @@
         }
         useWindow(next) {
             if (this.url) revoke(this.url);
+            this.audioOnly = null;
             this.url = next.url;
             this.from = next.from;
             this.base = next.base;
@@ -997,6 +998,29 @@
                 this.hls = next.stream;
                 this.hls.monitor();
             }
+        }
+        // An audio clock can keep the stall monitor satisfied even when the
+        // decoder never reports a picture. Sample only the active window,
+        // never the absolute resume time exposed while a seek is pending.
+        missingPicture(time, now) {
+            const v = this.video;
+            if (!this.url || this.loading || this.holding || this.pending != null ||
+                !v.isConnected || document.hidden || v.paused || v.seeking || v.ended || v.error ||
+                v.readyState < 2 || v.videoWidth || !Number.isFinite(time) ||
+                !this.sourceBuffers.some(b => b.kind === 'video') ||
+                !this.sourceBuffers.some(b => b.kind === 'audio') ||
+                v.closest('.ad-showing,.ad-interrupting')) {
+                this.audioOnly = null;
+                return false;
+            }
+            const sample = this.audioOnly;
+            if (!sample || time <= sample.time || time - sample.time > 1.5 || now - sample.now > 1500) {
+                this.audioOnly = { start: time, since: now, time, now };
+                return false;
+            }
+            sample.time = time;
+            sample.now = now;
+            return time - sample.start >= 2 && now - sample.since >= 2000;
         }
         // A Blob has a finite duration. Do not let the end of a temporary
         // playback window reach YouTube as the end of the entire video.
@@ -1161,13 +1185,10 @@
                     }
                     clearTimeout(this.watchdog);
                     this.watchdog = 0;
-                    const offset = this.pending - this.base;
+                    const target = this.pending, offset = target - this.base;
                     this.pending = null;
-                    // A new decoder starts at zero and doesn't seek by itself.
-                    // Pair the synthetic seeking event with seeked once that
-                    // first frame is available, or YouTube stops requesting data.
                     if (offset > 0) native.currentTime.set.call(player, offset);
-                    else if (this.pendingSeek) {
+                    if (this.pendingSeek) {
                         const request = this.pendingSeek;
                         const finish = () => {
                             if (this.pendingSeek !== request || this.url !== next.url ||
@@ -1175,8 +1196,26 @@
                             this.pendingSeek = null;
                             event(v, 'seeked');
                         };
-                        if (player.readyState >= 2) setTimeout(finish);
-                        else player.addEventListener('loadeddata', finish, { once: true });
+                        if (offset <= 0) {
+                            // A new decoder starts at zero and doesn't seek by itself.
+                            if (player.readyState >= 2) setTimeout(finish);
+                            else player.addEventListener('loadeddata', finish, { once: true });
+                        } else {
+                            // A native seeked clears the request first. Some resumed
+                            // windows play without emitting it. Require the active
+                            // video clock to advance beyond the requested position.
+                            let last;
+                            request.progress = () => {
+                                const now = v.currentTime;
+                                if (this.loading || this.holding || this.pending != null || v.seeking ||
+                                    v.paused || v.ended || v.error || v.readyState < 2 || !v.videoWidth || now < target) {
+                                    last = undefined;
+                                    return;
+                                }
+                                if (last != null && now > last && now - last <= 1.5) finish();
+                                else last = now;
+                            };
+                        }
                     }
                     this.revealStill?.(offset);
                     if (this.playPending) native.play.value.call(player).catch(() => {});
@@ -1190,6 +1229,7 @@
         seek(t) {
             this.clearStill?.();
             this.cancelNext();
+            this.audioOnly = null;
             this.batchStart = null;
             if (this.hls && !this.loading && this.url) {
                 if (Math.abs(t - this.video.currentTime) < 0.015) return;
@@ -1198,6 +1238,7 @@
                     t >= this.base + available.end(available.length - 1)) this.stopHLS(t);
             }
             if (!this.loading && this.url && t >= this.from && t < this.until) {
+                this.pendingSeek = null;
                 this.pending = null;
                 this.holding = false;
                 clearTimeout(this.watchdog);
@@ -1357,6 +1398,7 @@
                     return;
                 }
                 if (name === 'seeked') x.pendingSeek = null;
+                if (name === 'pause' || name === 'seeking' || name === 'emptied') x.audioOnly = null;
                 if (name === 'pause' && x.holding && x.playPending) {
                     e.stopImmediatePropagation();
                     return;
@@ -1375,6 +1417,15 @@
                 }
                 if (name === 'error' && x.url) return fallback(x);
                 if (name === 'timeupdate') {
+                    if (!failed && v instanceof HTMLVideoElement && (x.audioOnly || !v.videoWidth) &&
+                        x.missingPicture(native.currentTime.get.call(x.output), performance.now())) {
+                        // Prefer the buffered MP4 window before using the existing
+                        // one-shot codec retries. Both paths keep absolute time.
+                        if (x.hls) x.hls.fail();
+                        else fallback(x);
+                        return;
+                    }
+                    x.pendingSeek?.progress?.();
                     if (x.url && !x.hls && x.pending == null && v.currentTime >= x.until - hlsLookahead) x.render();
                     return;
                 }

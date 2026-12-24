@@ -4,6 +4,7 @@
 // Fire the inactivity timeout without sleeping or waiting for WebKit.
 @interface BrowserRemoteInputController (VideoCursorTests)
 @property (nonatomic, readonly) NSTimer *videoCursorTimer;
+- (BOOL)applyManualScrollDelta:(CGPoint)delta;
 @end
 
 @interface BrowserRemoteEventFixture : NSObject
@@ -80,6 +81,23 @@
     press.phase = UIPressPhaseEnded;
     if (type == UIPressTypeSelect) [_input handleGlobalSelectPress:(id)press];
     [_input handlePressesEnded:presses withEvent:(id)press];
+}
+
+- (void)testDownwardSwipeWaitsForListHeightToRecover {
+    _page.contentSize = CGSizeMake(3840, 1080);
+    _page.contentOffset = CGPointMake(100, 950);
+    XCTAssertFalse([_input applyManualScrollDelta:CGPointMake(0, 90)]);
+    XCTAssertEqualWithAccuracy(_page.contentOffset.y, 950, 0.1);
+    // A valid horizontal move must also leave the out-of-range axis alone.
+    XCTAssertTrue([_input applyManualScrollDelta:CGPointMake(40, 0)]);
+    XCTAssertTrue(CGPointEqualToPoint(_page.contentOffset, CGPointMake(140, 950)));
+
+    _page.contentSize = CGSizeMake(3840, 2160);
+    XCTAssertTrue([_input applyManualScrollDelta:CGPointMake(0, 90)]);
+    XCTAssertEqualWithAccuracy(_page.contentOffset.y, 1040, 0.1);
+    XCTAssertTrue([_input applyManualScrollDelta:CGPointMake(0, 90)]);
+    XCTAssertEqualWithAccuracy(_page.contentOffset.y, 1080, 0.1);
+    XCTAssertFalse([_input applyManualScrollDelta:CGPointMake(0, 90)]);
 }
 
 - (void)testSelectOnlyTargetsVideoControlsAfterDeliberateMovement {
