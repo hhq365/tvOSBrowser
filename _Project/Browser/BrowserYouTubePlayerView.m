@@ -233,7 +233,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     if (!self.retriedLoad && [error.domain isEqualToString:NSURLErrorDomain] &&
         (error.code == NSURLErrorNetworkConnectionLost || error.code == NSURLErrorTimedOut)) {
         self.retriedLoad = YES;
-        [self.player loadRequest:self.request];
+        [self.player loadRequest:self.player.embedRequest ?: self.request];
         return;
     }
     [self revealPlayer];

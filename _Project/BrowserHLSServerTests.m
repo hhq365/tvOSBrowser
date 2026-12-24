@@ -1,5 +1,10 @@
 #import <XCTest/XCTest.h>
+#import "Browser/BrowserHLSBridge.h"
 #import "Browser/BrowserHLSServer.h"
+
+@interface BrowserHLSBridge (PlaylistTest)
+- (id)processRequest:(NSDictionary *)body;
+@end
 
 @interface BrowserHLSServerTests : XCTestCase
 @property (nonatomic) BrowserHLSServer *server;
@@ -52,6 +57,25 @@
         XCTAssertEqual(self.response.statusCode, status);
     }
     return body;
+}
+
+- (void)testBridgePreservesAV1AndAACInMasterPlaylist {
+    BrowserHLSBridge *bridge = [BrowserHLSBridge new];
+    NSString *root = [bridge processRequest:@{@"op": @"open", @"id": @"1"}];
+    XCTAssertNotNil(root);
+    self.baseURL = [NSURL URLWithString:root];
+
+    // Match the embed's separate video and audio tracks, including AV1 level 5.1.
+    NSString *playlist = @"#EXTM3U\n#EXT-X-VERSION:7\n"
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"Audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=8000000,AUDIO=\"aac\",CODECS=\"av01.0.13M.08,mp4a.40.2\"\nvideo.m3u8\n";
+    NSData *data = [playlist dataUsingEncoding:NSASCIIStringEncoding];
+    NSDictionary *put = @{@"op": @"put", @"id": @"1", @"name": @"index.m3u8",
+                          @"data": [data base64EncodedStringWithOptions:0]};
+    XCTAssertEqualObjects([bridge processRequest:put], @YES);
+    XCTAssertEqualObjects([self request:@"index.m3u8" method:@"GET" range:nil status:200], data);
+    XCTAssertEqualObjects(self.response.MIMEType.lowercaseString, @"application/vnd.apple.mpegurl");
+    [bridge processRequest:@{@"op": @"close", @"id": @"1"}];
 }
 
 - (void)testPlaylistChangesAtTheSameURL {

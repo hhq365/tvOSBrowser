@@ -275,9 +275,31 @@
     const probe = document.createElement('video');
     const avcOnly = location.hash === '#tvbro-avc';
     const advanced = /^(?:vp09|av01|hvc1|hev1)(?:\.|$)/i;
+    // The embed probes width, height, frame rate and bitrate on AVC before
+    // using AV1 across its quality menu. A decoder limited to SD AV1 can
+    // otherwise displace the entire HD AVC ladder. Keep its previous path.
+    function preferAV1() {
+        return !avcOnly && probe.canPlayType('video/mp4; codecs="av01.0.09M.08"') === 'probably';
+    }
+    function supportsVideoHints(hints) {
+        // Bound capability reports to UHD60 and leave room for AAC in
+        // the 64 MiB buffer at ten seconds of lookahead.
+        const limits = { width: 3840, height: 3840, framerate: 60, bitrate: 50000000 };
+        const values = Object.create(null);
+        for (const hint of hints.split(';')) {
+            const match = /^\s*(width|height|framerate|bitrate)\s*=\s*(\d+(?:\.\d+)?)\s*$/i.exec(hint);
+            if (!match) return false;
+            const key = match[1].toLowerCase(), value = Number(match[2]);
+            if (key in values || value <= 0 || value > limits[key] ||
+                (key !== 'framerate' && !Number.isInteger(value))) return false;
+            values[key] = value;
+        }
+        // Allow a portrait frame with the same pixel budget as UHD.
+        return !(values.width && values.height && values.width * values.height > 3840 * 2160);
+    }
     function mp4Type(type) {
         if (typeof type !== 'string') return null;
-        const match = /^(video|audio)\/mp4\s*(?:;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.-]+)))?$/i.exec(type.trim());
+        const match = /^(video|audio)\/mp4\s*(?:;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.-]+))(?:\s*;(.*))?)?$/i.exec(type.trim());
         if (!match) return null;
         const kind = match[1].toLowerCase();
         const codec = (match[2] || match[3] || '').trim();
@@ -289,7 +311,14 @@
                 if (!/^mp4a(?:\.40(?:\.\d+)?)?$/i.test(codec)) return null;
             } else if (!/^avc[13](?:\.|$)/i.test(codec) && (avcOnly || !advanced.test(codec))) return null;
         }
-        const support = probe.canPlayType(type);
+        if (match[4] !== undefined && (kind !== 'video' || !codec || !preferAV1() || !supportsVideoHints(match[4])))
+            return null;
+        // tvOS can report "probably" for VP9 MP4 but then fail to decode
+        // even its first frame. Retain AVC as the fallback on AV1 devices.
+        if (/^vp09(?:\.|$)/i.test(codec) && preferAV1()) return null;
+        // WebKit checks the exact profile independently of the embed's
+        // numeric constraints. It may reject an unquoted codec probe.
+        const support = probe.canPlayType(codec ? kind + '/mp4; codecs="' + codec + '"' : type);
         if (!support || (advanced.test(codec) && support !== 'probably')) return null;
         return { kind, codec };
     }
@@ -505,7 +534,15 @@
         // Keep the H.264 quality choices if an advertised decoder fails at
         // runtime. A fragment makes each retry one-shot and local to this view.
         const retryAVC = !avcOnly && source?.sourceBuffers.some(b => advanced.test(b.codec));
-        history.replaceState(history.state, '', retryAVC ? '#tvbro-avc' : '#tvbro-standard');
+        const retry = new URL(location.href);
+        retry.hash = retryAVC ? 'tvbro-avc' : 'tvbro-standard';
+        const time = Math.floor(source?.pending ?? source?.video?.currentTime);
+        if (Number.isSafeInteger(time) && !source.video?.closest('.ad-showing,.ad-interrupting')) {
+            if (time > 0) retry.searchParams.set('start', time);
+            // Zero before metadata means the initial resume time still applies.
+            else if (time === 0 && source.pendingSeek) retry.searchParams.delete('start');
+        }
+        history.replaceState(history.state, '', retry);
         location.reload();
     }
 

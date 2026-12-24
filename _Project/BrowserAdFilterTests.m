@@ -1232,6 +1232,57 @@
     XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:@"URL.revokeObjectURL(url);result"], @"open,2,0,0");
 }
 
+- (void)testYouTubeAV1CapabilityQueriesKeepAVCAndCheckEveryProfile {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    // The official embed checks numeric constraints on H.264 first. Only
+    // the normalized codec string should reach WebKit's file decoder.
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const proto=HTMLMediaElement.prototype,native=proto.canPlayType;"
+         "const avc='video/mp4; codecs=\"avc1.4d401e\"',av1='video/mp4; codecs=av01.0.',"
+            "aac='audio/mp4; codecs=\"mp4a.40.2\"',ok=t=>MediaSource.isTypeSupported(t);"
+         "try{"
+            "proto.canPlayType=t=>t===avc||t===aac||/^video\\/mp4; codecs=\"av01\\.0\\.\\d\\dM\\.08\"$/.test(t)"
+                "||t.includes('vp09')?'probably':'maybe';"
+            "if(!ok(av1+'05M.08')||ok('video/mp4; codecs=av99.0.05M.08'))return 'AV1 probe';"
+            "for(const hint of ['width=640','height=360','framerate=30','bitrate=300000'])"
+                "if(!ok(avc+'; '+hint))return hint;"
+            "const uhd='; width=3840; height=2160; framerate=60; bitrate=14778824';"
+            "const s=new MediaSource(),v=s.addSourceBuffer(av1+'01M.08');"
+            "for(const level of ['00','01','04','08','09','12','13']){"
+                "const type=av1+level+'M.08'+(level==='13'?uhd:'');"
+                "if(!ok(type))return type;v.changeType(type);"
+            "}"
+            "if(v.codec!=='av01.0.13M.08'||!ok(avc)||!ok(aac))return 'track codec';"
+            "if(ok(av1+'13M.10'+uhd)||ok('video/mp4; codecs=vp09.00.51.08')||ok(aac+'; height=360'))return 'unsafe';"
+            "for(const hint of ['height=99999','width=99999','framerate=9999','bitrate=2000000000',"
+                "'height=0','width=-1','height=3.5','height=360; height=720','bitrate=NaN',"
+                "'width=3840; height=3840','cryptoblockformat=subsample','codecs=av01.0.08M.08',''])"
+                "if(ok(avc+'; '+hint))return 'accepted '+hint;"
+            "proto.canPlayType=t=>t===avc||t.includes('av01.0.04M.08')?'probably':'maybe';"
+            "if(!ok(avc)||ok(avc+'; height=360')||ok(av1+'09M.08'))return 'SD-only decoder';"
+            "return 'ok';"
+         "}finally{proto.canPlayType=native}})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testYouTubeAVCRetryDoesNotReadvertiseAV1 {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys#tvbro-avc"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const proto=HTMLMediaElement.prototype,native=proto.canPlayType;"
+         "try{proto.canPlayType=()=>'probably';"
+            "const ok=t=>MediaSource.isTypeSupported('video/mp4; codecs='+t);"
+            "return ok('avc1.64002A')&&!ok('av01.0.09M.08')&&!ok('vp09.00.51.08')&&"
+                "!ok('avc1.4d401e; height=360')&&MediaSource.isTypeSupported('audio/mp4; codecs=mp4a.40.2');"
+         "}finally{proto.canPlayType=native}})()"];
+    XCTAssertEqualObjects(result, @"1");
+}
+
 - (void)testYouTubeEmbedChecksTheActualMP4ProfileBeforeOfferingIt {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];

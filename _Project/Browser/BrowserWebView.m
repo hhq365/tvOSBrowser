@@ -656,6 +656,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nonatomic) BOOL compilingRules;
 @property (nonatomic) NSURLRequest *pendingRequest;
 @property (nullable, nonatomic, strong) NSURLRequest *lastRequest;
+@property (nullable, nonatomic, readwrite, copy) NSURLRequest *embedRequest;
 @property (nullable, nonatomic, readwrite, copy) NSString *title;
 @property (nonatomic, copy) NSString *userAgent;
 @property (nonatomic) BOOL embeddedPlayback;
@@ -978,6 +979,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (request == nil || self.runtimeWebView == nil) {
         return;
     }
+    if (self.embeddedPlayback) self.embedRequest = request;
     self.lastRequest = request;
     if (self.compilingRules) {
         self.pendingRequest = request;
@@ -1805,6 +1807,17 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         shouldAllow = [self.delegate webView:self shouldStartLoadWithRequest:request navigationType:navigationType];
     }
 
+    // WKNavigationTypeReload (3). A page reload loses the app Referer and
+    // YouTube rejects the codec retry with player error 152-4.
+    if (shouldAllow && isMainFrameRequest && self.embedRequest && navigationType == 3 &&
+        [request.URL isEqual:self.currentURL]) {
+        NSURLRequest *retry = BrowserYouTubeRetryRequest(self.embedRequest, request.URL);
+        if (retry) {
+            decisionHandler(0);
+            [self loadRequest:retry];
+            return;
+        }
+    }
     if (shouldAllow && isMainFrameRequest && request != nil) {
         [self.scrollHistory savePosition];
         self.lastRequest = request;

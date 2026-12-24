@@ -138,6 +138,38 @@ static inline NSURLRequest * _Nullable BrowserYouTubePreviewRequest(NSURL * _Nul
     return BrowserYouTubeEmbedRequest(url, bundleID, YES, 0, YES);
 }
 
+// WebKit replaces the app Referer with the embed's own URL on location.reload().
+// Reissue only the same foreground embed, allowing a new playback time and
+// the adapter's one-shot fallback marker. Never copy headers to a new target.
+static inline NSURLRequest * _Nullable BrowserYouTubeRetryRequest(NSURLRequest * _Nullable original,
+                                                                 NSURL * _Nullable target) {
+    if (![target.fragment isEqual:@"tvbro-avc"] && ![target.fragment isEqual:@"tvbro-standard"]) return nil;
+    if ([original.URL.fragment isEqual:target.fragment] || [original.URL.fragment isEqual:@"tvbro-standard"] ||
+        ![original.HTTPMethod isEqual:@"GET"] || ![original valueForHTTPHeaderField:@"Referer"].length ||
+        ![original.URL.scheme isEqual:@"https"] || ![original.URL.host isEqual:@"www.youtube.com"] ||
+        ![original.URL.path hasPrefix:@"/embed/"])
+        return nil;
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:original.URL resolvingAgainstBaseURL:NO];
+    NSURLComponents *retry = [NSURLComponents componentsWithURL:target resolvingAgainstBaseURL:NO];
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSURLQueryItem *item in parts.queryItems) {
+        if ([item.name isEqual:@"controls"] && [item.value isEqual:@"0"]) return nil;
+        if (![item.name isEqual:@"start"]) [items addObject:item];
+    }
+    NSURLQueryItem *start = retry.queryItems.lastObject;
+    if ([start.name isEqual:@"start"]) {
+        NSInteger seconds = BrowserYouTubeStartSeconds(start.value);
+        if (seconds <= 0) return nil;
+        [items addObject:[NSURLQueryItem queryItemWithName:@"start" value:@(seconds).stringValue]];
+    }
+    parts.queryItems = items;
+    parts.fragment = target.fragment;
+    if (![parts.URL isEqual:target]) return nil;
+    NSMutableURLRequest *request = original.mutableCopy;
+    request.URL = target;
+    return request;
+}
+
 // Only hand the video and an explicit start time to another app. Never open
 // an arbitrary URL supplied by an embedded player or forward tracking data.
 static inline NSURL * _Nullable BrowserYouTubeAppURL(NSURL * _Nullable url, BOOL universalLink) {
