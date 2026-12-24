@@ -1,4 +1,5 @@
 #import <XCTest/XCTest.h>
+#import "Browser/BrowserTabViewModel.h"
 #import "Browser/BrowserYouTubePlayer.h"
 
 @interface BrowserYouTubePlayerTests : XCTestCase
@@ -34,6 +35,58 @@
         NSURL *link = [NSURL URLWithString:[base stringByAppendingString:@"d1cjv4So_Ys?t=1m2s&list=example"]];
         XCTAssertEqualObjects(BrowserYouTubeWatchURL(link).absoluteString,
                               @"https://www.youtube.com/watch?v=d1cjv4So_Ys&t=1m2s&list=example", @"%@", link);
+    }
+}
+
+- (void)testYouTubeResumeSurvivesTabSessionWithoutRewritingTheAddress {
+    NSURL *watch = [NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys&list=example&t=1m#comments"];
+    BrowserTabViewModel *tab = [BrowserTabViewModel new];
+    tab.URLString = watch.absoluteString;
+    tab.requestURL = @"https://www.youtube.com/feed/subscriptions";
+    tab.youTubeResume = BrowserYouTubeResumeRecord(watch, 580);
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:tab.sessionRepresentation
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    XCTAssertNotNil(data);
+    NSDictionary *saved = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+    BrowserTabViewModel *restored = [[BrowserTabViewModel alloc] initWithSessionRepresentation:saved];
+    XCTAssertEqualObjects(restored.URLString, watch.absoluteString);
+    XCTAssertEqualObjects(restored.requestURL, @"https://www.youtube.com/feed/subscriptions");
+    XCTAssertEqual(BrowserYouTubeResumeSeconds(restored.youTubeResume, watch), 580);
+    XCTAssertEqualObjects(restored.sessionRepresentation, saved);
+}
+
+- (void)testTabResumeRejectsAnotherVideoOrExplicitLinkStartOnSaveAndRestore {
+    NSString *watch = @"https://www.youtube.com/watch?v=d1cjv4So_Ys";
+    BrowserTabViewModel *tab = [BrowserTabViewModel new];
+    tab.requestURL = watch;
+    tab.youTubeResume = BrowserYouTubeResumeRecord([NSURL URLWithString:watch], 137);
+    // Until a page commits the session falls back to its requested URL.
+    NSMutableDictionary *saved = tab.sessionRepresentation.mutableCopy;
+    BrowserTabViewModel *restored = [[BrowserTabViewModel alloc] initWithSessionRepresentation:saved];
+    XCTAssertEqual(BrowserYouTubeResumeSeconds(restored.youTubeResume, [NSURL URLWithString:watch]), 137);
+    for (NSString *changed in @[[watch stringByAppendingString:@"&t=0"], [watch stringByAppendingString:@"&start=45"],
+                                @"https://www.youtube.com/watch?v=YE7VzlLtp-4", @"https://www.youtube.com/",
+                                @"https://www.youtube.com.example.org/watch?v=d1cjv4So_Ys"]) {
+        tab.URLString = changed;
+        XCTAssertNil(tab.sessionRepresentation[@"youTubeResume"], @"%@", changed);
+        saved[@"URLString"] = changed;
+        restored = [[BrowserTabViewModel alloc] initWithSessionRepresentation:saved];
+        XCTAssertNil(restored.youTubeResume, @"%@", changed);
+        XCTAssertEqualObjects(restored.URLString, changed);
+    }
+}
+
+- (void)testTabSessionDiscardsMalformedYouTubeResumeData {
+    NSString *watch = @"https://www.youtube.com/watch?v=d1cjv4So_Ys";
+    NSMutableDictionary *saved = [@{@"URLString": watch} mutableCopy];
+    for (id record in @[@"137", @{}, @{@"video": @"d1cjv4So_Ys", @"linkStart": @(-1), @"seconds": @"137"},
+                         @{@"video": @"d1cjv4So_Ys", @"linkStart": @(-1), @"seconds": @(-1)},
+                         @{@"video": @"d1cjv4So_Ys", @"linkStart": @(-1), @"seconds": @137, @"autoplay": @YES}]) {
+        saved[@"youTubeResume"] = record;
+        BrowserTabViewModel *tab = [[BrowserTabViewModel alloc] initWithSessionRepresentation:saved];
+        XCTAssertNil(tab.youTubeResume, @"%@", record);
+        XCTAssertNil(tab.sessionRepresentation[@"youTubeResume"]);
+        XCTAssertEqualObjects(tab.URLString, watch);
     }
 }
 

@@ -603,7 +603,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "const v=p.querySelector('video.html5-main-video') || p.querySelector('video');"
             "const ad=p.matches('.ad-showing,.ad-interrupting');"
             "const paused=!ad && p.getPlayerState?.()===2;"
-            "if(details?.isLive || data?.isLive || (!ad && (v?.duration===Infinity || v?.ended)))return {seconds:0,paused};"
+            "if(details?.isLive || data?.isLive || (!ad && (v?.duration===Infinity || v?.ended)))return {seconds:0,paused,ignoreResume:true};"
             "const start=configuredStart(response);"
             "if(start)return {seconds:start,paused};"
             // Never copy a clock from an ad or a failed decoder. A matching
@@ -1453,6 +1453,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 - (void)requestYouTubePlaybackForURL:(NSURL *)url {
     if (self.embeddedPlayback || ![url.path isEqualToString:@"/watch"]) return;
+    self.youTubeResume = nil;
     self.requestedYouTubeVideoID = BrowserYouTubeVideoID(url, NULL);
     self.youTubePlaybackRequestDeadline = CACurrentMediaTime() + 60;
 }
@@ -1581,8 +1582,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
             completion(nil);
             return;
         }
-        completion(BrowserYouTubeEmbedRequest(self.pageURL, NSBundle.mainBundle.bundleIdentifier, NO,
-                                             [state[@"seconds"] integerValue], selected && ![state[@"paused"] boolValue]));
+        if (selected || [state[@"ignoreResume"] boolValue]) self.youTubeResume = nil;
+        NSInteger resume = BrowserYouTubeResumeSeconds(self.youTubeResume, self.pageURL);
+        NSURLRequest *request = BrowserYouTubeEmbedRequest(self.pageURL, NSBundle.mainBundle.bundleIdentifier, NO,
+            [state[@"seconds"] integerValue], selected && ![state[@"paused"] boolValue]);
+        completion(request && resume ? BrowserYouTubePausedRequest(request, resume) : request);
     }];
 }
 
@@ -1630,6 +1634,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)publishPageURL {
     NSURL *url = self.currentURL;
     if (!url || [url isEqual:self.pageURL]) return;
+    if (!BrowserYouTubeResumeSeconds(self.youTubeResume, url)) self.youTubeResume = nil;
     self.emptyPageCheck = nil;
     self.youTubePlayerCheck = nil;
     if (self.requestedYouTubeVideoID && ![self.requestedYouTubeVideoID isEqual:BrowserYouTubeVideoID(url, NULL)]) {

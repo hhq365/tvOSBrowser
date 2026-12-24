@@ -522,11 +522,15 @@
             if (retry) source.retriedHLS = true;
             else source.noHLS = true;
             if (stalled && !source.pendingSeek) source.holdLastFrame();
-            source.stopHLS(source.video.currentTime);
+            source.stopHLS(suspendedTime(source) || source.video.currentTime);
             source.render(true);
         }
     }
 
+    function suspendedTime(source) {
+        if (!source || source.pendingSeek) return 0;
+        return window[Symbol.for('com.hhq365.tvbro.suspendedTime')]?.(source.video) || 0;
+    }
     let failed = false;
     function fallback(source) {
         if (failed) return;
@@ -536,7 +540,9 @@
         const retryAVC = !avcOnly && source?.sourceBuffers.some(b => advanced.test(b.codec));
         const retry = new URL(location.href);
         retry.hash = retryAVC ? 'tvbro-avc' : 'tvbro-standard';
-        const time = Math.floor(source?.pending ?? source?.video?.currentTime);
+        const paused = suspendedTime(source);
+        if (paused) retry.searchParams.set('autoplay', '0');
+        const time = Math.floor(source?.pending ?? (paused || source?.video?.currentTime));
         if (Number.isSafeInteger(time) && !source.video?.closest('.ad-showing,.ad-interrupting')) {
             if (time > 0) retry.searchParams.set('start', time);
             // Zero before metadata means the initial resume time still applies.

@@ -18,6 +18,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)webViewDidChangeTitle:(id)webView;
 - (void)webViewDidEncounterYouTubeEmbedRestriction:(id)webView;
 - (void)webViewDidLoseContentProcess:(id)webView;
+- (void)webViewDidSuspendYouTubePlayback:(id)webView;
 - (void)webViewDidChangeBlockedAdCount:(id)webView;
 - (void)webViewDidFinishLoad:(id _Nonnull)webView;
 - (void)webView:(id _Nonnull)webView didFailLoadWithError:(NSError * _Nonnull)error;
@@ -28,6 +29,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 
 @property (nullable, nonatomic, weak) id<BrowserWebViewDelegate> delegate;
 @property (nullable, nonatomic, weak) BrowserYouTubePlayerView *youTubePlayer;
+@property (nullable, nonatomic, copy) NSDictionary *youTubeResume;
 @property (nullable, nonatomic, readonly, strong) NSURLRequest *request;
 // The app-issued embed request, including the active codec retry and Referer.
 @property (nullable, nonatomic, readonly, copy) NSURLRequest *embedRequest;

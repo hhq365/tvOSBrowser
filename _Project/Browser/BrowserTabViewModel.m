@@ -70,6 +70,12 @@ static NSURL *DefaultIconURL(NSURL *page) {
     return self;
 }
 
+- (NSDictionary *)validatedYouTubeResume:(NSDictionary *)record {
+    if (![record isKindOfClass:NSDictionary.class]) return nil;
+    NSURL *url = [NSURL URLWithString:self.URLString.length ? self.URLString : self.requestURL];
+    return BrowserYouTubeResumeSeconds(record, url) > 0 ? record : nil;
+}
+
 - (instancetype)initWithSessionRepresentation:(NSDictionary *)sessionRepresentation {
     self = [self init];
     if (self == nil) {
@@ -88,6 +94,7 @@ static NSURL *DefaultIconURL(NSURL *page) {
     title = BrowserTabPageTitle(title, [NSURL URLWithString:URLString]);
     self.title = title.length > 0 ? title : @"New Tab";
     self.URLString = URLString;
+    self.youTubeResume = [self validatedYouTubeResume:sessionRepresentation[@"youTubeResume"]];
     self.defaultIconURL = DefaultIconURL([NSURL URLWithString:URLString]);
     NSData *png = sessionRepresentation[@"siteIcon"];
     if (self.defaultIconURL && [png isKindOfClass:NSData.class] && png.length <= 32768) {
@@ -109,6 +116,8 @@ static NSURL *DefaultIconURL(NSURL *page) {
     representation[@"previousURL"] = self.previousURL ?: @"";
     representation[@"title"] = self.title ?: @"New Tab";
     representation[@"URLString"] = self.URLString ?: @"";
+    NSDictionary *resume = [self validatedYouTubeResume:self.youTubeResume];
+    if (resume) representation[@"youTubeResume"] = resume;
     if (self.iconPNG && [self.defaultIconURL isEqual:DefaultIconURL([NSURL URLWithString:self.URLString])]) {
         representation[@"siteIcon"] = self.iconPNG;
     }

@@ -22,6 +22,8 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 @property (nonatomic) CGFloat headerHeight;
 @property (nonatomic) NSTimer *layoutTimer;
 @property (nonatomic) BOOL measuring;
+@property (nonatomic) CFTimeInterval nextPositionCheck;
+@property (nonatomic) NSUInteger positionCheck;
 @end
 
 @implementation BrowserYouTubePlayerView
@@ -102,8 +104,36 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [self.layoutTimer invalidate];
     self.layoutTimer = nil;
     [self cancelStartupChecks];
+    [self capturePositionBeforeSuspending:YES];
     [self.player setMediaPlaybackSuspended:YES];
     [self.player pauseAllMediaPlayback];
+}
+
+- (void)capturePositionBeforeSuspending:(BOOL)suspending {
+    BrowserWebView *page = self.page;
+    NSURL *url = page.pageURL;
+    if (page.youTubePlayer != self || !self.player || self.loadError || ![url.path isEqual:@"/watch"]) return;
+    NSString *videoID = BrowserYouTubeVideoID(url, NULL);
+    if (!videoID || ![self.navigationURL.lastPathComponent isEqual:videoID]) return;
+    NSUInteger check = ++self.positionCheck;
+    NSUInteger generation = self.loadGeneration;
+    NSInteger previous = BrowserYouTubeResumeSeconds(page.youTubeResume, url);
+    NSString *script = [NSString stringWithFormat:
+        @"window[Symbol.for('com.hhq365.tvbro.position')]?.('%@',%@,%ld)",
+        videoID, suspending ? @"true" : @"false", (long)previous];
+    __weak typeof(self) weakSelf = self;
+    [self.player evaluateJavaScript:script completion:^(id value) {
+        typeof(self) view = weakSelf;
+        if (!view || view.positionCheck != check || view.loadGeneration != generation ||
+            page.youTubePlayer != view || ![page.pageURL isEqual:url] || ![value isKindOfClass:NSNumber.class]) return;
+        if (value == (id)kCFBooleanTrue || value == (id)kCFBooleanFalse) return;
+        NSInteger seconds = [value integerValue];
+        if (seconds == previous || seconds < 0 || seconds > INT32_MAX) return;
+        page.youTubeResume = BrowserYouTubeResumeRecord(url, seconds);
+        if (suspending && [page.delegate respondsToSelector:@selector(webViewDidSuspendYouTubePlayback:)]) {
+            [page.delegate webViewDidSuspendYouTubePlayback:page];
+        }
+    }];
 }
 
 - (void)resumeLayout {
@@ -113,6 +143,11 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     // recommendations load. Never block the remote or scroll loop on WebKit.
     __weak typeof(self) weakSelf = self;
     self.layoutTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+        // Also sample in full screen, where layout measurements are skipped.
+        if (weakSelf.player && CACurrentMediaTime() >= weakSelf.nextPositionCheck) {
+            weakSelf.nextPositionCheck = CACurrentMediaTime() + 2;
+            [weakSelf capturePositionBeforeSuspending:NO];
+        }
         [weakSelf measurePlayer];
     }];
     if (self.retryOnResume) {
@@ -230,7 +265,8 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 
 - (void)reloadPlayer {
     self.retriedLoad = NO;
-    [self loadPlayerRequest:self.request];
+    if (BrowserYouTubeResumeSeconds(self.page.youTubeResume, self.page.pageURL)) [self retryPlayer];
+    else [self loadPlayerRequest:self.request];
 }
 
 - (void)retryPlayer {
@@ -238,19 +274,9 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     // startup the lost process can no longer tell us whether playback was
     // paused, so never replay the original autoplay flag in that case.
     NSURLRequest *request = self.player.embedRequest ?: self.request;
-    if (self.retryOnResume || !self.spinner.isAnimating) {
-        NSURLComponents *parts = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO];
-        NSMutableArray<NSURLQueryItem *> *items = parts.queryItems.mutableCopy;
-        for (NSUInteger i = 0; i < items.count; i++) {
-            if ([items[i].name isEqual:@"autoplay"]) {
-                items[i] = [NSURLQueryItem queryItemWithName:@"autoplay" value:@"0"];
-            }
-        }
-        parts.queryItems = items;
-        NSMutableURLRequest *paused = request.mutableCopy;
-        paused.URL = parts.URL;
-        request = paused;
-    }
+    NSInteger seconds = BrowserYouTubeResumeSeconds(self.page.youTubeResume, self.page.pageURL);
+    if (seconds || self.retryOnResume || !self.spinner.isAnimating)
+        request = BrowserYouTubePausedRequest(request, seconds);
     [self loadPlayerRequest:request];
 }
 
@@ -376,6 +402,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
              "else p.playVideo();"
              "return 'handled'})()"];
         if ([action isEqualToString:@"retry"]) [self reloadPlayer];
+        else if ([action isEqualToString:@"handled"]) [self capturePositionBeforeSuspending:NO];
         if (action.length) return YES;
     }
     return [[BrowserTVMedia new] controlVideoInWebView:self.player press:press];

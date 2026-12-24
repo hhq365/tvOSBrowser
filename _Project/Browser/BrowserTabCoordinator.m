@@ -6,6 +6,7 @@
 #import "BrowserTabViewModel.h"
 #import "BrowserViewModel.h"
 #import "BrowserWebView.h"
+#import "BrowserYouTubePlayer.h"
 
 static CGFloat const kThumbnailStagingOffset = 4096.0;
 
@@ -158,9 +159,10 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     return webView != nil && webView.superview == self.thumbnailStagingView;
 }
 
-- (BrowserWebView *)createConfiguredWebView {
+- (BrowserWebView *)createConfiguredWebViewForTab:(BrowserTabViewModel *)tab {
     BrowserWebView *webView = [[BrowserWebView alloc] initWithUserAgent:self.preferencesStore.userAgent
                                             allowsInlineMediaPlayback:YES];
+    webView.youTubeResume = tab.youTubeResume;
     webView.translatesAutoresizingMaskIntoConstraints = NO;
     webView.clipsToBounds = NO;
     webView.delegate = self.webViewDelegate;
@@ -230,7 +232,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 
     BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
     if (webView == nil) {
-        webView = [self createConfiguredWebView];
+        webView = [self createConfiguredWebViewForTab:tab];
         self.webViewsByTabIdentifier[tab.identifier] = webView;
     }
     self.activeWebView = webView;
@@ -306,6 +308,8 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 
 - (void)persistSession {
     for (BrowserTabViewModel *tab in self.viewModel.tabs) {
+        BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
+        if (webView) tab.youTubeResume = webView.youTubeResume;
         [self updateStoredScrollOffsetForTab:tab];
     }
     [self.sessionStore saveSessionForViewModel:self.viewModel];
@@ -396,7 +400,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     if (tab == self.activeTab || tab.snapshotImage) return;
     BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
     if (!webView) {
-        webView = [self createConfiguredWebView];
+        webView = [self createConfiguredWebViewForTab:tab];
         self.webViewsByTabIdentifier[tab.identifier] = webView;
     }
     [self parkWebViewForThumbnailing:webView];
@@ -522,7 +526,10 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         return;
     }
 
-    NSString *currentURL = self.activeWebView.request.URL.absoluteString;
+    NSURL *url = self.activeWebView.request.URL;
+    NSString *currentURL = url.absoluteString;
+    NSDictionary *resume = self.activeWebView.youTubeResume;
+    tab.youTubeResume = BrowserYouTubeResumeSeconds(resume, url) > 0 ? resume : nil;
     [self.webViewsByTabIdentifier[tab.identifier] pauseAllMediaPlayback];
     [self.webViewsByTabIdentifier[tab.identifier] removeFromSuperview];
     [self.webViewsByTabIdentifier removeObjectForKey:tab.identifier];

@@ -71,6 +71,8 @@
 		B002B8701BAE420500C744AF /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = B002B86E1BAE420500C744AF /* Main.storyboard */; };
 		B002B8721BAE420500C744AF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B002B8711BAE420500C744AF /* Assets.xcassets */; };
 		FCFA00000000000000000001 /* BrowserRemoteTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000002 /* BrowserRemoteTests.m */; };
+		FCFA00000000000000000020 /* BrowserTabViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A472D67F2B3001D58A1 /* BrowserTabViewModel.m */; };
+		FCFA00000000000000000021 /* BrowserTabIconLoader.m in Sources */ = {isa = PBXBuildFile; fileRef = 47FAC0DE1010010101010102 /* BrowserTabIconLoader.m */; };
 		FCFA00000000000000000012 /* BrowserWebView.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A622D6A3800001D58A1 /* BrowserWebView.m */; };
 		F11F10000000000000000004 /* BrowserScrollHistory.m in Sources */ = {isa = PBXBuildFile; fileRef = F11F10000000000000000002 /* BrowserScrollHistory.m */; };
 		FCFA00000000000000000013 /* BrowserAdFilterTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000014 /* BrowserAdFilterTests.m */; };
@@ -609,6 +611,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				FCFA00000000000000000001 /* BrowserRemoteTests.m in Sources */,
+				FCFA00000000000000000020 /* BrowserTabViewModel.m in Sources */,
+				FCFA00000000000000000021 /* BrowserTabIconLoader.m in Sources */,
 				FCFA00000000000000000012 /* BrowserWebView.m in Sources */,
 				BB4200000000000000000033 /* BrowserHLSServerTests.m in Sources */,
 				BB4200000000000000000029 /* BrowserHLSBridge.m in Sources */,
