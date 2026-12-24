@@ -300,9 +300,13 @@
     const hlsHandler = window.webkit?.messageHandlers?.tvBroHLS;
     const canStream = !!hlsHandler && !!probe.canPlayType('application/vnd.apple.mpegurl');
     const hlsLookahead = 10;
+    // The loopback server has a separate 72 MiB store. Leave room for
+    // the three playlists, even when the page has evicted older media.
+    const hlsMediaBudget = 70 * 1024 * 1024;
     class HLSStream {
         constructor(source, video, audio, target, time) {
             this.source = source;
+            this.mediaBytes = 0;
             this.id = crypto.getRandomValues(new Uint32Array(4)).join('');
             this.tracks = [video, audio].map((part, index) => {
                 const kind = index ? 'audio' : 'video';
@@ -362,30 +366,31 @@
             return track && part.start < (track.pendingEnd ?? track.end) - 0.001 &&
                 part.end > Math.max(track.start, this.source.video.currentTime + 0.05);
         }
-        // Publish bytes before advertising them. Preserve the sequence and
-        // absolute decode timestamps as the playlist slides past old media.
-        async publish(track) {
+        // Reserve space before awaiting either track's IPC. A full cache
+        // should delay future data, never tear down a playing decoder.
+        async appendTrack(track, now) {
             const { buffer, kind, entries, target } = track;
-            const source = this.source;
-            const previous = track.index;
-            const now = source.video.currentTime;
             for (const part of buffer.parts) {
                 if (part.end <= track.end + 0.001) continue;
                 if (part.start > track.end + 0.05 || part.start > now + 40) break;
                 if (part.start < track.end - 0.05 ||
                     Math.round(part.duration) > target || buffer.codec !== track.codec)
                     throw new Error('HLS representation changed');
-                // ABR can change the video header in the same SourceBuffer.
-                // Advertise that init exactly where its first fragment starts.
+                const newMap = track.init !== part.init;
+                const bytes = part.bytes.length;
+                const needed = bytes + (newMap ? part.init.length : 0);
+                if (this.mediaBytes + needed > hlsMediaBudget) return false;
+                this.mediaBytes += needed;
                 track.pendingEnd = part.end;
-                if (track.init !== part.init) {
+                if (newMap) {
                     track.map = kind + track.index + '.mp4';
                     await this.put(track.map, part.init);
                     track.init = part.init;
                 }
                 const name = kind[0] + track.index + '.m4s';
                 await this.put(name, part.bytes);
-                entries.push({ name, map: track.map, end: part.end, duration: part.duration });
+                entries.push({ name, bytes, map: track.map, mapBytes: part.init.length,
+                    start: part.start, end: part.end, duration: part.duration });
                 track.index++;
                 track.end = part.end;
                 track.pendingEnd = null;
@@ -393,15 +398,25 @@
                 if (!this.url && part.end >= this.prerollEnd) break;
             }
             if (!entries.length) throw new Error('No HLS data');
-            const ended = (source.duration > 0 && track.end >= source.duration - 0.08) ||
-                (source.readyState === 'ended' && track.end >= buffer.parts[buffer.parts.length - 1]?.end);
+            return true;
+        }
+        async writePlaylist(track, now, pressure, ended) {
+            const { kind, entries, target } = track;
             const removed = [];
-            while (entries.length > 4 && entries[0].end < now - 20) {
+            let released = 0;
+            const cutoff = pressure ? now : now - 20;
+            while (entries.length > (pressure ? 1 : 4) && entries[0].end <= cutoff) {
                 const old = entries.shift();
                 removed.push(old.name);
-                if (entries[0].map !== old.map) removed.push(old.map);
+                released += old.bytes;
+                if (entries[0].map !== old.map) {
+                    removed.push(old.map);
+                    released += old.mapBytes;
+                }
             }
-            if (previous === track.index && track.ended === ended && !removed.length) return;
+            if (track.published === track.index && track.ended === ended && !removed.length) return;
+            track.start = entries[0].start;
+            this.from = Math.max(this.from, track.start);
             const lines = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-TARGETDURATION:' + target,
                 '#EXT-X-MEDIA-SEQUENCE:' + (track.index - entries.length),
                 '#EXT-X-START:TIME-OFFSET=0,PRECISE=YES'];
@@ -415,8 +430,39 @@
             }
             if (ended) lines.push('#EXT-X-ENDLIST');
             await this.put(kind + '.m3u8', lines.join('\n') + '\n');
+            track.published = track.index;
             track.ended = ended;
+            // Stop advertising old resources before deleting them. Reuse
+            // the space only after the server confirms the removal.
             if (removed.length) await this.post('remove', { names: removed });
+            this.mediaBytes -= released;
+        }
+        atEnd(track) {
+            const { duration, readyState } = this.source;
+            const parts = track.buffer.parts, last = parts[parts.length - 1];
+            // Rounding tolerance must never swallow a real last fragment.
+            // An evicted tail can also be restored after endOfStream().
+            if (last && last.end > track.end + 0.001) return false;
+            if (duration > 0) return track.end >= duration - (readyState === 'ended' ? 0.15 : 0.08);
+            return readyState === 'ended' && !!last;
+        }
+        async publish() {
+            // Leave both final playlists and their files unchanged on timer ticks.
+            if (this.tracks.every(t => t.ended && this.atEnd(t))) return;
+            const source = this.source, now = source.video.currentTime;
+            for (let pass = 0; pass < 2; pass++) {
+                const fits = await Promise.all(this.tracks.map(t => this.appendTrack(t, now)));
+                if (this.closed) return;
+                const pressure = fits.includes(false);
+                const ended = !pressure && this.tracks.every(t => this.atEnd(t));
+                const before = this.mediaBytes;
+                // A seek back may have happened while the bridge was busy.
+                const safeTime = Math.min(now, source.video.currentTime);
+                await Promise.all(this.tracks.map(t => this.writePlaylist(t, safeTime, pressure, ended)));
+                // Retry immediately after making space. If the playhead
+                // hasn't passed a fragment yet, the monitor will try later.
+                if (this.closed || !pressure || this.mediaBytes >= before) break;
+            }
         }
         async update() {
             if (this.busy || this.closed) return;
@@ -426,7 +472,7 @@
                 if (!this.url) {
                     const root = await this.post('open');
                     const [v, a] = this.tracks;
-                    await Promise.all(this.tracks.map(t => this.publish(t)));
+                    await this.publish();
                     const codecs = v.codec && a.codec ? ',CODECS="' + v.codec + ',' + a.codec + '"' : '';
                     await this.put('index.m3u8', '#EXTM3U\n#EXT-X-VERSION:7\n' +
                         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n' +
@@ -445,7 +491,7 @@
                     }
                     source.loadWindow(playback);
                 }
-                await Promise.all(this.tracks.map(t => this.publish(t)));
+                await this.publish();
                 if (!this.closed) source.until = Math.min(...this.tracks.map(t => t.end));
             } catch {
                 this.fail();
@@ -770,7 +816,7 @@
             }
             return ranges(both);
         }
-        partAt(buffer, time) {
+        partAt(buffer, time, forHLS = false) {
             if (!buffer) return;
             let i = buffer.parts.findIndex(p => containsTime(p, time));
             if (i < 0) return;
@@ -780,8 +826,9 @@
             while (++i < buffer.parts.length) {
                 const next = buffer.parts[i];
                 if (next.start > parts[parts.length - 1].end + 0.05 || next.init !== init) break;
-                // Allow at least one more fragment so playback can cross a boundary.
-                if (parts.length >= 2 && bytes + next.bytes.length > 28 * 1024 * 1024) break;
+                // Only a muxed Blob needs a contiguous allocation. HLS sends
+                // each segment separately and can use the full buffered span.
+                if (!forHLS && parts.length >= 2 && bytes + next.bytes.length > 28 * 1024 * 1024) break;
                 parts.push(next);
                 bytes += next.bytes.length;
             }
@@ -1031,6 +1078,7 @@
         // A Blob has a finite duration. Do not let the end of a temporary
         // playback window reach YouTube as the end of the entire video.
         hasMore() {
+            if (this.hls?.tracks.every(t => t.ended)) return false;
             return !Number.isFinite(this.duration) || this.until < this.duration - 0.15;
         }
         hold(time) {
@@ -1068,12 +1116,10 @@
                 p.start > now + 0.2 && p.start < now + 1.5 && p.start < this.until - 0.6);
             if (advancing && left > 4 && !boundary) return;
             const time = stage ? boundary?.start ?? (this.until - (tryHLS && left > 2 ? 1.8 : 1)) : now;
-            const video = this.partAt(pictures, time);
-            const audio = this.partAt(
-                this.sourceBuffers.find(s => s.kind === 'audio'),
-                time
-            );
-            const end = Math.min(video?.end || 0, audio?.end || 0);
+            const sound = this.sourceBuffers.find(s => s.kind === 'audio');
+            let video = this.partAt(pictures, time, tryHLS);
+            let audio = this.partAt(sound, time, tryHLS);
+            let end = Math.min(video?.end || 0, audio?.end || 0);
             if (!video || !audio || (advancing && end <= this.until + 0.05)) {
                 if (advancing && this.hasMore() && left <= 0.1) {
                     this.hold(this.until);
@@ -1129,6 +1175,12 @@
                 }
             }
             if (advancing && left > 2) return;
+            if (tryHLS) {
+                video = this.partAt(pictures, time);
+                audio = this.partAt(sound, time);
+                end = Math.min(video.end, audio.end);
+                if (advancing && end <= this.until + 0.05) return;
+            }
             const start = video.parts[0].start;
             // The two tracks often use different segment lengths.
             video.parts = video.parts.filter(p => p.start < end);
@@ -1240,7 +1292,8 @@
             if (this.hls && !this.loading && this.url) {
                 if (Math.abs(t - this.video.currentTime) < 0.015) return;
                 const available = native.seekable.get.call(this.output);
-                if (!available.length || t < this.base + available.start(0) ||
+                // The native seekable range may lag a playlist eviction.
+                if (!available.length || t < this.hls.from || t < this.base + available.start(0) ||
                     t >= this.base + available.end(available.length - 1)) this.stopHLS(t);
             }
             if (!this.loading && this.url && t >= this.from && t < this.until) {

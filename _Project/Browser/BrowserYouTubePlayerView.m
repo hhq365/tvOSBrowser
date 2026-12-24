@@ -163,15 +163,8 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     if (self.measuring || !self.page.window || self.fullScreen) return;
     self.measuring = YES;
     NSUInteger generation = self.loadGeneration;
-    NSString *script = @"(()=>{"
-        "if(window[Symbol.for('com.hhq365.tvbro.watchCover')]?.('expired'))return 'expired';"
-        "const p=document.querySelector('#movie_player') || document.querySelector('#player-container-inner, #player-container-id');"
-        "if(!p) return null;"
-        "const r=p.getBoundingClientRect();"
-        "if(r.width<100 || r.height<60 || (r.width>=innerWidth-1 && r.height>=innerHeight-1)) return null;"
-        "const masthead=document.querySelector('#masthead-container,ytm-mobile-topbar-renderer');"
-        "return [r.left+scrollX,r.top+scrollY,r.width,r.height,innerWidth,masthead?.getBoundingClientRect().bottom||0];"
-        "})()";
+    NSString *script = [NSString stringWithFormat:
+        @"window[Symbol.for('com.hhq365.tvbro.watchFrame')]?.('%@')", self.navigationURL.lastPathComponent];
     __weak typeof(self) weakSelf = self;
     [self.page evaluateJavaScript:script completion:^(id result) {
         typeof(self) view = weakSelf;
