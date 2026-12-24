@@ -2,6 +2,8 @@
 #import "BrowserWebView.h"
 #import "BrowserYouTubePlayer.h"
 
+static char BrowserListOffsetContext;
+
 @interface BrowserHistoryPosition : NSObject
 @property (nonatomic) CGPoint offset;
 @property (nonatomic) NSValue *cursorOrigin;
@@ -17,6 +19,12 @@
     __weak BrowserWebView *_page;
     NSMapTable<id, BrowserHistoryPosition *> *_positions;
     id _currentItem;
+    __weak UIScrollView *_scroll;
+    NSURL *_listURL;
+    CGPoint _listOffset;
+    NSURL *_recoveryURL;
+    BrowserHistoryPosition *_recoveryPosition;
+    BrowserHistoryPosition *_restoringPosition;
     NSObject *_restoreToken;
     BOOL _interruptedBeforeCommit;
     BOOL _resumeAfterCommit;
@@ -29,6 +37,8 @@
 - (instancetype)initWithPage:(BrowserWebView *)page {
     if ((self = [super init])) {
         _page = page;
+        _scroll = page.scrollView;
+        [_scroll addObserver:self forKeyPath:@"contentOffset" options:0 context:&BrowserListOffsetContext];
         // Two visits to the same URL can have different positions. Let WebKit
         // discard the corresponding record when it prunes a history entry.
         _positions = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
@@ -37,12 +47,57 @@
     return self;
 }
 
+- (void)dealloc {
+    [_scroll removeObserver:self forKeyPath:@"contentOffset" context:&BrowserListOffsetContext];
+}
+
+// WebKit resets the offset, then the document size, *before* reporting a
+// process loss. Defer only the zero sample to distinguish teardown from a
+// deliberate return to the top. Scrolling never needs a JavaScript round trip.
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    if (context != &BrowserListOffsetContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    if (!_listURL || _recoveryPosition) return;
+    CGPoint offset = _scroll.contentOffset;
+    if (!isfinite(offset.x) || !isfinite(offset.y)) return;
+    if (offset.y > 0) {
+        _listOffset = offset;
+    } else if (_listOffset.y > 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIScrollView *scroll = self->_scroll;
+            if (scroll.contentOffset.y <= 0 && scroll.contentSize.height > CGRectGetHeight(scroll.bounds)) {
+                self->_listOffset = CGPointZero;
+            }
+        });
+    }
+}
+
+- (void)preserveListPositionForRecovery {
+    if (!_listURL || _recoveryPosition) return;
+    // A second failure while rebuilding a long grid must not replace the
+    // original target with the end of a partially loaded batch.
+    _recoveryURL = _listURL;
+    _recoveryPosition = _restoringPosition;
+    if (!_recoveryPosition) {
+        _recoveryPosition = [BrowserHistoryPosition new];
+        _recoveryPosition.offset = _listOffset;
+    }
+    _restoreToken = nil;
+    _restoringPosition = nil;
+}
+
 - (void)navigationStarted {
+    _listURL = nil;
+    _listOffset = CGPointZero;
     _interruptedBeforeCommit = NO;
     // Home can reload its current entry from popstate. Discard callbacks
     // from the outgoing document, but keep the pending restoration.
     if (_restoreToken) _resumeAfterCommit = YES;
     _restoreToken = nil;
+    _restoringPosition = nil;
 }
 
 - (void)cancelRestoration {
@@ -51,12 +106,15 @@
     if (_page.isLoading && !_page.pageURL) _interruptedBeforeCommit = YES;
     _resumeAfterCommit = NO;
     _restoreToken = nil;
+    _restoringPosition = nil;
+    _recoveryPosition = nil;
+    _recoveryURL = nil;
 }
 
 - (void)savePosition {
     // Rapid Back / Forward can leave before the previous target is reachable.
     // Keep that target until the user takes over or restoration settles.
-    if (!_currentItem || !_page.pageURL || _restoreToken) return;
+    if (!_currentItem || !_page.pageURL || _restoreToken || _recoveryPosition) return;
     CGPoint offset = _page.scrollView.contentOffset;
     if (!isfinite(offset.x) || !isfinite(offset.y)) return;
     BrowserHistoryPosition *position = [_positions objectForKey:_currentItem];
@@ -83,15 +141,29 @@
 }
 
 - (void)didNavigateToItem:(id)item {
+    NSURL *url = _page.pageURL;
+    if (!url) return;
+    if (![_listURL isEqual:url]) {
+        _listURL = BrowserYouTubeIsListURL(url) ? url : nil;
+        _listOffset = CGPointZero;
+    }
+    // A reload may retain the current entry or replace it. Only this one
+    // recovery can cross entry identities, and never across a redirect.
+    BrowserHistoryPosition *recovery = [_recoveryURL isEqual:url] ? _recoveryPosition : nil;
+    _recoveryURL = nil;
+    _recoveryPosition = nil;
     BOOL interrupted = _interruptedBeforeCommit;
     _interruptedBeforeCommit = NO;
-    if (!item || (item == _currentItem && !_resumeAfterCommit)) return;
+    if (!recovery && (!item || (item == _currentItem && !_resumeAfterCommit))) return;
     _resumeAfterCommit = NO;
     _currentItem = item;
     _restoreToken = nil;
+    _restoringPosition = nil;
     if (interrupted) return;
-    BrowserHistoryPosition *position = [_positions objectForKey:item];
+    if (recovery && item) [_positions setObject:recovery forKey:item];
+    BrowserHistoryPosition *position = recovery ?: [_positions objectForKey:item];
     if (!position) return;
+    _restoringPosition = position;
     if (position.cursorOrigin && self.cursorView) {
         CGRect frame = self.cursorView.frame;
         frame.origin = position.cursorOrigin.CGPointValue;
@@ -101,7 +173,7 @@
     _stableSamples = 0;
     _lastLayoutHeight = 0;
     _targetY = position.offset.y;
-    _deadline = CACurrentMediaTime() + (position.videoID ? 30 : 5);
+    _deadline = CACurrentMediaTime() + (position.videoID ? 30 : (recovery ? 15 : 5));
     _restoreToken = [NSObject new];
     [self restorePosition:_restoreToken];
 }
@@ -112,7 +184,7 @@
         [self cancelRestoration];
         return;
     }
-    BrowserHistoryPosition *position = [_positions objectForKey:_currentItem];
+    BrowserHistoryPosition *position = _restoringPosition;
     if (!position.videoID) {
         [self applyPosition:token cardTop:nil];
         return;
@@ -146,7 +218,7 @@
         [self cancelRestoration];
         return;
     }
-    BrowserHistoryPosition *position = [_positions objectForKey:_currentItem];
+    BrowserHistoryPosition *position = _restoringPosition;
     CGPoint target = position.offset;
     BOOL found = [top isKindOfClass:NSNumber.class] && isfinite(top.doubleValue);
     CGSize size = scroll.contentSize;

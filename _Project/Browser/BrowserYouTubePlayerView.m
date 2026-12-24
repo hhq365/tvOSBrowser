@@ -16,6 +16,8 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 @property (nonatomic) UIActivityIndicatorView *spinner;
 @property (nonatomic) UILabel *loadError;
 @property (nonatomic) BOOL retriedLoad;
+@property (nonatomic) BOOL retryOnResume;
+@property (nonatomic) NSUInteger loadGeneration;
 @property (nonatomic) CGRect documentFrame;
 @property (nonatomic) CGFloat headerHeight;
 @property (nonatomic) NSTimer *layoutTimer;
@@ -25,22 +27,32 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 @implementation BrowserYouTubePlayerView
 
 + (void)showOnPage:(BrowserWebView *)page whileActive:(BOOL (^)(void))stillActive {
+    if (page.youTubePlayer) {
+        [page.youTubePlayer startWhileActive:stillActive];
+        return;
+    }
+    // Once the original page has been uncovered, toolbar changes must not
+    // replace it with a new overlay, even if the slot eventually appears.
+    [page evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.('expired')" completion:^(id expired) {
+        if ([expired isEqual:@YES] || !stillActive() || page.youTubePlayer) return;
+        [[self prepareOnPage:page] startWhileActive:stillActive];
+    }];
+}
+
+- (void)startWhileActive:(BOOL (^)(void))stillActive {
     // Measure the slot and show one indicator while YouTube resolves the
     // start position. Suspending the watch page earlier cancels autoplay.
-    BrowserYouTubePlayerView *view = page.youTubePlayer ?: [self prepareOnPage:page];
-    [view resumeLayout];
-    if (view.request) return;
+    [self resumeLayout];
+    if (self.request) return;
+    BrowserWebView *page = self.page;
     [page resolveYouTubePlayerForPage:page.pageURL completion:^(NSURLRequest *request) {
-        if (page.youTubePlayer != view) return;
+        if (page.youTubePlayer != self) return;
         if (!request || !stillActive()) {
-            [view removeFromSuperview];
+            [self removeFromSuperview];
             return;
         }
-        view.request = request;
-        [page setMediaPlaybackSuspended:YES];
-        if (page.youTubePlayer != view || view.player) return;
-        if (CGRectIsEmpty(view.documentFrame)) [view measurePlayer];
-        else [view loadPlayer];
+        self.request = request;
+        [self measurePlayer];
     }];
 }
 
@@ -72,13 +84,11 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         BOOL ownsPage = self.page.youTubePlayer == self;
         if (ownsPage) self.page.youTubePlayer = nil;
         self.player.delegate = nil;
-        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkPlayerContent) object:nil];
-        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealPlayer) object:nil];
         [self suspend];
         [self.player stopLoading];
         // Suspending the embed can run the main loop. A new player may have
         // taken over the page while the old one was shutting down.
-        if (ownsPage && self.request && !self.page.youTubePlayer) [self.page setMediaPlaybackSuspended:NO];
+        if (ownsPage && self.player && !self.page.youTubePlayer) [self.page setMediaPlaybackSuspended:NO];
     }
     [super willMoveToSuperview:newSuperview];
 }
@@ -91,6 +101,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     if (!self.layoutTimer) return;
     [self.layoutTimer invalidate];
     self.layoutTimer = nil;
+    [self cancelStartupChecks];
     [self.player setMediaPlaybackSuspended:YES];
     [self.player pauseAllMediaPlayback];
 }
@@ -104,13 +115,21 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     self.layoutTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
         [weakSelf measurePlayer];
     }];
+    if (self.retryOnResume) {
+        [self retryPlayer];
+    } else if (self.player && self.spinner.isAnimating) {
+        [self performSelector:@selector(finishStartup) withObject:nil afterDelay:12];
+        [self checkPlayerContent];
+    }
     [self measurePlayer];
 }
 
 - (void)measurePlayer {
     if (self.measuring || !self.page.window || self.fullScreen) return;
     self.measuring = YES;
+    NSUInteger generation = self.loadGeneration;
     NSString *script = @"(()=>{"
+        "if(window[Symbol.for('com.hhq365.tvbro.watchCover')]?.('expired'))return 'expired';"
         "const p=document.querySelector('#movie_player') || document.querySelector('#player-container-inner, #player-container-id');"
         "if(!p) return null;"
         "const r=p.getBoundingClientRect();"
@@ -119,16 +138,21 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         "return [r.left+scrollX,r.top+scrollY,r.width,r.height,innerWidth,masthead?.getBoundingClientRect().bottom||0];"
         "})()";
     __weak typeof(self) weakSelf = self;
-    [self.page evaluateJavaScript:script completion:^(NSArray *result) {
+    [self.page evaluateJavaScript:script completion:^(id result) {
         typeof(self) view = weakSelf;
         view.measuring = NO;
-        if (!view.layoutTimer || view.fullScreen || view.page.youTubePlayer != view) return;
+        if (view.loadGeneration != generation || !view.layoutTimer || view.fullScreen || view.page.youTubePlayer != view) return;
+        if ([result isEqual:@"expired"]) {
+            if (!view.player) [view removeFromSuperview];
+            return;
+        }
         CGFloat width = CGRectGetWidth(view.page.bounds);
-        CGRect frame = BrowserYouTubePlayerFrame(result, width);
+        NSArray *metrics = result;
+        CGRect frame = BrowserYouTubePlayerFrame(metrics, width);
         if (CGRectIsEmpty(frame)) return;
         view.documentFrame = frame;
-        CGFloat header = result.count > 5 && [result[5] isKindOfClass:NSNumber.class] ? [result[5] doubleValue] : 0;
-        view.headerHeight = isfinite(header) ? MAX(0, header * width / [result[4] doubleValue]) : 0;
+        CGFloat header = metrics.count > 5 && [metrics[5] isKindOfClass:NSNumber.class] ? [metrics[5] doubleValue] : 0;
+        view.headerHeight = isfinite(header) ? MAX(0, header * width / [metrics[4] doubleValue]) : 0;
         [view updatePosition];
         if (view.request && !view.player) [view loadPlayer];
     }];
@@ -169,6 +193,10 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     // On tvOS the desktop embed can stop receiving media after the first
     // minute. Keep the mobile player profile local to this foreground view.
     self.player = [[BrowserWebView alloc] initForEmbeddedPlaybackWithUserAgent:BrowserPreferencesStore.mobileUserAgent];
+    // Suspend only after finding a usable slot. If measurement times out,
+    // the page's own fallback must still be able to play.
+    [self.page setMediaPlaybackSuspended:YES];
+    if (self.page.youTubePlayer != self) return;
     self.player.delegate = self;
     self.player.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.player.scrollView.scrollEnabled = NO;
@@ -181,23 +209,86 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [self reloadPlayer];
 }
 
-- (void)reloadPlayer {
-    if (!self.player) return;
+- (void)cancelStartupChecks {
+    // A retry can commit at the same URL before a previous probe returns.
+    self.loadGeneration++;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkPlayerContent) object:nil];
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(revealPlayer) object:nil];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(finishStartup) object:nil];
+}
+
+- (void)loadPlayerRequest:(NSURLRequest *)request {
+    if (!self.player || self.page.youTubePlayer != self) return;
+    [self cancelStartupChecks];
     [self.loadError removeFromSuperview];
     self.loadError = nil;
-    self.retriedLoad = NO;
+    self.retryOnResume = NO;
     self.loadingCover.hidden = NO;
     [self.spinner startAnimating];
-    [self performSelector:@selector(revealPlayer) withObject:nil afterDelay:12];
-    [self.player loadRequest:self.request];
+    [self performSelector:@selector(finishStartup) withObject:nil afterDelay:12];
+    [self.player loadRequest:request];
+}
+
+- (void)reloadPlayer {
+    self.retriedLoad = NO;
+    [self loadPlayerRequest:self.request];
+}
+
+- (void)retryPlayer {
+    // Preserve the requested start, codec fallback and app Referer. After
+    // startup the lost process can no longer tell us whether playback was
+    // paused, so never replay the original autoplay flag in that case.
+    NSURLRequest *request = self.player.embedRequest ?: self.request;
+    if (self.retryOnResume || !self.spinner.isAnimating) {
+        NSURLComponents *parts = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO];
+        NSMutableArray<NSURLQueryItem *> *items = parts.queryItems.mutableCopy;
+        for (NSUInteger i = 0; i < items.count; i++) {
+            if ([items[i].name isEqual:@"autoplay"]) {
+                items[i] = [NSURLQueryItem queryItemWithName:@"autoplay" value:@"0"];
+            }
+        }
+        parts.queryItems = items;
+        NSMutableURLRequest *paused = request.mutableCopy;
+        paused.URL = parts.URL;
+        request = paused;
+    }
+    [self loadPlayerRequest:request];
 }
 
 - (void)revealPlayer {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:_cmd object:nil];
+    [self cancelStartupChecks];
     [self.spinner stopAnimating];
     self.loadingCover.hidden = YES;
+}
+
+- (void)finishStartup {
+    if (!self.layoutTimer || !self.spinner.isAnimating || self.page.youTubePlayer != self) return;
+    NSURL *url = self.player.pageURL;
+    // Keep the spinner until a slow navigation actually commits. Once there
+    // is content, let YouTube show its own controls, prompts and buffering.
+    if (!url && self.player.isLoading) {
+        [self performSelector:_cmd withObject:nil afterDelay:2];
+        return;
+    }
+    if (!url) {
+        [self playerUnavailable];
+        return;
+    }
+    if (self.player.isLoading || ![url isEqual:self.player.embedRequest.URL]) {
+        [self revealPlayer];
+        return;
+    }
+    NSUInteger generation = self.loadGeneration;
+    __weak typeof(self) weakSelf = self;
+    [self.player evaluateJavaScript:
+        @"document.readyState==='complete' && !!document.body && !document.body.innerText.trim() && "
+         "!document.body.querySelector(':not(script):not(style):not(noscript):not(link)')"
+        completion:^(id empty) {
+            typeof(self) view = weakSelf;
+            if (!view || view.loadGeneration != generation || view.page.youTubePlayer != view ||
+                ![view.player.pageURL isEqual:url]) return;
+            if ([empty isEqual:@YES]) [view playerUnavailable];
+            else [view revealPlayer];
+        }];
 }
 
 - (void)webViewDidChangePageURL:(id)webView {
@@ -212,11 +303,13 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 - (void)checkPlayerContent {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:_cmd object:nil];
     NSURL *url = self.player.pageURL;
-    if (!url || self.page.youTubePlayer != self) return;
+    if (!url || !self.layoutTimer || self.loadError || self.page.youTubePlayer != self) return;
+    NSUInteger generation = self.loadGeneration;
     __weak typeof(self) weakSelf = self;
     [self.player checkYouTubeEmbedWithCompletion:^(BOOL ready, BOOL restricted) {
         typeof(self) view = weakSelf;
-        if (!view || view.page.youTubePlayer != view || ![view.player.pageURL isEqual:url]) return;
+        if (!view || view.loadGeneration != generation || view.page.youTubePlayer != view ||
+            ![view.player.pageURL isEqual:url]) return;
         if (restricted && [url.path isEqual:view.request.URL.path]) {
             [view.page restoreYouTubePageForVideoID:url.lastPathComponent];
         } else if (ready) {
@@ -228,12 +321,25 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     }];
 }
 
+- (void)webViewDidLoseContentProcess:(id)webView {
+    if (webView == self.player) [self playerUnavailable];
+}
+
+- (void)playerUnavailable {
+    NSError *error = [NSError errorWithDomain:BrowserContentProcessErrorDomain code:1
+        userInfo:@{NSLocalizedDescriptionKey: @"The embedded player stopped responding."}];
+    [self webView:self.player didFailLoadWithError:error];
+}
+
 - (void)webView:(id)webView didFailLoadWithError:(NSError *)error {
-    if (error.code == NSURLErrorCancelled) return;
-    if (!self.retriedLoad && [error.domain isEqualToString:NSURLErrorDomain] &&
-        (error.code == NSURLErrorNetworkConnectionLost || error.code == NSURLErrorTimedOut)) {
+    if (webView != self.player || self.page.youTubePlayer != self || self.loadError ||
+        self.retryOnResume || error.code == NSURLErrorCancelled) return;
+    BOOL transient = [error.domain isEqualToString:NSURLErrorDomain] &&
+        (error.code == NSURLErrorNetworkConnectionLost || error.code == NSURLErrorTimedOut);
+    if (!self.retriedLoad && (transient || [error.domain isEqual:BrowserContentProcessErrorDomain])) {
         self.retriedLoad = YES;
-        [self.player loadRequest:self.player.embedRequest ?: self.request];
+        if (self.layoutTimer) [self retryPlayer];
+        else self.retryOnResume = YES;
         return;
     }
     [self revealPlayer];
@@ -287,7 +393,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 }
 
 - (BOOL)dismissSettingsIfVisible {
-    if (!self.player || self.hidden || !self.window) return NO;
+    if (!self.player || self.loadError || self.hidden || !self.window) return NO;
     NSString *action = [self.player stringByEvaluatingJavaScriptFromString:
         @"window[Symbol.for('com.hhq365.tvbro.playerControls')]?.('back')"];
     return [action isEqualToString:@"handled"];
@@ -297,6 +403,11 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 - (BOOL)handlePoint:(CGPoint)point hoverCompletion:(void (^)(BOOL))completion {
     BOOL select = completion == nil;
     if (!self.player || self.hidden || !CGRectContainsPoint(self.frame, point)) return NO;
+    if (self.loadError) {
+        if (select) [self reloadPlayer];
+        else completion(YES);
+        return YES;
+    }
     CGPoint local = [self.player convertPoint:point fromView:self.page];
     NSString *script = [NSString stringWithFormat:
         @"window[Symbol.for('com.hhq365.tvbro.playerControls')]?.('%@',%.5f,%.5f)",
@@ -307,7 +418,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     }
     NSString *action = [self.player stringByEvaluatingJavaScriptFromString:script];
     if ([action isEqualToString:@"fullscreen"]) self.fullScreen = !self.fullScreen;
-    else if ([action isEqualToString:@"toggle"] || (select && self.loadError)) [self control:UIPressTypeSelect];
+    else if ([action isEqualToString:@"toggle"]) [self control:UIPressTypeSelect];
     return YES;
 }
 

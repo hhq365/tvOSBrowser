@@ -19,6 +19,10 @@ static NSString * const kBrowserAdRuleList = @"TVBrowserAdsV2";
 static char BrowserPageURLContext;
 static char BrowserPageTitleContext;
 
+static BOOL BrowserCanRetryYouTubePage(NSURL *url, NSURLRequest *request) {
+    return [request.HTTPMethod isEqual:@"GET"] && (BrowserYouTubeIsListURL(url) || BrowserYouTubeVideoID(url, NULL));
+}
+
 static void BrowserEnsureWebKitRuntimeLoaded(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -512,7 +516,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         "const style=document.createElement('style');"
         "style.textContent='#movie_player{opacity:0!important;pointer-events:none!important;transition:none!important}"
                            "#player-api,#player-container-inner,#player-container-id,ytd-player{background-color:black!important}';"
-        "let current,timeout,returnedList,expired=false;"
+        "let current,timeout,returnedList,expired=false,attempted=false;"
         // A same-document Back can leave the original player in the list.
         // It may even finish buffering after WebKit resumes the browsing tab.
         "const listPath=/^\\/(?:$|results$|playlist$|feed(?:\\/|$)|@|channel\\/|c\\/|user\\/)/;"
@@ -553,7 +557,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "if(returnedList!==url.pathname)returnedList=null;"
             "if(id!==current){"
                 "if(current && !id && listPath.test(url.pathname))returnedList=url.pathname;"
-                "clearTimeout(timeout);current=id;expired=false;"
+                "clearTimeout(timeout);current=id;expired=false;attempted=false;"
                 "if(!id){if(returnedList)stopWatch();uncover();return;}"
                 // If no player can take over, leave the original page usable.
                 "timeout=setTimeout(reveal,10000);"
@@ -582,6 +586,12 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "update();"
             "if(current!==expected)return 'wait';"
             "if(restore)return reveal();"
+            // A parked tab can finish loading long before its first foreground
+            // player request. Give it the same window to find a usable slot.
+            "if(!attempted){"
+                "attempted=true;expired=false;clearTimeout(timeout);timeout=setTimeout(reveal,10000);update();"
+            "}"
+            "if(expired)return 'page';"
             "const p=document.querySelector('#movie_player');"
             "const watch=p?.closest('ytd-watch-flexy[video-id]')||document.querySelector('ytd-watch-flexy[video-id]');"
             "if(watch && watch.getAttribute('video-id')!==current)return 'wait';"
@@ -613,7 +623,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             // Explicit URL offsets and account-provided starts take precedence.
             "return {seconds:seconds<3?0:seconds,atStart:seconds<3,paused};"
         "};"
-        "window[Symbol.for('com.hhq365.tvbro.watchCover')]=update;"
+        "window[Symbol.for('com.hhq365.tvbro.watchCover')]=attached=>attached==='expired'?attempted&&expired:update(attached);"
         "addEventListener('popstate',()=>update());"
         "addEventListener('pageshow',()=>update());"
         "addEventListener('yt-navigate-finish',()=>update());"
@@ -667,8 +677,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nullable, nonatomic) NSURL *fittedPageURL;
 @property (nullable, nonatomic, readwrite, copy) NSURL *pageURL;
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
-@property (nonatomic, copy) NSURL *terminatedPageURL;
-@property (nonatomic) NSTimeInterval lastListRecovery;
+@property (nonatomic, copy) NSURL *pendingRecoveryURL;
+@property (nonatomic, copy) NSURL *lastRecoveryURL;
+@property (nonatomic) NSTimeInterval lastRecoveryTime;
+@property (nonatomic) NSObject *emptyPageCheck;
 @property (nonatomic) NSObject *youTubePlayerCheck;
 @property (nonatomic, copy) NSString *requestedYouTubeVideoID;
 @property (nonatomic) CFTimeInterval youTubePlaybackRequestDeadline;
@@ -979,6 +991,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (request == nil || self.runtimeWebView == nil) {
         return;
     }
+    self.pendingRecoveryURL = nil;
     if (self.embeddedPlayback) self.embedRequest = request;
     self.lastRequest = request;
     if (self.compilingRules) {
@@ -993,6 +1006,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)stopLoading {
+    self.pendingRecoveryURL = nil;
     self.pendingRequest = nil;
     SEL stop = NSSelectorFromString(@"stopLoading");
     if ([self.runtimeWebView respondsToSelector:stop]) {
@@ -1001,14 +1015,21 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)reload {
+    self.pendingRecoveryURL = nil;
     [self cancelYouTubePlaybackRequest];
+    // Before the first commit WKWebView can have no reloadable entry, or
+    // still point at the list the user was leaving for a watch page.
+    NSURLRequest *request = self.lastRequest;
+    BOOL retryGET = !self.pageURL && !self.embeddedPlayback && BrowserCanRetryYouTubePage(request.URL, request);
     SEL selector = NSSelectorFromString(@"reload");
-    if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
-        ((void (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
+    if ((!retryGET || [self.currentURL isEqual:request.URL]) && [self.runtimeWebView respondsToSelector:selector]) {
+        if (((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector)) return;
     }
+    if (retryGET) [self loadRequest:request];
 }
 
 - (void)goBack {
+    self.pendingRecoveryURL = nil;
     [self cancelYouTubePlaybackRequest];
     SEL selector = NSSelectorFromString(@"goBack");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
@@ -1018,6 +1039,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)goForward {
+    self.pendingRecoveryURL = nil;
     [self cancelYouTubePlaybackRequest];
     SEL selector = NSSelectorFromString(@"goForward");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
@@ -1136,7 +1158,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                 "});"
             "}"
         "})();";
-    [self stringByEvaluatingJavaScriptFromString:pauseScript];
+    // Player teardown can run on the main queue that delivers the reply.
+    // Waiting for this fire-and-forget fallback can block page recovery.
+    [self evaluateJavaScript:pauseScript completion:^(__unused id result) {}];
 }
 
 - (NSString *)runtimeMediaPreferenceReport {
@@ -1482,7 +1506,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         "}catch{}"
         // The embed may finish loading while the video is still on its
         // poster. Keep prompts, ads and manual playback accessible.
-        "const root=document.querySelector('#movie_player'),v=root?.querySelector('video');"
+        "const root=document.querySelector('#movie_player'),"
+            "v=root?.querySelector('video.html5-main-video')||root?.querySelector('video');"
         "if(!location.pathname.startsWith('/embed/') || new URL(location.href).searchParams.get('autoplay')!=='1')"
             "return document.querySelector('video,.ytp-large-play-button,.ytp-error') || document.body?.innerText.trim() ? 'ready' : 'wait';"
         "if(v?.error || root?.matches('.ad-showing,.ad-interrupting,.ytp-error') || "
@@ -1491,7 +1516,15 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
             "getComputedStyle(d).visibility==='visible' && d.getAttribute('aria-hidden')!=='true'))return 'ready';"
         "const state=root?.getPlayerState?.();"
         "if(state===2 || state===5 || state===0)return 'ready';"
-        "if(v && v.readyState>=2 && v.videoWidth && !v.seeking && !v.paused && (state===1 || state==null))return 'ready';"
+        "if(!v)return 'wait';"
+        "const key=Symbol.for('com.hhq365.tvbro.startupClock');"
+        "if(v.readyState<2 || !v.videoWidth || v.seeking || v.paused || v.ended){delete v[key];return 'wait';}"
+        "if(state===1 || state==null)return 'ready';"
+        // YouTube can still report buffering after a resume seek. A nonzero
+        // timestamp alone may just be the requested start, not playback.
+        "const prev=v[key],time=v.currentTime,src=v.currentSrc;"
+        "v[key]={time,src};"
+        "if(prev && prev.src===src && time>prev.time+0.01 && time-prev.time<1){delete v[key];return 'ready';}"
         "return 'wait';"
     "})()";
     [self evaluateJavaScript:script completion:^(id result) {
@@ -1597,6 +1630,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)publishPageURL {
     NSURL *url = self.currentURL;
     if (!url || [url isEqual:self.pageURL]) return;
+    self.emptyPageCheck = nil;
     self.youTubePlayerCheck = nil;
     if (self.requestedYouTubeVideoID && ![self.requestedYouTubeVideoID isEqual:BrowserYouTubeVideoID(url, NULL)]) {
         [self cancelYouTubePlaybackRequest];
@@ -1644,11 +1678,12 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    self.emptyPageCheck = nil;
     [self cancelYouTubePreview];
     [self.scrollHistory navigationStarted];
     self.youTubePlayerCheck = nil;
     self.restrictedYouTubeVideoID = nil;
-    self.terminatedPageURL = nil;
+    self.pendingRecoveryURL = nil;
     self.loading = YES;
     self.pageURL = nil;
     self.title = nil;
@@ -1669,7 +1704,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     self.loading = NO;
     [self publishPageURL];
     [self refreshPageTitle];
-    self.lastRequest = [self request];
+    // Keep the method without retaining a submitted form body. Rebuilding
+    // from the URL alone would make a POST eligible for automatic recovery.
+    NSMutableURLRequest *committed = self.request.mutableCopy;
+    if (self.lastRequest.HTTPMethod) committed.HTTPMethod = self.lastRequest.HTTPMethod;
+    self.lastRequest = committed;
     [self applyPageScalingIfNeeded];
     // At commit a new document may not yet have a root to hold the style.
     [self updateYouTubeColumns];
@@ -1698,13 +1737,27 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(id)webView {
+    self.emptyPageCheck = nil;
     [self.hlsBridge reset];
+    self.youTubePlayerCheck = nil;
     [self cancelYouTubePlaybackRequest];
     [self cancelYouTubePreview];
-    [self.scrollHistory cancelRestoration];
+    NSURL *url = self.pageURL ?: self.lastRequest.URL;
     self.loading = NO;
-    if (self.embeddedPlayback || !BrowserYouTubeIsListURL(self.pageURL)) return;
-    self.terminatedPageURL = self.pageURL;
+    if (!self.embeddedPlayback) {
+        if (!BrowserCanRetryYouTubePage(url, self.lastRequest)) {
+            [self.scrollHistory cancelRestoration];
+            return;
+        }
+        if (BrowserYouTubeIsListURL(url)) [self.scrollHistory preserveListPositionForRecovery];
+        else [self.scrollHistory cancelRestoration];
+        // A pushState watch URL can differ from the last network request.
+        if (![self.lastRequest.URL isEqual:url]) self.lastRequest = [NSURLRequest requestWithURL:url];
+        self.pendingRecoveryURL = url;
+    }
+    // Invalidate asynchronous player checks before any foreground callbacks.
+    // Embedded players have their own retry policy and must keep their Referer.
+    self.pageURL = nil;
     if ([self.delegate respondsToSelector:@selector(webViewDidLoseContentProcess:)]) {
         [self.delegate webViewDidLoseContentProcess:self];
     }
@@ -1712,23 +1765,61 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 // Only the foreground tab may recover. A slow continuation request alone must
 // never cause a reload or discard the user's place in an infinite list.
-- (void)recoverTerminatedYouTubeListIfNeeded {
-    NSURL *url = self.terminatedPageURL;
+- (void)recoverYouTubePageIfNeeded {
+    NSURL *url = self.pendingRecoveryURL;
     if (!url) return;
-    self.terminatedPageURL = nil;
-    if (self.loading || ![url isEqual:self.pageURL] || ![url isEqual:self.currentURL]) return;
+    self.pendingRecoveryURL = nil;
+    if (self.loading || ![url isEqual:self.lastRequest.URL] || self.pageURL) return;
+    [self retryYouTubePage:url];
+}
 
+// Some failed loads finish normally but leave an empty document. Check just
+// once after startup, and confirm before acting. A missing JS reply, a slow
+// load, a paused video or a sign-in prompt is not evidence of an empty page.
+- (void)checkForEmptyYouTubePageWhileActive:(BOOL (^)(void))stillActive {
+    if (self.emptyPageCheck || self.loading || self.embeddedPlayback ||
+        !BrowserCanRetryYouTubePage(self.pageURL, self.lastRequest)) return;
+    self.emptyPageCheck = [NSObject new];
+    [self checkEmptyPage:self.emptyPageCheck whileActive:stillActive confirming:NO];
+}
+
+- (void)checkEmptyPage:(NSObject *)token whileActive:(BOOL (^)(void))stillActive confirming:(BOOL)confirming {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (confirming ? 2 : 12) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        BrowserWebView *page = weakSelf;
+        if (page.emptyPageCheck != token) return;
+        if (!stillActive()) {
+            page.emptyPageCheck = nil;
+            return;
+        }
+        if (page.isLoading || page.youTubePlayer || page.scrollView.contentOffset.y > 0) return;
+        [page evaluateJavaScript:
+            @"document.readyState==='complete' && !!document.body && !document.hidden && "
+             "!document.body.querySelector('video,audio,img,svg,canvas,iframe,button,input,a[href],[role=dialog],#movie_player') && "
+             "!document.body.innerText.trim()"
+            completion:^(id empty) {
+                BrowserWebView *view = weakSelf;
+                if (view.emptyPageCheck != token || ![empty isEqual:@YES] || !stillActive() ||
+                    view.isLoading || view.youTubePlayer) return;
+                if (confirming) [view retryYouTubePage:view.pageURL];
+                else [view checkEmptyPage:token whileActive:stillActive confirming:YES];
+            }];
+    });
+}
+
+- (void)retryYouTubePage:(NSURL *)url {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (self.lastListRecovery && now - self.lastListRecovery < 60) {
+    if ([url isEqual:self.lastRecoveryURL] && now - self.lastRecoveryTime < 60) {
         if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
             NSError *error = [NSError errorWithDomain:BrowserContentProcessErrorDomain code:1 userInfo:@{
-                NSLocalizedDescriptionKey: @"The YouTube list stopped responding again. Reload this page?"
+                NSLocalizedDescriptionKey: @"YouTube stopped responding again. Reload this page?"
             }];
             [self.delegate webView:self didFailLoadWithError:error];
         }
         return;
     }
-    self.lastListRecovery = now;
+    self.lastRecoveryURL = url;
+    self.lastRecoveryTime = now;
     [self reload];
 }
 

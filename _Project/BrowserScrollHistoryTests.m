@@ -6,6 +6,10 @@
 - (id)loadHTMLString:(NSString *)html baseURL:(NSURL *)url;
 @end
 
+@interface BrowserWebView (HistoryProcessLossTest)
+- (void)webViewWebContentProcessDidTerminate:(id)webView;
+@end
+
 @interface BrowserScrollHistoryTests : XCTestCase <BrowserWebViewDelegate>
 @property (nonatomic) XCTestExpectation *loaded;
 @end
@@ -250,6 +254,48 @@
     }];
     [self expectationForPredicate:restored evaluatedWithObject:page handler:nil];
     [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testProcessLossRestoresLastOffsetAsNewBatchesArrive {
+    BrowserWebView *page = [self listFixture];
+    NSURL *url = page.pageURL;
+    id<BrowserHistoryFixtureLoader> runtime = [page valueForKey:@"runtimeWebView"];
+    page.scrollView.contentOffset = CGPointMake(0, 2500);
+    // WebKit clears the offset and layout before delivering termination.
+    page.scrollView.contentOffset = CGPointZero;
+    page.scrollView.contentSize = page.bounds.size;
+    [page webViewWebContentProcessDidTerminate:runtime];
+    XCTAssertNil(page.pageURL);
+    self.loaded = [self expectationWithDescription:@"Replacement document"];
+    [runtime loadHTMLString:
+        @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         "<style>body{height:1700px;margin:0}</style><body><script>"
+         "addEventListener('scroll',()=>{if(scrollY+innerHeight>=1699)document.body.style.height='5000px'})"
+         "</script>" baseURL:url];
+    [self waitForPage:page offset:2500];
+}
+
+- (void)testListRecoveryMatchesSameOrReplacedEntryAndAllowsUserTakeover {
+    BrowserWebView *page = [self listFixture];
+    BrowserScrollHistory *history = page.scrollHistory;
+    id item = [NSObject new];
+    [history didNavigateToItem:item];
+    for (id destination in @[item, [NSObject new]]) {
+        page.scrollView.contentOffset = CGPointMake(0, 2100);
+        [history preserveListPositionForRecovery];
+        page.scrollView.contentOffset = CGPointZero;
+        [history savePosition];
+        [history navigationStarted];
+        [history didNavigateToItem:destination];
+        XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 2100, 1);
+        [history cancelRestoration];
+    }
+    [history preserveListPositionForRecovery];
+    [history navigationStarted];
+    [history cancelRestoration];
+    page.scrollView.contentOffset = CGPointMake(0, 400);
+    [history didNavigateToItem:[NSObject new]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 400, 1);
 }
 
 - (void)testUserMovementCancelsOutstandingRestoration {

@@ -44,6 +44,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 
 - (void)cancelHeldPress;
+- (void)stopManualScrollInertia;
 - (void)cancelHover;
 - (void)hideVideoCursor;
 - (void)handleGlobalSelectPress:(UIPress *)press;

@@ -154,7 +154,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 #pragma mark - Notifications
 
 - (void)handleApplicationDidBecomeActive:(NSNotification *)notification {
-    [self recoverActiveListIfNeeded];
+    [self recoverActiveYouTubePageIfNeeded];
     [self scheduleYouTubePlayerForActivePage];
 }
 
@@ -291,7 +291,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     [self.remoteInputController refreshInteractionState];
     if (homeChanged) [self setNeedsFocusUpdate];
     // A preview can finish loading before its tab becomes active.
-    [self recoverActiveListIfNeeded];
+    [self recoverActiveYouTubePageIfNeeded];
     [self scheduleYouTubePlayerForActivePage];
 }
 
@@ -515,7 +515,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)updateTextFontSize {
-    if (!self.webview || !self.homeView.hidden) return;
+    if (!self.webview.pageURL || !self.homeView.hidden) return;
 
     NSString *jsString = [[NSString alloc] initWithFormat:
                           @"(function(){"
@@ -529,7 +529,10 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
                                "document.body.style.setProperty('-webkit-text-size-adjust', value, 'important');"
                                "document.body.style.setProperty('text-size-adjust', value, 'important');"
                            "}"
-                           "if (!document.body || !window.getComputedStyle) { return value; }"
+                           // At the default size, avoid measuring and rewriting
+                           // every node in a newly loaded YouTube grid.
+                           "if (!document.body || !window.getComputedStyle || "
+                              "(multiplier===1 && !document.querySelector('[data-browser-original-font-size]'))) return;"
                            "var elements = document.querySelectorAll('body, body *');"
                            "for (var i = 0; i < elements.length; i++) {"
                                "var element = elements[i];"
@@ -553,7 +556,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
                           "})()",
                           (unsigned long)self.viewModel.textFontSize,
                           (unsigned long)self.viewModel.textFontSize];
-    [self.webview stringByEvaluatingJavaScriptFromString:jsString];
+    [self.webview evaluateJavaScript:jsString completion:^(__unused id result) {}];
 }
 
 - (void)chooseSearchEngine {
@@ -758,15 +761,20 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 - (void)scheduleYouTubePlayerForActivePage {
     BrowserWebView *page = self.webview;
     NSURL *url = page.pageURL;
-    if (!BrowserYouTubeVideoID(url, NULL)) return;
+    BOOL video = BrowserYouTubeVideoID(url, NULL) != nil;
+    if (!video && !BrowserYouTubeIsListURL(url)) return;
 
     // A preview may have finished loading in a background tab. Only the current
     // committed watch page may create a player, never a redirect or preview.
+    __weak typeof(self) weakSelf = self;
+    __weak BrowserWebView *source = page;
     BOOL (^stillActive)(void) = ^BOOL{
-        return page == self.webview && [page.pageURL isEqual:url] && [page.request.URL isEqual:url] &&
-            self.viewIfLoaded.window && !self.tabOverviewController.visible &&
+        return source == weakSelf.webview && [source.pageURL isEqual:url] && [source.request.URL isEqual:url] &&
+            weakSelf.viewIfLoaded.window && !weakSelf.tabOverviewController.visible &&
             UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     };
+    [page checkForEmptyYouTubePageWhileActive:stillActive];
+    if (!video) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!stillActive()) return;
         [BrowserYouTubePlayerView showOnPage:page whileActive:stillActive];
@@ -1033,15 +1041,23 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 #pragma mark - BrowserWebViewDelegate
 
-- (void)recoverActiveListIfNeeded {
+- (void)recoverActiveYouTubePageIfNeeded {
     if (self.viewIfLoaded.window && !self.tabOverviewController.visible &&
         UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
-        [self.webview recoverTerminatedYouTubeListIfNeeded];
+        [self.webview recoverYouTubePageIfNeeded];
     }
 }
 
 - (void)webViewDidLoseContentProcess:(BrowserWebView *)webView {
-    if (webView == self.webview) [self recoverActiveListIfNeeded];
+    if (webView == self.videoWebView) [self exitVideoMode];
+    [webView.youTubePlayer removeFromSuperview];
+    if (webView != self.webview) return;
+    // The held key or inertia that was scrolling the old document must
+    // not cancel restoration as soon as the replacement page commits.
+    [self.remoteInputController cancelHeldPress];
+    [self.remoteInputController stopManualScrollInertia];
+    [self.remoteInputController cancelHover];
+    [self recoverActiveYouTubePageIfNeeded];
 }
 
 - (void)webView:(id)webView offerDownload:(NSURL *)url {
