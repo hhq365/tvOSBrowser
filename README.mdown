@@ -81,13 +81,13 @@ The foreground embed gets a private playback address on the device. The progress
 
 If YouTube starts sending fragments at a resume point, TV Bro uses the requested time to keep those fragments in memory while the decoder loads metadata. After a seek or quality change, TV Bro checks both tracks before starting HLS. If the first batch is small, playback can start with MP4 while HLS prepares. At normal speed a muted standby decoder can take over when its position agrees within 33 milliseconds.
 
-If HLS stalls, TV Bro can continue with MP4 at the current position and try HLS once more. When the visible decoder needs to reload, TV Bro can briefly hold the last frame on screen until the next frame is ready. Seeking outside the active window, changing quality or waiting for missing audio or video can still interrupt playback.
+If HLS stalls, TV Bro can continue with MP4 at the current position and try HLS once more. If a decoder stops before the end of the video, TV Bro checks the playback position even when the entire video is buffered. During a decoder change it keeps the playback position and can briefly hold the last frame until the next one is ready. Seeking outside the active window, changing quality or waiting for missing audio or video can still interrupt playback.
 
 If both tracks are present and playback advances for at least two seconds without video dimensions, TV Bro tries to recover using buffered MP4 data or another decoder. A decoder failure can trigger a retry with H.264 and then YouTube’s standard playback. Each retry reuses the app’s original embed request and passes the current position when available.
 
 WebKit manages sign-in cookies for tabs and the main player. TV Bro discards its old cookie backup on upgrade. You may need to sign in again if your previous session depended on that backup.
 
-If playback is paused, press **Select** on the player to continue. Returning to a tab does not request autoplay again.
+If playback is paused, press **Select** on the player to continue. Returning to a tab does not request autoplay again. Once you press Play on a restored tab, a codec retry can continue the same video while the tab is active. Pausing or leaving the tab cancels that request.
 
 Move the pointer over the video to show controls. Select the player's full-screen button or choose **Full screen** in TV Bro. Press **Back** to return to the watch page with the same playback position and pause state. To go back to the video list, use the toolbar's back arrow or hold **Back** on the watch page.
 

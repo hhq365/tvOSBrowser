@@ -1027,7 +1027,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         return;
     }
     self.pendingRecoveryURL = nil;
-    if (self.embeddedPlayback) self.embedRequest = request;
+    if (self.embeddedPlayback) {
+        self.userStartedEmbed = NO;
+        self.embedRequest = request;
+    }
     self.lastRequest = request;
     if (self.compilingRules) {
         self.pendingRequest = request;
@@ -1132,7 +1135,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)setMediaPlaybackSuspended:(BOOL)suspended {
-    if (suspended) [self cancelYouTubePlaybackRequest];
+    if (suspended) {
+        self.userStartedEmbed = NO;
+        [self cancelYouTubePlaybackRequest];
+    }
     SEL selector = NSSelectorFromString(@"setAllMediaPlaybackSuspended:completionHandler:");
     if ([self.runtimeWebView respondsToSelector:selector]) {
         ((void (*)(id, SEL, BOOL, id))objc_msgSend)(self.runtimeWebView, selector, suspended, nil);
@@ -1142,6 +1148,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)pauseAllMediaPlayback {
+    self.userStartedEmbed = NO;
     [self cancelYouTubePlaybackRequest];
     [self.youTubePlayer suspend];
     [self cancelYouTubePreview];
@@ -1942,8 +1949,18 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     // YouTube rejects the codec retry with player error 152-4.
     if (shouldAllow && isMainFrameRequest && self.embedRequest && navigationType == 3 &&
         [request.URL isEqual:self.currentURL]) {
+        // Restored tabs start cued. A later Play on the remote authorizes
+        // continuation only for this foreground embed and this codec retry.
         NSURLRequest *retry = BrowserYouTubeRetryRequest(self.embedRequest, request.URL);
+        if (!retry) {
+            NSURLRequest *playing = BrowserYouTubeRequestAtPosition(self.embedRequest, 0, YES);
+            retry = BrowserYouTubeRetryRequest(playing, request.URL);
+            // Pause or suspension may have won the race with location.reload().
+            if (retry && !self.userStartedEmbed) retry = BrowserYouTubePausedRequest(retry, 0);
+        }
         if (retry) {
+            if (!self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+                retry = BrowserYouTubePausedRequest(retry, 0);
             decisionHandler(0);
             [self loadRequest:retry];
             return;
