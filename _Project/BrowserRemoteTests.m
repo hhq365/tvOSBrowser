@@ -315,6 +315,53 @@
     XCTAssertTrue([app.cells elementBoundByIndex:1].hasFocus);
 }
 
+// A cell can have focus while looking almost identical to its neighbours.
+// Compare the rendered row before and after the remote moves, in either theme.
+- (CGFloat)rowBrightness:(XCUIElement *)row {
+    UIImage *image = row.screenshot.image;
+    uint8_t gray = 0;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceGray();
+    CGContextRef context = CGBitmapContextCreate(&gray, 1, 1, 8, 1, space, (CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(space);
+    XCTAssertNotEqual(context, NULL);
+    if (!context) return 0;
+    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+    CGContextDrawImage(context, CGRectMake(0, 0, 1, 1), image.CGImage);
+    CGContextRelease(context);
+    return gray / 255.0;
+}
+
+- (void)testAdvancedSettingsFocusMovesAndScrolls {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:@"<body style='background:white'></body>"];
+    XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:5]);
+    for (int i = 0; i < 3; i++) [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.more"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    for (int i = 0; i < 7; i++) [self press:XCUIRemoteButtonDown];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.staticTexts[@"Search engine"] waitForExistenceWithTimeout:3]);
+
+    XCUIElement *advanced = [app.cells containingType:XCUIElementTypeStaticText identifier:@"Advanced settings"].firstMatch;
+    for (int i = 0; i < 8 && !(advanced.exists && advanced.hasFocus); i++) [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(advanced.hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.staticTexts[@"Go To Home Page"] waitForExistenceWithTimeout:3]);
+    XCTAssertTrue(app.cells.firstMatch.hasFocus);
+    CGFloat focused = [self rowBrightness:app.cells.firstMatch];
+    [self capture:@"advancedFirst"];
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertFalse(app.cells.firstMatch.hasFocus);
+    XCTAssertTrue([app.cells elementBoundByIndex:1].hasFocus);
+    XCTAssertGreaterThan(fabs(focused - [self rowBrightness:app.cells.firstMatch]), 0.30);
+    [self capture:@"advancedSecond"];
+    for (int i = 0; i < 13; i++) [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue([app.cells containingType:XCUIElementTypeStaticText identifier:@"Clear Cache"].firstMatch.hasFocus);
+    [self capture:@"advancedMaintenance"];
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertFalse(app.staticTexts[@"Clear Cache"].exists);
+}
+
 - (XCUIApplication *)launchWithHTML:(NSString *)html {
     NSString *base64 = [[html dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
     NSString *session = [NSString stringWithFormat:@"{tabs=({URLString=\"data:text/html;base64,%@\";});activeTabIndex=0;}", base64];

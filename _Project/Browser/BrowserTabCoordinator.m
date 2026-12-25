@@ -287,7 +287,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     }
 
     BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
-    if (webView == nil) {
+    if (webView == nil || webView.scrollHistory.coveringGridRecovery) {
         return;
     }
 
@@ -371,11 +371,13 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         return;
     }
 
+    // The recovery frame is already a snapshot.
+    BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
+    if (webView.scrollHistory.coveringGridRecovery) return;
     if (!tab.needsScrollRestore) {
         [self updateStoredScrollOffsetForTab:tab];
     }
 
-    BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
     if (webView == nil || CGRectIsEmpty(webView.bounds)) {
         return;
     }

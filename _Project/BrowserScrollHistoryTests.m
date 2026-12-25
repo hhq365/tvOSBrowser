@@ -1,4 +1,5 @@
 #import <XCTest/XCTest.h>
+#import "Browser/BrowserRemoteInputController.h"
 #import "Browser/BrowserWebView.h"
 #import "Browser/BrowserYouTubePlayer.h"
 
@@ -18,6 +19,19 @@
 @end
 
 @implementation BrowserListNavigationAction
+@end
+
+@interface BrowserRemoteInputController (GridTest)
+- (BOOL)applyManualScrollDelta:(CGPoint)delta;
+@end
+
+@interface BrowserGridRemoteHost : NSObject
+@property (nonatomic) BrowserWebView *page;
+@end
+
+@implementation BrowserGridRemoteHost
+- (UIScrollView *)browserRemoteInputControllerActiveScrollView { return self.page.scrollView; }
+- (CGFloat)browserRemoteInputControllerLimitScrollY:(CGFloat)y { return [self.page.scrollHistory limitScrollY:y]; }
 @end
 
 @interface BrowserScrollHistoryTests : XCTestCase <BrowserWebViewDelegate>
@@ -245,6 +259,192 @@
 - (void)testHomeReturnFiveColumns { [self checkHomeReturnWithColumns:5]; }
 - (void)testHomeReturnSixColumns { [self checkHomeReturnWithColumns:6]; }
 
+- (UIWindow *)fixtureWindow {
+    // Remote UI tests leave Browser in front of the test runner. WebKit
+    // suspends rendering and intersection events for background windows.
+    UIApplication *app = UIApplication.sharedApplication;
+    if (app.applicationState == UIApplicationStateBackground) {
+        [[[XCUIApplication alloc] initWithBundleIdentifier:NSBundle.mainBundle.bundleIdentifier] activate];
+    }
+    NSPredicate *active = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        UIWindowScene *scene = (UIWindowScene *)app.connectedScenes.anyObject;
+        return app.applicationState == UIApplicationStateActive && scene.keyWindow != nil;
+    }];
+    [self expectationForPredicate:active evaluatedWithObject:app handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    return ((UIWindowScene *)app.connectedScenes.anyObject).keyWindow;
+}
+
+- (BrowserWebView *)gridWithPendingBatch {
+    NSInteger previous = BrowserYouTubeColumnCount();
+    [self addTeardownBlock:^{ BrowserSetYouTubeColumnCount(previous); }];
+    BrowserSetYouTubeColumnCount(3);
+    BrowserWebView *page = [self newPage];
+    page.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [self.fixtureWindow addSubview:page];
+    [page layoutIfNeeded];
+    [self addTeardownBlock:^{ [page removeFromSuperview]; }];
+    self.loaded = [self expectationWithDescription:@"YouTube grid awaiting the next batch"];
+    id<BrowserHistoryFixtureLoader> runtime = [page valueForKey:@"runtimeWebView"];
+    [runtime loadHTMLString:
+        @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         "<meta http-equiv='Content-Security-Policy' content=\"img-src data:\">"
+         "<style>body{margin:0}#contents{display:flex;flex-wrap:wrap}"
+         "ytd-rich-item-renderer{height:240px;width:25%}#loading{height:1800px;width:100%}"
+         "ytd-continuation-item-renderer{height:12px;width:100%}</style>"
+         "<ytd-browse page-subtype=home><ytd-rich-grid-renderer><div id=contents></div></ytd-rich-grid-renderer></ytd-browse>"
+         "<script>const grid=document.querySelector('#contents'),empty='<ytd-rich-item-renderer></ytd-rich-item-renderer>',"
+         "card='<ytd-rich-item-renderer><a href=/watch?v=d1cjv4So_Ys>Video</a></ytd-rich-item-renderer>';"
+         "grid.innerHTML=card.repeat(12)+'<div id=loading><div class=ytdGhostGridRendererGhostCard></div></div>'"
+         "+'<ytd-continuation-item-renderer></ytd-continuation-item-renderer>';"
+         "let requested=false;new IntersectionObserver(([e])=>{if(e.isIntersecting)requested=true}).observe(grid.lastChild);"
+         "</script>" baseURL:[NSURL URLWithString:@"https://www.youtube.com/"]];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    return page;
+}
+
+- (void)testGridStartsVisibleCoversDuringContinuousScrolling {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    // Keep the swipe active. The previous 500ms dwell skipped an entire
+    // row at the maximum scroll speed, even when the network was idle.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const swipe=()=>dispatchEvent(new Event('scroll'));swipe();"
+         "const timer=setInterval(swipe,50);grid.innerHTML=card.repeat(60);"
+         "for(const a of grid.querySelectorAll('a')){"
+           "const img=document.createElement('img');img.style.cssText='width:100%;height:200px';"
+           "a.prepend(img);img.src='https://i.ytimg.com/vi/d1cjv4So_Ys/hq720.jpg'"
+         "}"
+         "setTimeout(()=>{clearInterval(timer);window.started=!!document.images[0].src;"
+         "window.far=!!document.images[59].src},380)"];
+    NSPredicate *sampled = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"typeof window.started==='boolean'"] boolValue];
+    }];
+    [self expectationForPredicate:sampled evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[started,far].join(',')"], @"true,false");
+}
+
+- (void)testGridWithTitlesAndNoCoversSlowsWithoutLocking {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"grid.innerHTML=card.repeat(90);"
+         "for(const a of grid.querySelectorAll('a'))a.insertAdjacentHTML('afterbegin','<img style=\"display:block;width:100%;height:200px\">');"
+         "const behind=()=>window[Symbol.for('com.hhq365.tvbro.grid')].sample()[2]"];
+    [page.scrollHistory resetGridLimit];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"behind()"], @"1");
+    void (^swipe)(void) = ^{
+        for (int i = 0; i < 30; i++) {
+            CGFloat y = [page.scrollHistory limitScrollY:5000];
+            page.scrollView.contentOffset = CGPointMake(0, y);
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+        }
+    };
+    swipe();
+    CGFloat slow = page.scrollView.contentOffset.y;
+    XCTAssertGreaterThan(slow, 100);
+    XCTAssertLessThan(slow, 480);
+    // Broken images and missing thumbnails must not block the feed.
+    [page stringByEvaluatingJavaScriptFromString:@"for(const img of document.images)img.src='data:,'"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"behind()"], @"0");
+    swipe();
+    XCTAssertGreaterThan(page.scrollView.contentOffset.y - slow, 650);
+}
+
+- (void)testFastDownStopsOnVideosAndAllowsContinuationWithoutReplayingInput {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    BrowserGridRemoteHost *host = [BrowserGridRemoteHost new];
+    host.page = page;
+    BrowserRemoteInputController *remote = [[BrowserRemoteInputController alloc] initWithHost:(id)host rootView:page];
+    page.userInteractionEnabled = YES;
+    XCTAssertFalse(page.scrollView.scrollEnabled);
+    void (^swipe)(void) = ^{
+        for (int i = 0; i < 32; i++) {
+            [remote applyManualScrollDelta:CGPointMake(0, 200)];
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+        }
+    };
+    swipe();
+    CGFloat stopped = page.scrollView.contentOffset.y;
+    // Four loaded rows end at 960. The trigger must enter the 720pt viewport.
+    XCTAssertGreaterThan(stopped, 240);
+    XCTAssertLessThan(stopped, 330);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"requested"], @"1");
+    XCTAssertFalse([remote applyManualScrollDelta:CGPointMake(0, 200)]);
+    XCTAssertTrue([remote applyManualScrollDelta:CGPointMake(0, -80)]);
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, stopped - 80, 1);
+
+    // A row can have its final height before receiving its video links.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const marker=grid.lastChild.outerHTML;grid.innerHTML=card.repeat(12)+empty.repeat(18)+marker"];
+    swipe();
+    stopped = page.scrollView.contentOffset.y;
+    XCTAssertEqualWithAccuracy(stopped, 960 - 0.88 * 720, 1);
+    CGFloat height = page.scrollView.contentSize.height;
+    [page stringByEvaluatingJavaScriptFromString:@"grid.innerHTML=card.repeat(30)+marker"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentSize.height, height, 1);
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, stopped, 1);
+    swipe();
+    XCTAssertGreaterThan(page.scrollView.contentOffset.y, stopped + 300);
+
+    [page stringByEvaluatingJavaScriptFromString:@"history.pushState({},'', '/watch?v=d1cjv4So_Ys')"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    XCTAssertTrue(page.scrollView.scrollEnabled);
+    XCTAssertEqual([page.scrollHistory limitScrollY:4000], 4000);
+}
+
+- (void)testGridReturnWaitsForVideoLinksAtTheSavedOffset {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    id list = [NSObject new], watch = [NSObject new];
+    BrowserScrollHistory *history = page.scrollHistory;
+    [history didNavigateToItem:list];
+    [page stringByEvaluatingJavaScriptFromString:@"grid.innerHTML=card.repeat(30)"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    page.scrollView.contentOffset = CGPointMake(0, 1300);
+    [history savePosition];
+    [history didNavigateToItem:watch];
+    page.scrollView.contentOffset = CGPointZero;
+    [page stringByEvaluatingJavaScriptFromString:@"grid.innerHTML=card.repeat(12)+empty.repeat(18)"];
+    [history didNavigateToItem:list];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.8]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 960 - 0.88 * 720, 1);
+    [page stringByEvaluatingJavaScriptFromString:@"grid.innerHTML=card.repeat(30)"];
+    NSPredicate *restored = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return fabs(page.scrollView.contentOffset.y - 1300) < 1;
+    }];
+    [self expectationForPredicate:restored evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testRepeatedDownCannotOutrunWebKitWhenTheReportedPositionStopsAdvancing {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"grid.innerHTML=card.repeat(90);"
+         "const api=window[Symbol.for('com.hhq365.tvbro.grid')],read=api.sample;"
+         "api.sample=()=>[0,-1,false]"];
+    [page.scrollHistory resetGridLimit];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    // A burst delivered in the same frame cannot skip a whole screen.
+    for (int frame = 0; frame < 20; frame++) {
+        for (int i = 0; i < 10; i++) {
+            CGFloat y = [page.scrollHistory limitScrollY:3000];
+            page.scrollView.contentOffset = CGPointMake(0, y);
+        }
+        if (!frame) XCTAssertLessThan(page.scrollView.contentOffset.y, 180);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    CGFloat stopped = page.scrollView.contentOffset.y;
+    XCTAssertEqualWithAccuracy(stopped, 720 * 0.65, 1);
+    [page stringByEvaluatingJavaScriptFromString:@"api.sample=read"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.15]];
+    [page.scrollHistory limitScrollY:3000];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.15]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, stopped, 1);
+    XCTAssertGreaterThan([page.scrollHistory limitScrollY:3000], stopped);
+}
+
 - (void)testListReloadDuringBackRestartsRestorationForTheSameEntry {
     BrowserWebView *page = [self listFixture];
     BrowserScrollHistory *history = page.scrollHistory;
@@ -268,9 +468,8 @@
 
 - (BrowserWebView *)visibleListAtOffset:(CGFloat)offset {
     BrowserWebView *page = [self listFixture];
-    UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
     page.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-    [scene.keyWindow addSubview:page];
+    [self.fixtureWindow addSubview:page];
     [page layoutIfNeeded];
     [self addTeardownBlock:^{ [page removeFromSuperview]; }];
     page.scrollView.contentOffset = CGPointMake(0, offset);
@@ -283,6 +482,55 @@
     [self expectationForPredicate:painted evaluatedWithObject:page handler:nil];
     [self waitForExpectationsWithTimeout:3 handler:nil];
     return page;
+}
+
+- (void)testGridRecoveryKeepsTheLastFrameAcrossSlowRetryAndTitleOnlyRows {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    BrowserScrollHistory *history = page.scrollHistory;
+    NSURL *url = page.pageURL;
+    id<BrowserHistoryFixtureLoader> runtime = [page valueForKey:@"runtimeWebView"];
+    NSPredicate *laidOut = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return page.scrollView.contentSize.height >= 1000;
+    }];
+    [self expectationForPredicate:laidOut evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    page.scrollView.contentOffset = CGPointMake(0, 280);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    [history limitScrollY:300];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 280, 1);
+    UIView *cached = [history valueForKey:@"gridFrame"];
+    XCTAssertNotNil(cached);
+    // WebKit clears the scroll position and content before reporting loss.
+    page.scrollView.contentOffset = CGPointZero;
+    page.scrollView.contentSize = page.bounds.size;
+    [page webViewWebContentProcessDidTerminate:runtime];
+    XCTAssertTrue(history.coveringGridRecovery);
+    UIView *lastFrame = page.subviews.lastObject;
+    XCTAssertEqual(lastFrame, cached);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3.4]];
+    XCTAssertTrue(history.coveringGridRecovery);
+    XCTAssertEqual(page.subviews.lastObject, lastFrame);
+
+    self.loaded = [self expectationWithDescription:@"Rebuilt grid"];
+    [runtime loadHTMLString:
+        @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         "<style>body{margin:0}ytd-rich-item-renderer{height:240px}img{display:block;width:100%;height:200px}</style>"
+         "<ytd-browse page-subtype=home><ytd-rich-grid-renderer><div id=contents></div></ytd-rich-grid-renderer></ytd-browse>"
+         "<script>document.querySelector('#contents').innerHTML="
+         "'<ytd-rich-item-renderer><a href=/watch?v=d1cjv4So_Ys><img>Video</a></ytd-rich-item-renderer>'.repeat(18)</script>"
+        baseURL:url];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.9]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 280, 1);
+    XCTAssertTrue(history.coveringGridRecovery);
+    [page stringByEvaluatingJavaScriptFromString:
+        @"document.images[6].src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"180\"><rect width=\"320\" height=\"180\" fill=\"blue\"/></svg>')"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"showingListSnapshot == NO"]
+             evaluatedWithObject:history handler:nil];
+    [self waitForExpectationsWithTimeout:2 handler:nil];
+    XCTAssertFalse(history.coveringGridRecovery);
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 280, 1);
 }
 
 - (void)testProcessLossRestoresLastOffsetAsNewBatchesArrive {

@@ -63,7 +63,9 @@ Rest the pointer on a video card for a muted preview. Previews use a separate te
 
 Scrolling closes the current preview. TV Bro prioritizes visible thumbnails, including when the next batch arrives just after you stop scrolling.
 
-If the current YouTube list reloads while you are partway down, TV Bro briefly keeps the last view on screen while it restores your position. It fades back to the live list when the row is ready or after three seconds. Move the pointer or scroll to take over immediately. Recommendations can change after a reload.
+On YouTube grids, downward scrolling slows when most visible thumbnails are still loading and stops near the last available row while the next batch loads. You can scroll up immediately. Hold Down to continue as new videos appear, or swipe again after they arrive. TV Bro discards extra swipes at the boundary.
+
+If the current YouTube list reloads while you are partway down, TV Bro tries to keep the last view on screen while it restores your position. On grids, a small spinner appears after two seconds. You can move the pointer, but swipes will not move the hidden grid. The saved view fades out when the row is ready or six seconds after the replacement page starts displaying. Use **Stop** to cancel a pending retry. Other lists keep the previous view for up to three seconds. Recommendations can change after a reload.
 
 If WebKit closes a YouTube list, TV Bro restores it automatically. Repeated interruptions use progressively longer delays of up to 30 seconds without a dialog. A temporary network failure during a list navigation retries only the failed GET request. A slow batch of recommendations never triggers a reload. Retries wait for the tab to be active. Use **Stop** or navigate away to cancel.
 

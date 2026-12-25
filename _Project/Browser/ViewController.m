@@ -844,13 +844,19 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 #pragma mark - BrowserRemoteInputControllerHost
 
 - (UIScrollView *)browserRemoteInputControllerActiveScrollView {
-    return self.webview.scrollView;
+    BrowserWebView *page = self.webview;
+    if (page.waitingForListRecovery || page.scrollHistory.coveringGridRecovery) return nil;
+    return page.scrollView;
+}
+
+- (CGFloat)browserRemoteInputControllerLimitScrollY:(CGFloat)target {
+    return [self.webview.scrollHistory limitScrollY:target];
 }
 
 - (void)browserRemoteInputControllerWillMove {
-    // There is no live list to scroll during backoff. An extra swipe must
-    // not discard the saved row before the replacement document exists.
-    if (self.webview.waitingForListRecovery) return;
+    // Let the pointer move without sending residual swipes into a hidden
+    // replacement grid or discarding its saved position.
+    if (self.webview.waitingForListRecovery || self.webview.scrollHistory.coveringGridRecovery) return;
     [self.webview.scrollHistory cancelRestoration];
 }
 
