@@ -329,6 +329,7 @@
     const hlsHandler = window.webkit?.messageHandlers?.tvBroHLS;
     const canStream = !!hlsHandler && !!probe.canPlayType('application/vnd.apple.mpegurl');
     const hlsLookahead = 10;
+    const recoveryTimeout = 25000;
     // The loopback server has a separate 72 MiB store. Leave room for
     // the three playlists, even when the page has evicted older media.
     const hlsMediaBudget = 70 * 1024 * 1024;
@@ -567,7 +568,6 @@
             const retry = stalled && this.url && !source.retriedHLS;
             if (retry) source.retriedHLS = true;
             else source.noHLS = true;
-            if (stalled && !source.pendingSeek) source.holdLastFrame();
             source.stopHLS(suspendedTime(source) || source.video.currentTime);
             source.render(true);
         }
@@ -957,12 +957,9 @@
             return v.isConnected && !document.hidden && !v.paused && !v.seeking &&
                 v.playbackRate === 1 && v.videoWidth > 0 && !v.closest('.ad-showing,.ad-interrupting');
         }
-        // When a decoder has to reload in place, WebKit clears its surface
-        // immediately and can report 'playing' before presenting a new frame.
-        holdLastFrame() {
-            const v = this.video, player = this.output;
-            if (!v.isConnected || !v.offsetWidth || !v.offsetHeight || !player.videoWidth ||
-                player.readyState < 2 || player.seeking || v.closest('.ad-showing,.ad-interrupting')) return;
+        captureFrame() {
+            const player = this.output;
+            if (!player.videoWidth || !player.videoHeight || player.readyState < 2 || player.seeking) return;
             const still = document.createElement('canvas');
             const scale = Math.min(1, 1920 / player.videoWidth, 1080 / player.videoHeight);
             still.width = Math.round(player.videoWidth * scale);
@@ -972,36 +969,62 @@
             } catch {
                 return;
             }
+            return still;
+        }
+        // A waiting decoder can lose its picture before the stall monitor
+        // intervenes. Reuse the visible frame through any subsequent reload.
+        holdLastFrame(saved = this.still) {
+            const v = this.video;
+            if (!v.isConnected || !v.offsetWidth || !v.offsetHeight ||
+                v.closest('.ad-showing,.ad-interrupting')) return;
+            const still = saved || this.captureFrame();
+            if (!still) return;
             this.clearStill?.();
+            this.still = still;
             Object.assign(still.style, {
                 position: 'absolute', pointerEvents: 'none', objectFit: getComputedStyle(v).objectFit,
                 left: v.offsetLeft + 'px', top: v.offsetTop + 'px',
                 width: v.offsetWidth + 'px', height: v.offsetHeight + 'px'
             });
             (this.layer || v).after(still);
-            let frame, offset, target;
+            let frame, offset, target, firstTime;
             const release = () => {
                 if (this.clearStill !== release) return;
-                this.clearStill = this.revealStill = null;
+                this.still = this.clearStill = this.revealStill = null;
                 clearTimeout(timeout);
                 if (frame != null) target.cancelVideoFrameCallback?.(frame);
                 target?.removeEventListener('timeupdate', advanced);
                 still.remove();
             };
             const advanced = () => {
-                if (!target.seeking && target.readyState >= 2 && native.currentTime.get.call(target) > offset + 0.05)
-                    release();
+                const time = native.currentTime.get.call(target);
+                if (target !== this.output || target.seeking || !target.videoWidth || target.readyState < 3 ||
+                    time < offset || target.paused || target.error) {
+                    firstTime = undefined;
+                    return;
+                }
+                // Some WebKit HLS restarts never deliver the requested frame.
+                // Require sustained progress, not a single clock jump on seek.
+                if (firstTime == null || time < firstTime) firstTime = time;
+                if (time - firstTime >= 0.25) release();
             };
             this.clearStill = release;
-            const timeout = setTimeout(release, 2000);
-            this.revealStill = start => {
+            const timeout = setTimeout(release, recoveryTimeout);
+            this.revealStill = (start, waiting = false) => {
                 this.revealStill = null;
                 target = this.output;
                 offset = start;
+                // 'playing' and even the audio clock can precede the picture.
+                // A seek may also present a frame from local time zero first.
+                const presented = (_, info) => {
+                    if (this.clearStill !== release || target !== this.output) return;
+                    if (!target.seeking && target.readyState >= 2 && target.videoWidth &&
+                        (waiting ? info.mediaTime > start : info.mediaTime >= start - 0.05))
+                        release();
+                    else frame = target.requestVideoFrameCallback(presented);
+                };
                 target.addEventListener('timeupdate', advanced);
-                frame = target.requestVideoFrameCallback?.((_, info) => {
-                    if (!target.seeking && info.mediaTime >= start - 0.05) release();
-                });
+                frame = target.requestVideoFrameCallback?.(presented);
             };
         }
         prepare(next, cue) {
@@ -1070,6 +1093,7 @@
                 native.muted.set.call(player, muted);
                 this.front = player;
                 this.layer.style.opacity = player === v ? '0' : '1';
+                this.clearStill?.();
                 cancelAnimationFrame(next.tick);
                 this.next = null;
                 this.useWindow(next);
@@ -1140,7 +1164,7 @@
             this.waitForData();
         }
         waitForData() {
-            if (!this.watchdog) this.watchdog = setTimeout(() => fallback(this), 25000);
+            if (!this.watchdog) this.watchdog = setTimeout(() => fallback(this), recoveryTimeout);
         }
         render(forceMP4 = false) {
             const v = this.video;
@@ -1258,7 +1282,8 @@
                 this.schedule();
             }
         }
-        stopHLS(time) {
+        stopHLS(time, keepFrame = true) {
+            if (keepFrame && this.url && !this.pendingSeek) this.holdLastFrame();
             this.hold(time);
             if (this.url) this.switching = true;
             this.hls.close();
@@ -1338,6 +1363,7 @@
             native.src.set.call(player, next.url);
         }
         seek(t) {
+            if (this.hls && !this.loading && this.url && Math.abs(t - this.video.currentTime) < 0.015) return;
             this.clearStill?.();
             this.cancelNext();
             this.audioOnly = null;
@@ -1345,11 +1371,10 @@
             this.earlyEnd = undefined;
             this.batchStart = null;
             if (this.hls && !this.loading && this.url) {
-                if (Math.abs(t - this.video.currentTime) < 0.015) return;
                 const available = native.seekable.get.call(this.output);
                 // The native seekable range may lag a playlist eviction.
                 if (!available.length || t < this.hls.from || t < this.base + available.start(0) ||
-                    t >= this.base + available.end(available.length - 1)) this.stopHLS(t);
+                    t >= this.base + available.end(available.length - 1)) this.stopHLS(t, false);
             }
             if (!this.loading && this.url && t >= this.from && t < this.until) {
                 this.pendingSeek = null;
@@ -1406,6 +1431,7 @@
     }
     function attach(v, val) {
         const x = sources.get(val);
+        const still = attached.get(v)?.still;
         detach(v);
         if (!x) return false;
         // A quality switch creates a new MediaSource on the same video element.
@@ -1424,7 +1450,12 @@
         x.video = v;
         x.src = val;
         attached.set(v, x);
-        if (x.pending != null) x.hold(x.pending);
+        if (x.pending != null) {
+            x.hold(x.pending);
+            // Only carry a waiting frame through an immediate quality change
+            // on this embed. A real detach or a different video discards it.
+            if (still && last?.id === location.pathname.slice('/embed/'.length)) x.holdLastFrame(still);
+        }
         setTimeout(() => {
             if (x.video) {
                 x.readyState = 'open';
@@ -1526,6 +1557,12 @@
                     return;
                 }
                 if (name === 'pause') x.playing = false;
+                if ((name === 'waiting' || (name === 'stalled' && v.readyState < 3)) &&
+                    x.url && !x.still && !x.loading && !x.holding && !x.pendingSeek && x.pending == null &&
+                    !v.paused && !v.seeking && !v.ended) {
+                    x.holdLastFrame();
+                    x.revealStill?.(native.currentTime.get.call(x.output), true);
+                }
                 if (x.hls && name === 'error') {
                     e.stopImmediatePropagation();
                     x.hls.fail();
@@ -1545,6 +1582,7 @@
                     return;
                 }
                 if (name === 'error' && x.url) return fallback(x);
+                if (name === 'ended') x.clearStill?.();
                 if (name === 'timeupdate') {
                     if (x.resumeFloor != null && x.base + native.currentTime.get.call(x.output) >= x.resumeFloor)
                         x.resumeFloor = null;
