@@ -89,6 +89,8 @@ If YouTube starts sending fragments at a resume point, TV Bro uses the requested
 
 If HLS stalls, TV Bro can continue with MP4 at the current position and try HLS once more. If a decoder stops before the end of the video, TV Bro checks the playback position even when the entire video is buffered. During a decoder change it keeps the playback position and can briefly hold the last frame until the next one is ready. Seeking outside the active window, changing quality or waiting for missing audio or video can still interrupt playback.
 
+During buffering, TV Bro keeps the last available picture behind YouTube’s controls while the stream recovers. Seeking or leaving the video clears that picture.
+
 If both tracks are present and playback advances for at least two seconds without video dimensions, TV Bro tries to recover using buffered MP4 data or another decoder. A decoder failure can trigger a retry with H.264 and then YouTube’s standard playback. Each retry reuses the app’s original embed request and passes the current position when available.
 
 WebKit manages sign-in cookies for tabs and the main player. TV Bro discards its old cookie backup on upgrade. You may need to sign in again if your previous session depended on that backup.

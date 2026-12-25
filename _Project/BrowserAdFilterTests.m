@@ -2165,6 +2165,119 @@
     }
 }
 
+- (void)testYouTubeWaitingKeepsOneFrameAcrossSlowDecoderRecovery {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<video width='640' height='360'></video>" inView:embed
+               url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),s=new MediaSource(),timers=new Map();"
+         "const fire=name=>v.dispatchEvent(new Event(name)),still=()=>document.querySelector('canvas');"
+         "const url=()=>URL.createObjectURL(new Blob());let draws=0,frame,waiting=0;"
+         "v.src=URL.createObjectURL(s);s.duration=180;s.base=120;s.until=150;s.url=url();"
+         "Object.defineProperties(v,{readyState:{value:2,writable:true},paused:{value:false},"
+             "seeking:{value:false,writable:true},videoWidth:{value:1280},videoHeight:{value:720}});"
+         "HTMLCanvasElement.prototype.getContext=()=>({drawImage:()=>draws++});"
+         "v.requestVideoFrameCallback=cb=>{frame=cb;return 1};v.cancelVideoFrameCallback=()=>{};"
+         "v.onwaiting=()=>waiting++;window.setTimeout=(fn,ms)=>{timers.set(fn,ms);return fn};"
+         "window.clearTimeout=fn=>timers.delete(fn);"
+         "fire('playing');fire('waiting');fire('stalled');"
+         "const saved=still(),old=frame;"
+         "if(!saved||draws!==1||waiting!==1||saved.style.pointerEvents!=='none')return 'waiting';"
+         "v.readyState=1;s.hls={close(){},fail(){s.stopHLS(v.currentTime)}};s.seek(v.currentTime);fire('error');"
+         "for(const [fn,ms] of timers)if(ms<=3500)fn();"
+         "if(still()!==saved||draws!==1||s.hls||v.currentTime!==120)return 'lost during recovery';"
+         "s.loadWindow({url:url(),base:115,from:115,until:155});fire('loadedmetadata');"
+         "v.readyState=3;fire('playing');old(0,{mediaTime:6});"
+         "if(still()!==saved)return 'stale callback';"
+         "v.seeking=true;frame(0,{mediaTime:5});v.seeking=false;frame(0,{mediaTime:0});"
+         "if(still()!==saved)return 'early callback';"
+         "frame(0,{mediaTime:5});if(still())return 'new picture hidden';"
+         "s.hls={close(){}};s.stopHLS(v.currentTime);if(!still()||draws!==2)return 'direct reset';"
+         "v.removeAttribute('src');return still()?'left after detach':'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testYouTubeBufferingCanResumeInPlaceWithoutCoveringSeeksOrAds {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<div><video width='640' height='360'></video></div>" inView:embed
+               url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),s=new MediaSource();let frame,draws=0;"
+         "const fire=name=>v.dispatchEvent(new Event(name)),still=()=>document.querySelector('canvas');"
+         "v.src=URL.createObjectURL(s);s.duration=180;s.base=110;s.until=120;s.url=URL.createObjectURL(new Blob());"
+         "Object.defineProperties(v,{readyState:{value:4,writable:true},paused:{value:false,writable:true},"
+             "videoWidth:{value:1280},videoHeight:{value:720}});"
+         "HTMLCanvasElement.prototype.getContext=()=>({drawImage:()=>draws++});"
+         "v.requestVideoFrameCallback=cb=>{frame=cb;return 1};v.cancelVideoFrameCallback=()=>{};"
+         "fire('playing');fire('stalled');if(draws||still())return 'healthy playback';"
+         "v.readyState=2;v.parentNode.className='ad-showing';fire('waiting');v.parentNode.className='';"
+         "v.paused=true;fire('waiting');v.paused=false;if(draws||still())return 'ad or pause';"
+         "fire('waiting');if(!still())return 'no protection';"
+         "v.readyState=4;fire('playing');if(!still())return 'playing before picture';"
+         "frame(0,{mediaTime:.1});if(still()||s.holding||s.loading)return 'did not resume';"
+         "s.hls={from:110,close(){}};s.seek(80);fire('waiting');"
+         "if(still()||draws!==1)return 'captured across seek';"
+         "v.removeAttribute('src');return 'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testYouTubeWaitingFrameOnlyFollowsTheSameVideoAcrossQualityChanges {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<div id='movie_player'><video width='640' height='360'></video></div>" inView:embed
+               url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),s=new MediaSource();let id='d1cjv4So_Ys';"
+         "const still=()=>document.querySelector('canvas');v.parentNode.getVideoData=()=>({video_id:id});"
+         "v.src=URL.createObjectURL(s);s.base=110;s.until=120;s.url=URL.createObjectURL(new Blob());"
+         "Object.defineProperties(v,{readyState:{value:2},paused:{value:false},videoWidth:{value:640},videoHeight:{value:360}});"
+         "HTMLCanvasElement.prototype.getContext=()=>({drawImage(){}});"
+         "v.dispatchEvent(new Event('waiting'));const saved=still();"
+         "v.src=URL.createObjectURL(new MediaSource());"
+         "if(!saved||still()!==saved||v.currentTime!==110||s.clearStill)return 'lost waiting picture';"
+         "id='YE7VzlLtp-4';v.src=URL.createObjectURL(new MediaSource());"
+         "if(still()||saved.isConnected)return 'leaked picture';"
+         "v.removeAttribute('src');return 'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testYouTubeBufferingReleasesOnSustainedPlaybackIfFrameCallbackIsMissing {
+    BrowserWebView *view = [self webViewForPlayback:NO];
+    [self loadHTML:@"<video width='640' height='360'></video>" inView:view
+               url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipIf([[view stringByEvaluatingJavaScriptFromString:
+        @"!!(window.MediaSource||window.ManagedMediaSource||window.WebKitMediaSource)"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSURL *url = [[NSBundle bundleForClass:BrowserWebView.class] URLForResource:@"BrowserYouTubeMediaSource" withExtension:@"js"];
+    NSString *adapter = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertNotNil(adapter);
+    [view stringByEvaluatingJavaScriptFromString:
+        @"let clock=4;Object.defineProperty(HTMLMediaElement.prototype,'currentTime',"
+         "{configurable:true,get:()=>clock,set:t=>clock=t})"];
+    [view stringByEvaluatingJavaScriptFromString:adapter];
+    NSString *result = [view stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),s=new MediaSource();"
+         "const fire=name=>v.dispatchEvent(new Event(name)),tick=t=>{clock=t;fire('timeupdate')};"
+         "const still=()=>document.querySelector('canvas');"
+         "v.src=URL.createObjectURL(s);s.duration=180;s.base=120;s.until=160;s.url=URL.createObjectURL(new Blob());"
+         "Object.defineProperties(v,{readyState:{value:2,writable:true},paused:{value:false,writable:true},"
+             "videoWidth:{value:1280,writable:true},videoHeight:{value:720}});"
+         "HTMLCanvasElement.prototype.getContext=()=>({drawImage(){}});"
+         "for(const callback of [()=>1,undefined]){"
+             "v.requestVideoFrameCallback=callback;v.cancelVideoFrameCallback=()=>{};"
+             "clock=4;v.readyState=2;fire('waiting');tick(4.4);tick(4.9);"
+             "v.readyState=4;v.videoWidth=0;tick(5.2);tick(5.6);"
+             "v.videoWidth=1280;v.paused=true;tick(6);v.paused=false;tick(6.5);tick(6.5);"
+             "if(!still())return 'early release';"
+             "tick(6.8);if(still())return 'stuck picture';"
+         "}v.removeAttribute('src');return 'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
 - (void)testYouTubeWindowReplacementKeepsLastFrameUntilPresentationOrDetach {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadHTML:@"<video width='640' height='360'></video>" inView:embed
