@@ -183,6 +183,9 @@ static UIImage *BrowserPointerCursor(void) {
     CGSize size = scrollView.contentSize, viewport = scrollView.bounds.size;
     CGPoint nextOffset = CGPointMake(BrowserManualScrollOffset(contentOffset.x, delta.x, size.width, viewport.width),
                                      BrowserManualScrollOffset(contentOffset.y, delta.y, size.height, viewport.height));
+    if (nextOffset.y > contentOffset.y) {
+        nextOffset.y = [self.host browserRemoteInputControllerLimitScrollY:nextOffset.y];
+    }
     // A held direction can reach the current end before the next batch arrives.
     if (!isfinite(nextOffset.x) || !isfinite(nextOffset.y) || CGPointEqualToPoint(contentOffset, nextOffset)) return NO;
     [scrollView setContentOffset:nextOffset animated:NO];
@@ -336,9 +339,9 @@ static UIImage *BrowserPointerCursor(void) {
 
     CGPoint translation = [gestureRecognizer translationInView:self.rootView];
     if (!CGPointEqualToPoint(translation, CGPointZero)) {
-        [self applyManualScrollDelta:CGPointMake(-translation.x, -translation.y)];
+        BOOL moved = [self applyManualScrollDelta:CGPointMake(-translation.x, -translation.y)];
         [gestureRecognizer setTranslation:CGPointZero inView:self.rootView];
-        self.manualScrollLastMovementTimestamp = CACurrentMediaTime();
+        self.manualScrollLastMovementTimestamp = moved ? CACurrentMediaTime() : 0;
     }
 
     if (gestureRecognizer.state == UIGestureRecognizerStateEnded) {

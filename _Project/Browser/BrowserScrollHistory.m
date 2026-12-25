@@ -25,6 +25,10 @@ static char BrowserListOffsetContext;
     NSURL *_recoveryURL;
     BrowserHistoryPosition *_recoveryPosition;
     UIView *_listSnapshot;
+    UIView *_gridFrame;
+    CGFloat _gridFrameY;
+    CFTimeInterval _lastFrameTime;
+    BOOL _coveringGridRecovery;
     BrowserHistoryPosition *_restoringPosition;
     NSObject *_restoreToken;
     BOOL _interruptedBeforeCommit;
@@ -33,6 +37,14 @@ static char BrowserListOffsetContext;
     NSUInteger _stableSamples;
     CGFloat _lastLayoutHeight;
     CGFloat _targetY;
+    BOOL _grid;
+    NSObject *_gridProbe;
+    CFTimeInterval _nextProbe;
+    CGFloat _gridEnd;
+    CGFloat _confirmedY;
+    CFTimeInterval _lastScroll;
+    CGFloat _scrollBudget;
+    BOOL _waitingForCovers;
 }
 
 - (instancetype)initWithPage:(BrowserWebView *)page {
@@ -54,7 +66,7 @@ static char BrowserListOffsetContext;
 
 // WebKit resets the offset, then the document size, *before* reporting a
 // process loss. Defer only the zero sample to distinguish teardown from a
-// deliberate return to the top. Scrolling never needs a JavaScript round trip.
+// deliberate return to the top. Never wait for JavaScript on this path.
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
     if (context != &BrowserListOffsetContext) {
@@ -77,8 +89,78 @@ static char BrowserListOffsetContext;
     }
 }
 
+- (void)resetGridLimit {
+    _gridProbe = nil;
+    _gridFrame = nil;
+    _nextProbe = 0;
+    _gridEnd = 0;
+    _confirmedY = _scroll.contentOffset.y;
+    _lastScroll = 0;
+    _waitingForCovers = NO;
+    if (_grid) [self sampleGridAtTime:CACurrentMediaTime()];
+}
+
+// The native scroll view may already include several rows of placeholders.
+// Keep at most one WebKit measurement in flight. Its reply can change the
+// limit for future input but must never move the page after a swipe ends.
+- (void)sampleGridAtTime:(CFTimeInterval)now {
+    if (_gridProbe || now < _nextProbe) return;
+    _nextProbe = now + 0.1;
+    NSObject *token = _gridProbe = [NSObject new];
+    __weak typeof(self) weakSelf = self;
+    [_page evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.grid')]?.sample()"
+        completion:^(id sample) {
+            BrowserScrollHistory *history = weakSelf;
+            if (!history || history->_gridProbe != token) return;
+            history->_gridProbe = nil;
+            UIScrollView *scroll = history->_scroll;
+            CGFloat width = CGRectGetWidth(scroll.bounds);
+            if (![sample isKindOfClass:NSArray.class] || [sample count] != 3 ||
+                ![sample[0] isKindOfClass:NSNumber.class] || ![sample[1] isKindOfClass:NSNumber.class] ||
+                !isfinite([sample[0] doubleValue]) || !isfinite([sample[1] doubleValue]) || width <= 0) {
+                history->_gridEnd = CGFLOAT_MAX;
+                history->_confirmedY = scroll.contentOffset.y;
+                history->_waitingForCovers = NO;
+                return;
+            }
+            history->_confirmedY = [sample[0] doubleValue] * width;
+            history->_waitingForCovers = [sample[2] isEqual:@YES];
+            CGFloat bottom = [sample[1] doubleValue] * width;
+            // Leave a small strip for the continuation trigger to intersect.
+            history->_gridEnd = bottom < 0 ? CGFLOAT_MAX : bottom - 0.88 * CGRectGetHeight(scroll.bounds);
+            CGFloat height = CGRectGetHeight(scroll.bounds);
+            CGFloat end = MIN(history->_gridEnd, scroll.contentSize.height - height);
+            if (history->_lastScroll && (history->_waitingForCovers || history->_confirmedY >= end - 0.35 * height)) {
+                [history rememberGridFrame];
+            }
+        }];
+}
+
+- (CGFloat)limitScrollY:(CGFloat)y {
+    if (!_grid) return y;
+    UIScrollView *scroll = _scroll;
+    CGFloat current = scroll.contentOffset.y, height = CGRectGetHeight(scroll.bounds);
+    if (y <= current || height <= 0) return y;
+    CFTimeInterval now = CACurrentMediaTime();
+    [self sampleGridAtTime:now];
+    // Direct touch and repeated key events can outpace the compositor even
+    // when inertia is limited. Allow a short burst, never bank blocked input.
+    CGFloat speed = _waitingForCovers ? 0.65 : 3;
+    CGFloat burst = height * (_waitingForCovers ? 0.06 : 0.18);
+    _scrollBudget = _lastScroll ? MIN(burst, _scrollBudget + (now - _lastScroll) * speed * height) : burst;
+    _lastScroll = now;
+    CGFloat limit = MIN(_gridEnd, _confirmedY + height * 0.65);
+    CGFloat next = MAX(current, MIN(MIN(y, limit), current + _scrollBudget));
+    _scrollBudget -= next - current;
+    return next;
+}
+
 - (BOOL)showingListSnapshot {
     return _listSnapshot != nil;
+}
+
+- (BOOL)coveringGridRecovery {
+    return _coveringGridRecovery && _listSnapshot.alpha > 0;
 }
 
 - (BOOL)awaitingListDocument {
@@ -88,6 +170,8 @@ static char BrowserListOffsetContext;
 - (void)dismissListSnapshot {
     [_listSnapshot removeFromSuperview];
     _listSnapshot = nil;
+    _coveringGridRecovery = NO;
+    _gridFrame = nil;
 }
 
 - (void)fadeListSnapshot {
@@ -96,7 +180,7 @@ static char BrowserListOffsetContext;
     [UIView animateWithDuration:0.15 animations:^{
         snapshot.alpha = 0;
     } completion:^(__unused BOOL finished) {
-        if (self->_listSnapshot == snapshot) [self dismissListSnapshot];
+        if (self->_listSnapshot == snapshot && !snapshot.alpha) [self dismissListSnapshot];
     }];
 }
 
@@ -104,12 +188,21 @@ static char BrowserListOffsetContext;
     // A placeholder grid can already be tall enough to reach the saved
     // offset. Only probe while covering a recovery, never during a swipe.
     __weak typeof(self) weakSelf = self;
-    [_page evaluateJavaScript:
-        @"(()=>{for(const card of document.querySelectorAll('" BROWSER_YOUTUBE_CARD_SELECTOR ",yt-lockup-view-model,[role=dialog]')){"
+    // Give visible covers a moment to replace the title-only grid. Never
+    // hold the old frame indefinitely if an image server is unavailable.
+    NSString *script = [NSString stringWithFormat:
+        @"(()=>{const waitForCover=%d;for(const card of document.querySelectorAll('" BROWSER_YOUTUBE_CARD_SELECTOR ",yt-lockup-view-model,[role=dialog]')){"
             "const r=card.getBoundingClientRect();"
             "if(!r.width || !r.height || r.bottom<=0 || r.top>=innerHeight || r.right<=0 || r.left>=innerWidth)continue;"
+            "if(card.matches('[role=dialog]'))return true;"
+            "if(waitForCover){"
+                "const cover=card.querySelector('yt-thumbnail-view-model img,ytd-thumbnail img,#thumbnail img,a[href*=\"/watch\"] img');"
+                "if(cover?.naturalWidth>1 && cover.clientWidth>=r.width/2)return true;"
+                "continue;"
+            "}"
             "if(card.innerText?.trim() || card.querySelector('img')?.naturalWidth)return true;"
-         "}return false})()"
+         "}return false})()", _grid && _stableSamples < 5];
+    [_page evaluateJavaScript:script
         completion:^(id visible) {
             BrowserScrollHistory *history = weakSelf;
             if (history && history->_restoreToken == token && history->_stableSamples && [visible isEqual:@YES]) {
@@ -118,35 +211,87 @@ static char BrowserListOffsetContext;
         }];
 }
 
-- (void)keepVisibleList {
-    // WebKit has already reset the scroll view on process loss, but UIKit
-    // still has the last displayed frame until this transaction commits.
-    // Take it only on recovery, never on the scrolling path.
+- (BOOL)canCaptureList {
     BrowserWebView *page = _page;
     UIWindow *window = page.window;
-    if (_listSnapshot || !window || page.hidden || page.youTubePlayer || _listOffset.y <= 0 ||
-        ![_listURL isEqual:page.pageURL] || UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
-        !CGRectIntersectsRect([page convertRect:page.bounds toView:window], window.bounds)) return;
-    UIView *snapshot = [page snapshotViewAfterScreenUpdates:NO];
+    return window && !page.hidden && !page.youTubePlayer && _listOffset.y > 0 &&
+        [_listURL isEqual:page.pageURL] && UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+        CGRectIntersectsRect([page convertRect:page.bounds toView:window], window.bounds);
+}
+
+- (void)rememberGridFrame {
+    // The compositor may have cleared its layers by the time WebKit reports
+    // termination. Retain one recent frame only when the grid falls behind.
+    CFTimeInterval now = CACurrentMediaTime();
+    if (_listSnapshot || _restoreToken || now - _lastFrameTime < 1 || ![self canCaptureList]) return;
+    _lastFrameTime = now;
+    _gridFrameY = _scroll.contentOffset.y;
+    _gridFrame = [_page snapshotViewAfterScreenUpdates:NO];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        BrowserScrollHistory *history = weakSelf;
+        if (history && history->_lastFrameTime == now) history->_gridFrame = nil;
+    });
+}
+
+- (void)keepVisibleList {
+    if (_listSnapshot) {
+        _listSnapshot.alpha = 1;
+        [_listSnapshot.layer removeAllAnimations];
+        return;
+    }
+    if (![self canCaptureList]) return;
+    BrowserWebView *page = _page;
+    UIView *snapshot = fabs(_gridFrameY - _listOffset.y) < CGRectGetHeight(page.bounds) ? _gridFrame : nil;
+    if (!snapshot) snapshot = [page snapshotViewAfterScreenUpdates:NO];
+    if (!snapshot && _grid) {
+        snapshot = [UIView new];
+        snapshot.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1];
+    }
     if (!snapshot) return;
     snapshot.frame = page.bounds;
     snapshot.userInteractionEnabled = NO;
     snapshot.accessibilityElementsHidden = YES;
     [page addSubview:snapshot];
     _listSnapshot = snapshot;
-    // A slow network or a sign-in prompt must not leave a frozen page.
-    // Offset recovery can continue after this visual timeout.
-    __weak typeof(self) weakSelf = self;
+    _coveringGridRecovery = _grid;
+    // Retry delays can exceed the old three-second visual timeout. For grids
+    // start the rendering timeout when the new document actually commits.
+    if (!_grid) {
+        [self expireSnapshotAfter:3 token:nil];
+        return;
+    }
+    // Long retries should remain distinguishable from a frozen page.
     __weak UIView *frame = snapshot;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        UIView *view = frame;
+        if (!view.window || !view.alpha) return;
+        UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        spinner.frame = CGRectMake(CGRectGetWidth(view.bounds) - 84, 28, 56, 56);
+        spinner.color = UIColor.whiteColor;
+        spinner.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.82];
+        spinner.layer.cornerRadius = 28;
+        [view addSubview:spinner];
+        [spinner startAnimating];
+    });
+}
+
+- (void)expireSnapshotAfter:(NSTimeInterval)delay token:(NSObject *)token {
+    __weak typeof(self) weakSelf = self;
+    __weak UIView *frame = _listSnapshot;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         BrowserScrollHistory *history = weakSelf;
-        if (frame && history && history->_listSnapshot == frame) [history fadeListSnapshot];
+        if (frame && history && history->_listSnapshot == frame && (!token || history->_restoreToken == token)) {
+            [history fadeListSnapshot];
+        }
     });
 }
 
 - (void)preserveListPositionForRecovery {
     if (!_listURL || _recoveryPosition) return;
     [self keepVisibleList];
+    _grid = NO;
+    [self resetGridLimit];
     // A second failure while rebuilding a long grid must not replace the
     // original target with the end of a partially loaded batch.
     _recoveryURL = _listURL;
@@ -160,6 +305,8 @@ static char BrowserListOffsetContext;
 }
 
 - (void)navigationStarted {
+    _grid = NO;
+    [self resetGridLimit];
     _listURL = nil;
     _listOffset = CGPointZero;
     _interruptedBeforeCommit = NO;
@@ -171,7 +318,7 @@ static char BrowserListOffsetContext;
 }
 
 - (void)cancelRestoration {
-    [self dismissListSnapshot];
+    if (_listSnapshot) [self dismissListSnapshot];
     // During a slow navigation the user can move the pointer before the new
     // history item is available. Don't move it back when the page arrives.
     if (_page.isLoading && !_page.pageURL) _interruptedBeforeCommit = YES;
@@ -214,10 +361,12 @@ static char BrowserListOffsetContext;
 - (void)didNavigateToItem:(id)item {
     NSURL *url = _page.pageURL;
     if (!url) return;
-    if (![_listURL isEqual:url]) {
+    if (![_listURL isEqual:url] || _recoveryPosition) {
         if (![_recoveryURL isEqual:url]) [self dismissListSnapshot];
         _listURL = BrowserYouTubeIsListURL(url) ? url : nil;
         _listOffset = CGPointZero;
+        _grid = BrowserYouTubeIsGridURL(url);
+        [self resetGridLimit];
     }
     // A reload may retain the current entry or replace it. Only this one
     // recovery can cross entry identities, and never across a redirect.
@@ -245,8 +394,10 @@ static char BrowserListOffsetContext;
     _stableSamples = 0;
     _lastLayoutHeight = 0;
     _targetY = position.offset.y;
+    if (_grid) [self resetGridLimit];
     _deadline = CACurrentMediaTime() + (position.videoID ? 30 : (recovery ? 15 : 5));
     _restoreToken = [NSObject new];
+    if (self.coveringGridRecovery) [self expireSnapshotAfter:6 token:_restoreToken];
     [self restorePosition:_restoreToken];
 }
 
@@ -308,6 +459,15 @@ static char BrowserListOffsetContext;
     CGPoint available = CGPointMake(MAX(0, size.width - CGRectGetWidth(scroll.bounds)),
                                     MAX(0, size.height - CGRectGetHeight(scroll.bounds)));
     CGPoint next = CGPointMake(MIN(MAX(0, target.x), available.x), MIN(MAX(0, target.y), available.y));
+    if (_grid && next.y > scroll.contentOffset.y) {
+        // Wait for the first measurement, then follow loaded batches only.
+        // Keep the original target even when the next batch is still empty.
+        if (!stableLayout) _gridEnd = 0;
+        [self sampleGridAtTime:CACurrentMediaTime()];
+        next.y = MAX(scroll.contentOffset.y, MIN(next.y, _gridEnd));
+        // Don't chain jumps through new batches on a stale measurement.
+        if (next.y > scroll.contentOffset.y) _gridEnd = next.y;
+    }
     BOOL moved = fabs(next.y - scroll.contentOffset.y) > 0.5 || fabs(next.x - scroll.contentOffset.x) > 0.5;
     if (moved) [scroll setContentOffset:next animated:NO];
 

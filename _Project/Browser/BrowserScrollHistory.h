@@ -9,11 +9,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, weak, nullable) UIView *cursorView;
 @property (nonatomic, readonly) BOOL showingListSnapshot;
+@property (nonatomic, readonly) BOOL coveringGridRecovery;
 @property (nonatomic, readonly) BOOL awaitingListDocument;
 
 - (instancetype)initWithPage:(BrowserWebView *)page;
 - (void)recordSelection:(nullable NSURL *)link cardTop:(nullable NSNumber *)cardTop;
 - (void)savePosition;
+- (void)resetGridLimit;
+- (CGFloat)limitScrollY:(CGFloat)y;
 - (void)preserveListPositionForRecovery;
 - (void)dismissListSnapshot;
 - (void)navigationStarted;

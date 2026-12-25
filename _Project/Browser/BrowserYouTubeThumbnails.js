@@ -35,11 +35,11 @@
         if (!listPath.test(location.pathname)) return;
         for (const [img, entered] of visible) {
             if (active >= (idleTimer ? 2 : 6)) break;
-            // Skip cards that merely cross the viewport during a flick. On a
-            // long, slow scroll, let cards load after half a second in view.
-            // Map order lets one timer serve all cards, oldest first.
+            // At three screens per second a whole row can leave the screen
+            // in under 500ms. Start visible grid covers before that happens.
             if (idleTimer) {
-                const remaining = entered + 500 - performance.now();
+                const dwell = img.closest('ytd-rich-grid-renderer') ? 100 : 500;
+                const remaining = entered + dwell - performance.now();
                 if (remaining > 0) {
                     dwellTimer = setTimeout(drain, Math.ceil(remaining));
                     break;
@@ -54,9 +54,8 @@
     }
 
     const viewport = new IntersectionObserver(entries => {
-        const now = performance.now();
-        for (const {target: img, isIntersecting} of entries) {
-            if (isIntersecting && waiting.has(img)) visible.set(img, now);
+        for (const {target: img, isIntersecting, time} of entries) {
+            if (isIntersecting && waiting.has(img)) visible.set(img, time);
             else visible.delete(img);
         }
         drain();

@@ -95,7 +95,7 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
             return (UIVisualEffect *)effect;
         }
     }
-    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleLight];
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular];
 }
 
 - (instancetype)initWithTitle:(NSString *)title
@@ -136,17 +136,15 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
     [self.view addSubview:panelView];
     self.panelView = panelView;
 
-    UIView *panelTint = nil;
-    if (!self.usingNativeGlassEffect) {
-        panelTint = [UIView new];
-        panelTint.translatesAutoresizingMaskIntoConstraints = NO;
-        panelTint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
-        [panelView.contentView addSubview:panelTint];
-    }
+    // Keep the panel legible even over a white page or a dark video.
+    panelView.contentView.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return [UIColor colorWithWhite:traits.userInterfaceStyle == UIUserInterfaceStyleDark ? 0.10 : 0.98 alpha:0.76];
+    }];
 
     UILabel *titleLabel = [UILabel new];
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     titleLabel.text = self.menuTitle;
+    titleLabel.accessibilityTraits = UIAccessibilityTraitHeader;
     titleLabel.font = [UIFont boldSystemFontOfSize:34.0];
     titleLabel.textAlignment = NSTextAlignmentLeft;
     if (@available(tvOS 13.0, *)) {
@@ -181,6 +179,7 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
     tableView.translatesAutoresizingMaskIntoConstraints = NO;
     tableView.dataSource = self;
     tableView.delegate = self;
+    [tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"BrowserAdvancedMenuCell"];
     tableView.rowHeight = 68.0;
     tableView.backgroundColor = UIColor.clearColor;
     tableView.preservesSuperviewLayoutMargins = NO;
@@ -205,7 +204,7 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
     self.panelTrailingConstraint = [panelView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor
                                                                              constant:self.panelWidth + 32.0];
 
-    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
+    [NSLayoutConstraint activateConstraints:@[
         [dimView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [dimView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [dimView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
@@ -234,13 +233,6 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
         [footerLabel.trailingAnchor constraintEqualToAnchor:panelView.trailingAnchor constant:-24.0],
         [footerLabel.bottomAnchor constraintEqualToAnchor:panelView.bottomAnchor constant:-12.0],
     ]];
-    if (panelTint != nil) {
-        [constraints addObject:[panelTint.leadingAnchor constraintEqualToAnchor:panelView.contentView.leadingAnchor]];
-        [constraints addObject:[panelTint.trailingAnchor constraintEqualToAnchor:panelView.contentView.trailingAnchor]];
-        [constraints addObject:[panelTint.topAnchor constraintEqualToAnchor:panelView.contentView.topAnchor]];
-        [constraints addObject:[panelTint.bottomAnchor constraintEqualToAnchor:panelView.contentView.bottomAnchor]];
-    }
-    [NSLayoutConstraint activateConstraints:constraints];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -321,85 +313,36 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString * const kCellIdentifier = @"BrowserAdvancedMenuCell";
-    static NSInteger const kMenuTitleLabelTag = 9191;
-    static NSInteger const kMenuFocusBackgroundTag = 9292;
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kCellIdentifier];
-    if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kCellIdentifier];
-        cell.backgroundColor = UIColor.clearColor;
-        cell.contentView.backgroundColor = UIColor.clearColor;
-        cell.clipsToBounds = NO;
-        cell.contentView.clipsToBounds = NO;
-        cell.preservesSuperviewLayoutMargins = NO;
-        cell.layoutMargins = UIEdgeInsetsZero;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        if ([cell respondsToSelector:@selector(setFocusStyle:)]) {
-            [cell setValue:@(1) forKey:@"focusStyle"]; // UITableViewCellFocusStyleCustom
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"BrowserAdvancedMenuCell" forIndexPath:indexPath];
+    BrowserAdvancedMenuItem *item = self.sections[indexPath.section].items[indexPath.row];
+    cell.focusStyle = UITableViewCellFocusStyleCustom;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.configurationUpdateHandler = ^(UITableViewCell *row, UICellConfigurationState *state) {
+        BOOL dark = state.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        BOOL destructive = item.style == UIAlertActionStyleDestructive;
+        UIColor *accent = dark ? [UIColor colorWithRed:0.74 green:0.91 blue:1 alpha:1]
+                               : [UIColor colorWithRed:0 green:0.24 blue:0.31 alpha:1];
+        if (destructive) {
+            accent = dark ? [UIColor colorWithRed:1 green:0.68 blue:0.66 alpha:1]
+                          : [UIColor colorWithRed:0.65 green:0.09 blue:0.14 alpha:1];
         }
 
-        UIView *focusBackgroundView = [UIView new];
-        focusBackgroundView.translatesAutoresizingMaskIntoConstraints = NO;
-        focusBackgroundView.tag = kMenuFocusBackgroundTag;
-        focusBackgroundView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-        focusBackgroundView.layer.cornerRadius = 12.0;
-        focusBackgroundView.alpha = 0.0;
-        [cell.contentView addSubview:focusBackgroundView];
+        UIListContentConfiguration *content = UIListContentConfiguration.cellConfiguration;
+        content.text = item.title;
+        content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 24, 0, 24);
+        content.textProperties.numberOfLines = 1;
+        content.textProperties.font = [UIFont systemFontOfSize:31 weight:state.focused ? UIFontWeightSemibold : UIFontWeightRegular];
+        content.textProperties.color = state.focused ? (dark ? UIColor.blackColor : UIColor.whiteColor)
+                                                     : (destructive ? accent : UIColor.labelColor);
+        row.contentConfiguration = content;
 
-        UILabel *titleLabel = [UILabel new];
-        titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        titleLabel.tag = kMenuTitleLabelTag;
-        titleLabel.font = [UIFont systemFontOfSize:31.0 weight:UIFontWeightRegular];
-        titleLabel.textAlignment = NSTextAlignmentLeft;
-        titleLabel.numberOfLines = 1;
-        [cell.contentView addSubview:titleLabel];
-
-        [NSLayoutConstraint activateConstraints:@[
-            [focusBackgroundView.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:0.0],
-            [focusBackgroundView.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:0.0],
-            [focusBackgroundView.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:2.0],
-            [focusBackgroundView.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-2.0],
-
-            [titleLabel.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:24.0],
-            [titleLabel.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-24.0],
-            [titleLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-        ]];
-    }
-
-    BrowserAdvancedMenuSection *section = self.sections[(NSUInteger)indexPath.section];
-    BrowserAdvancedMenuItem *item = section.items[(NSUInteger)indexPath.row];
-    UILabel *titleLabel = (UILabel *)[cell.contentView viewWithTag:kMenuTitleLabelTag];
-    UIView *focusBackgroundView = [cell.contentView viewWithTag:kMenuFocusBackgroundTag];
-    titleLabel.text = item.title;
-    UIColor *titleColor = nil;
-    if (item.style == UIAlertActionStyleDestructive) {
-        titleColor = UIColor.redColor;
-    } else if (@available(tvOS 13.0, *)) {
-        titleColor = UIColor.labelColor;
-    } else {
-        titleColor = UIColor.whiteColor;
-    }
-    titleLabel.textColor = titleColor;
-    focusBackgroundView.alpha = cell.isFocused ? 1.0 : 0.0;
+        UIBackgroundConfiguration *background = UIBackgroundConfiguration.clearConfiguration;
+        background.backgroundInsets = NSDirectionalEdgeInsetsMake(2, 0, 2, 0);
+        background.cornerRadius = 12;
+        if (state.focused) background.backgroundColor = accent;
+        row.backgroundConfiguration = background;
+    };
     return cell;
-}
-
-- (void)tableView:(UITableView *)tableView
-didUpdateFocusInContext:(UITableViewFocusUpdateContext *)context
-withAnimationCoordinator:(UIFocusAnimationCoordinator *)coordinator {
-    NSIndexPath *previousIndexPath = context.previouslyFocusedIndexPath;
-    NSIndexPath *nextIndexPath = context.nextFocusedIndexPath;
-
-    UITableViewCell *previousCell = previousIndexPath ? [tableView cellForRowAtIndexPath:previousIndexPath] : nil;
-    UITableViewCell *nextCell = nextIndexPath ? [tableView cellForRowAtIndexPath:nextIndexPath] : nil;
-
-    [coordinator addCoordinatedAnimations:^{
-        UIView *previousFocusBackground = [previousCell.contentView viewWithTag:9292];
-        previousFocusBackground.alpha = 0.0;
-
-        UIView *nextFocusBackground = [nextCell.contentView viewWithTag:9292];
-        nextFocusBackground.alpha = 1.0;
-    } completion:nil];
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {

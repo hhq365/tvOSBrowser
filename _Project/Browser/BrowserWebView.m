@@ -827,7 +827,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
     } else {
         BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
-        for (NSString *name in @[@"BrowserYouTubeThumbnails", @"BrowserYouTubePreview"]) {
+        for (NSString *name in @[@"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview"]) {
             NSString *script = BrowserScriptResource(name);
             if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
         }
@@ -892,6 +892,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
     UIScrollView *scrollView = [self scrollView];
     scrollView.userInteractionEnabled = userInteractionEnabled;
+    // Keep the app's pan recognizer as the only scrolling path on grids.
+    // A simultaneous WebKit pan could otherwise coast past the loaded rows.
+    if (!self.embeddedPlayback && BrowserYouTubeIsGridURL(self.pageURL)) scrollView.scrollEnabled = NO;
 }
 
 - (UIScrollView *)scrollView {
@@ -1058,6 +1061,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)stopLoading {
     self.pendingRecovery = nil;
     self.activeNavigation = nil;
+    if (self.scrollHistory.coveringGridRecovery || self.scrollHistory.awaitingListDocument) [self.scrollHistory cancelRestoration];
     [self.scrollHistory dismissListSnapshot];
     self.pendingRequest = nil;
     SEL stop = NSSelectorFromString(@"stopLoading");
@@ -1346,6 +1350,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (self.embeddedPlayback || _zoomPercent == zoomPercent) return;
     _zoomPercent = zoomPercent;
     [self applyPageScalingIfNeeded];
+    [self.scrollHistory resetGridLimit];
 }
 
 - (void)applyPageScalingIfNeeded {
@@ -1392,33 +1397,12 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 - (void)updateYouTubeColumns {
     if (self.embeddedPlayback || ![BrowserAdFilterHost(self.pageURL) isEqualToString:@"youtube.com"]) return;
-    NSInteger count = BrowserYouTubeIsGridURL(self.pageURL) ? BrowserYouTubeColumnCount() : 0;
-    // YouTube inserts full-width shelves after multiples of its own column
-    // count. Let later Home videos fill those gaps without moving DOM nodes.
-    // Keep chronological groups in Subscriptions and nested shelf grids intact.
+    BOOL grid = BrowserYouTubeIsGridURL(self.pageURL);
     NSString *script = [NSString stringWithFormat:
-        @"(()=>{"
-         "if(!['https://www.youtube.com','https://youtube.com'].includes(location.origin))return;"
-         "const key=Symbol.for('com.hhq365.tvbro.columns'),count=%ld,style=document[key];"
-         "if(!count){style?.remove();delete document[key];return;}"
-         "if(style?.isConnected && style.dataset.columns===String(count))return;"
-         "const sheet=style || document.createElement('style');"
-         "sheet.dataset.columns=String(count);"
-         "const grid='ytd-browse ytd-rich-grid-renderer ';"
-         "const video='ytd-rich-item-renderer:not([is-slim-media]):not([is-post]):not([is-shorts-grid])';"
-         "const cards=grid+'> #contents > '+video;"
-         "const home='ytd-browse[page-subtype=home] ytd-rich-grid-renderer > #contents';"
-         "const loading=grid+':is(#ghost-cards,.ytdGhostGridViewModelGhostCardLayout,"
-            ".ytdGhostGridRendererGhostCard,.ghost-card.ytd-ghost-grid-renderer)';"
-         "sheet.textContent=cards+','+loading+'{--ytd-rich-grid-items-per-row:'+count+'!important}'"
-            "+cards+'{margin-inline:calc(var(--ytd-rich-grid-item-margin,16px) / 2)!important}'"
-            "+home+'{display:grid!important;grid-template-columns:repeat('+count+',minmax(0,1fr));grid-auto-flow:row dense}'"
-            "+home+' > :not('+video+'){grid-column:1/-1}'"
-            "+home+' > '+video+'{width:auto!important;min-width:0}';"
-         "document[key]=sheet;"
-         "if(!sheet.isConnected)(document.head||document.documentElement)?.append(sheet);"
-        "})()", (long)count];
+        @"window[Symbol.for('com.hhq365.tvbro.grid')]?.configure(%d,%ld)",
+        grid, (long)(grid ? BrowserYouTubeColumnCount() : 0)];
     [self evaluateJavaScript:script completion:^(__unused id value) {}];
+    [self.scrollHistory resetGridLimit];
 }
 
 - (void)evaluateYouTubeHoverScript:(NSString *)script completion:(void (^)(BOOL))completion {
@@ -1706,6 +1690,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         [self evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.()" completion:^(__unused id result) {}];
     }
     self.pageURL = url;
+    if (!self.embeddedPlayback) {
+        self.scrollView.scrollEnabled = self.userInteractionEnabled && !BrowserYouTubeIsGridURL(url);
+    }
     [self refreshPageTitle];
     [self updateYouTubeColumns];
     if ([self.delegate respondsToSelector:@selector(webViewDidChangePageURL:)]) {
@@ -1820,6 +1807,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
         if (BrowserYouTubeIsListURL(url)) [self.scrollHistory preserveListPositionForRecovery];
         else [self.scrollHistory cancelRestoration];
+        if (BrowserYouTubeIsGridURL(url)) {
+            NSLog(@"[TVBro] YouTube grid web content process terminated, recent retries: %lu",
+                  (unsigned long)[self recentAttemptsForURL:url]);
+        }
         // A pushState watch URL can differ from the last network request.
         if (![self.lastRequest.URL isEqual:url]) self.lastRequest = [NSURLRequest requestWithURL:url];
         [self prepareYouTubeRecoveryForRequest:self.lastRequest networkFailure:NO];
