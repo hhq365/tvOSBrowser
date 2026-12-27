@@ -331,9 +331,7 @@
     return gray / 255.0;
 }
 
-- (void)testAdvancedSettingsFocusMovesAndScrolls {
-    self.continueAfterFailure = NO;
-    XCUIApplication *app = [self launchWithHTML:@"<body style='background:white'></body>"];
+- (void)openAdvancedSettings:(XCUIApplication *)app {
     XCTAssertTrue([app.buttons[@"TVBar.address"] waitForExistenceWithTimeout:5]);
     for (int i = 0; i < 3; i++) [self press:XCUIRemoteButtonRight];
     XCTAssertTrue(app.buttons[@"TVBar.more"].hasFocus);
@@ -348,6 +346,12 @@
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.staticTexts[@"Go To Home Page"] waitForExistenceWithTimeout:3]);
     XCTAssertTrue(app.cells.firstMatch.hasFocus);
+}
+
+- (void)testAdvancedSettingsFocusMovesAndScrolls {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:@"<body style='background:white'></body>"];
+    [self openAdvancedSettings:app];
     CGFloat focused = [self rowBrightness:app.cells.firstMatch];
     [self capture:@"advancedFirst"];
     [self press:XCUIRemoteButtonDown];
@@ -360,6 +364,72 @@
     [self capture:@"advancedMaintenance"];
     [self press:XCUIRemoteButtonMenu];
     XCTAssertFalse(app.staticTexts[@"Clear Cache"].exists);
+}
+
+- (void)checkAdvancedToggle:(NSString *)title inApp:(XCUIApplication *)app {
+    XCUIElement *row = [app.cells containingType:XCUIElementTypeStaticText identifier:title].firstMatch;
+    XCTAssertTrue(row.hasFocus);
+    NSString *initial = row.value;
+    XCTAssertTrue([initial isEqual:@"On"] || [initial isEqual:@"Off"]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue(row.hasFocus);
+    XCTAssertEqualObjects(row.value, [initial isEqual:@"On"] ? @"Off" : @"On");
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue(row.hasFocus);
+    XCTAssertEqualObjects(row.value, initial);
+}
+
+- (void)testAdvancedSettingsRepeatedAdjustmentsKeepFocus {
+    self.continueAfterFailure = NO;
+    // Record the actual size of text that inherits its font from a parent.
+    XCUIApplication *app = [self launchWithHTML:
+        @"<body style='margin:64px;font-family:system-ui'>"
+         "<p style='font-size:40px'><span>Text size preview</span></p><button>Sizes</button>"
+         "<script>const sample=document.querySelector('span'),sizes=[];"
+         "new MutationObserver(()=>{"
+             "sizes.push(getComputedStyle(sample).fontSize);"
+             "document.querySelector('button').textContent=sizes.slice(-6).join(' ');"
+         "}).observe(sample,{attributes:true,attributeFilter:['style']})</script>"];
+    [self openAdvancedSettings:app];
+    for (int i = 0; i < 6; i++) [self press:XCUIRemoteButtonDown];
+    [self checkAdvancedToggle:@"Scale Pages to Fit" inApp:app];
+
+    XCUIElement *increase = [app.cells containingType:XCUIElementTypeStaticText identifier:@"Increase Font Size"].firstMatch;
+    XCUIElement *decrease = [app.cells containingType:XCUIElementTypeStaticText identifier:@"Decrease Font Size"].firstMatch;
+    XCUIElement *reset = [app.cells containingType:XCUIElementTypeStaticText identifier:@"Reset Font Size"].firstMatch;
+    // Begin at the default size even when a previous run left a different value.
+    for (int i = 0; i < 3; i++) [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(reset.hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue(reset.hasFocus);
+    XCTAssertEqualObjects(reset.value, @"100%");
+    [self press:XCUIRemoteButtonUp];
+    [self press:XCUIRemoteButtonUp];
+    XCTAssertTrue(increase.hasFocus);
+    for (NSString *value in @[@"105%", @"110%", @"115%"]) {
+        [self press:XCUIRemoteButtonSelect];
+        XCTAssertTrue(increase.hasFocus);
+        XCTAssertEqualObjects(increase.value, value);
+    }
+    [self capture:@"advancedFont"];
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(decrease.hasFocus);
+    XCTAssertEqualObjects(decrease.value, @"115%");
+    for (NSString *value in @[@"110%", @"105%"]) {
+        [self press:XCUIRemoteButtonSelect];
+        XCTAssertTrue(decrease.hasFocus);
+        XCTAssertEqualObjects(decrease.value, value);
+    }
+    [self press:XCUIRemoteButtonDown];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue(reset.hasFocus);
+    XCTAssertEqualObjects(reset.value, @"100%");
+    XCTAssertEqualObjects(increase.value, @"100%");
+    [self press:XCUIRemoteButtonDown];
+    [self checkAdvancedToggle:@"Full Screen Player" inApp:app];
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertFalse(reset.exists);
+    XCTAssertTrue([app.buttons[@"42px 44px 46px 44px 42px 40px"] waitForExistenceWithTimeout:3]);
 }
 
 - (XCUIApplication *)launchWithHTML:(NSString *)html {
