@@ -281,21 +281,27 @@
     function preferAV1() {
         return !avcOnly && probe.canPlayType('video/mp4; codecs="av01.0.09M.08"') === 'probably';
     }
-    function supportsVideoHints(hints) {
+    function withinVideoLimits(values) {
         // Bound capability reports to UHD60 and leave room for AAC in
         // the 64 MiB buffer at ten seconds of lookahead.
         const limits = { width: 3840, height: 3840, framerate: 60, bitrate: 50000000 };
+        for (const [key, value] of Object.entries(values)) {
+            if (!Number.isFinite(value) || value <= 0 || value > limits[key] ||
+                (key !== 'framerate' && !Number.isInteger(value))) return false;
+        }
+        // Allow a portrait frame with the same pixel budget as UHD.
+        return !(values.width && values.height && values.width * values.height > 3840 * 2160);
+    }
+    function supportsVideoHints(hints) {
         const values = Object.create(null);
         for (const hint of hints.split(';')) {
             const match = /^\s*(width|height|framerate|bitrate)\s*=\s*(\d+(?:\.\d+)?)\s*$/i.exec(hint);
             if (!match) return false;
-            const key = match[1].toLowerCase(), value = Number(match[2]);
-            if (key in values || value <= 0 || value > limits[key] ||
-                (key !== 'framerate' && !Number.isInteger(value))) return false;
-            values[key] = value;
+            const key = match[1].toLowerCase();
+            if (key in values) return false;
+            values[key] = Number(match[2]);
         }
-        // Allow a portrait frame with the same pixel budget as UHD.
-        return !(values.width && values.height && values.width * values.height > 3840 * 2160);
+        return withinVideoLimits(values);
     }
     function mp4Type(type) {
         if (typeof type !== 'string') return null;
@@ -321,6 +327,56 @@
         const support = probe.canPlayType(codec ? kind + '/mp4; codecs="' + codec + '"' : type);
         if (!support || (advanced.test(codec) && support !== 'probably')) return null;
         return { kind, codec };
+    }
+
+    // The embed probes only a few formats per codec. Rejecting an AVC probe
+    // can hide unrelated qualities, so compare the actual tracks instead.
+    let preferredVideoID;
+    function preferMatchingAV1(player) {
+        const details = player?.videoDetails, data = player?.streamingData;
+        if (details?.videoId !== location.pathname.slice('/embed/'.length) || details.isLive || details.isLiveContent ||
+            player.playabilityStatus?.status !== 'OK' || data?.licenseInfos || !Array.isArray(data?.adaptiveFormats))
+            return;
+        const av1 = new Set(), avc = new Map();
+        for (const format of data.adaptiveFormats) {
+            if (!Number.isSafeInteger(format?.itag) || format.itag <= 0 || format.drmFamilies || format.drmTrackType)
+                continue;
+            // Server-side ABR supplies a shared endpoint instead of per-track URLs.
+            if (!data.serverAbrStreamingUrl && !format.url && !format.signatureCipher && !format.cipher) continue;
+            const { width, height, fps, bitrate, quality, qualityLabel, projectionType, colorInfo } = format;
+            if (!withinVideoLimits({ width, height, framerate: fps, bitrate })) continue;
+            const codec = mp4Type(format?.mimeType)?.codec;
+            if (!/^(?:av01|avc[13])\./i.test(codec)) continue;
+            // YouTube often omits the default SDR transfer on H.264.
+            const transfer = colorInfo?.transferCharacteristics || 'COLOR_TRANSFER_CHARACTERISTICS_BT709';
+            const key = JSON.stringify([width, height, fps, quality, qualityLabel, projectionType, transfer]);
+            if (/^av01\./i.test(codec)) av1.add(key);
+            else avc.set(format, key);
+        }
+        if (!av1.size || !avc.size) return;
+        const formats = data.adaptiveFormats.filter(format => !av1.has(avc.get(format)));
+        if (formats.length < data.adaptiveFormats.length) {
+            data.adaptiveFormats = formats;
+            preferredVideoID = details.videoId;
+        }
+    }
+    if (preferAV1()) {
+        // The player response arrives directly or in the embed's prefetch.
+        // Keep the original ladder on the one-shot AVC retry.
+        const parse = JSON.parse;
+        JSON.parse = function (text, reviver) {
+            const value = parse.apply(this, arguments);
+            if (typeof reviver === 'function') return value;
+            const player = value?.streamingData ? value : value?.endpoint?.watchEndpoint?.unserializedPrefetchData?.playerResponse;
+            if (player?.streamingData) {
+                try {
+                    preferMatchingAV1(player);
+                } catch {
+                    // A failed capability probe must not break the player's JSON parser.
+                }
+            }
+            return value;
+        };
     }
 
     // A single local HLS URL follows the two clear tracks already fetched by
@@ -593,7 +649,10 @@
         failed = true;
         // Keep the H.264 quality choices if an advertised decoder fails at
         // runtime. A fragment makes each retry one-shot and local to this view.
-        const retryAVC = !avcOnly && source?.sourceBuffers.some(b => advanced.test(b.codec));
+        const video = source?.sourceBuffers.find(b => b.kind === 'video');
+        // A startup timeout may precede creation of the preferred video track.
+        const retryAVC = !avcOnly && source && (video ? advanced.test(video.codec) :
+            preferredVideoID === location.pathname.slice('/embed/'.length));
         const retry = new URL(location.href);
         retry.hash = retryAVC ? 'tvbro-avc' : 'tvbro-standard';
         const paused = suspendedTime(source);

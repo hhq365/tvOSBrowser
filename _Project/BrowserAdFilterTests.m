@@ -2125,6 +2125,59 @@
     XCTAssertEqualObjects(result, @"ok");
 }
 
+- (void)testYouTubePrefersAV1OnlyForEquivalentPlayableTracks {
+    BrowserWebView *view = [self webViewForPlayback:NO];
+    [self loadHTML:@"<video></video>" inView:view url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipIf([[view stringByEvaluatingJavaScriptFromString:
+        @"!!(window.MediaSource||window.ManagedMediaSource||window.WebKitMediaSource)"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSURL *url = [[NSBundle bundleForClass:BrowserWebView.class] URLForResource:@"BrowserYouTubeMediaSource" withExtension:@"js"];
+    NSString *adapter = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertNotNil(adapter);
+    // Simulate AV1 support before installing the adapter, including on AVC-only simulators.
+    [view stringByEvaluatingJavaScriptFromString:
+        @"HTMLMediaElement.prototype.canPlayType=t=>t.includes('M.10')?'maybe':'probably'"];
+    [view stringByEvaluatingJavaScriptFromString:adapter];
+    NSString *result = [view stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const avc={itag:298,mimeType:'video/mp4; codecs=avc1.4D4020',width:1280,height:720,"
+            "fps:60,bitrate:3200000,quality:'hd720',qualityLabel:'720p60'},"
+            "av1={...avc,itag:398,mimeType:'video/mp4; codecs=\"av01.0.09M.08\"',bitrate:1700000,"
+                "colorInfo:{transferCharacteristics:'COLOR_TRANSFER_CHARACTERISTICS_BT709'}},"
+            "only={...avc,itag:136,fps:30,qualityLabel:'720p'},audio={itag:140,mimeType:'audio/mp4; codecs=mp4a.40.2'},"
+            "data={adaptiveFormats:[avc,only,av1,audio],formats:[avc],serverAbrStreamingUrl:'https://example.org/abr'},"
+            "player={playabilityStatus:{status:'OK'},videoDetails:{videoId:'d1cjv4So_Ys'},streamingData:data},"
+            "read=x=>JSON.parse(JSON.stringify(x)),ids=r=>r.streamingData.adaptiveFormats.map(f=>f.itag).join(',');"
+         "const direct=read(player),prefetch=read({endpoint:{watchEndpoint:{unserializedPrefetchData:{playerResponse:player}}}});"
+         "if(ids(direct)!=='136,398,140'||direct.streamingData.formats[0].itag!==298)return 'direct';"
+         "if(ids(prefetch.endpoint.watchEndpoint.unserializedPrefetchData.playerResponse)!=='136,398,140')return 'prefetch';"
+         "for(const change of [{mimeType:'video/mp4; codecs=av01.0.09M.10'},{fps:30},{height:1080},{bitrate:50000001},"
+             "{qualityLabel:'720p60 Premium'},{colorInfo:{transferCharacteristics:'COLOR_TRANSFER_CHARACTERISTICS_SMPTE2084'}},"
+             "{drmFamilies:['protected']},{itag:null}]){"
+             "const r=read({...player,streamingData:{...data,adaptiveFormats:[{...av1,...change},avc]}});"
+             "if(!ids(r).includes('298'))return JSON.stringify(change);"
+         "}"
+         "for(const r of [{...player,videoDetails:{videoId:'aaaaaaaaaaa'}},"
+             "{...player,videoDetails:{...player.videoDetails,isLive:true}},"
+             "{...player,streamingData:{...data,serverAbrStreamingUrl:null}},"
+             "{...player,streamingData:{...data,licenseInfos:[{}]}}])"
+             "if(ids(read(r))!==ids(player))return 'unrelated response';"
+         "if(ids(JSON.parse(JSON.stringify(player),(k,v)=>v))!==ids(player))return 'reviver';"
+         "try{JSON.parse('{');return 'invalid JSON'}catch(e){if(!(e instanceof SyntaxError))return 'wrong error'}"
+         "HTMLMediaElement.prototype.canPlayType=()=>{throw new Error('probe')};"
+         "if(ids(read(player))!==ids(player))return 'failed probe';"
+         "return 'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+    // Simulate a startup timeout before YouTube has opened the video buffer.
+    // Capture the retry URL without reloading the fixture.
+    NSString *retry = [view stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const s=new MediaSource(),v=document.querySelector('video'),timer=window.setTimeout,replace=history.replaceState;"
+         "s.video=v;s.pending=42;let fire;"
+         "try{window.setTimeout=f=>{fire=f;return 1};s.waitForData();"
+            "history.replaceState=(state,title,url)=>{throw url};fire()"
+         "}catch(url){return url.hash+','+url.searchParams.get('start')}"
+         "finally{window.setTimeout=timer;history.replaceState=replace}})()"];
+    XCTAssertEqualObjects(retry, @"#tvbro-avc,42");
+}
+
 - (void)testYouTubeAVCRetryDoesNotReadvertiseAV1 {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys#tvbro-avc"];
