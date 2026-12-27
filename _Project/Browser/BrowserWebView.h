@@ -62,8 +62,9 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 + (BOOL)adBlockingEnabledForURL:(nullable NSURL *)url;
 + (void)setAdBlockingEnabled:(BOOL)enabled forURL:(NSURL *)url;
 - (void)updateContentFiltering;
-// Called on a remote selection, including cards whose URL is supplied by script.
-- (BOOL)handleBilibiliVideoSelection:(nullable NSURL *)url;
+// Reuse the current tab for videos and creator spaces, including script-opened cards.
+- (BOOL)handleBilibiliSelection:(nullable NSURL *)url;
+- (void)cancelBilibiliSelection;
 - (void)updateYouTubeColumns;
 - (void)refreshPageTitle;
 - (void)evaluateYouTubeHoverScript:(NSString *)script completion:(void (^)(BOOL interactive))completion;

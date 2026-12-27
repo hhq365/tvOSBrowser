@@ -199,7 +199,9 @@ static UIColor *BrowserPageActionTextColor(void) {
     NSString *href = [link[@"href"] isKindOfClass:NSString.class] ? link[@"href"] : nil;
     NSURL *url = href.length ? [NSURL URLWithString:href] : nil;
     [webView.scrollHistory recordSelection:url cardTop:link[@"cardTop"]];
-    if ([webView handleBilibiliVideoSelection:url]) return YES;
+    // Operating the player or dismissing login isn't a script-opened video card.
+    if ([link[@"bilibiliControl"] boolValue]) [webView cancelBilibiliSelection];
+    else if ([webView handleBilibiliSelection:url]) return YES;
     if (BrowserYouTubeVideoID(url, NULL)) {
         [webView requestYouTubePlaybackForURL:BrowserYouTubeWatchURL(url)];
         // Let YouTube handle the actual link activation, including its player
@@ -251,7 +253,8 @@ static UIColor *BrowserPageActionTextColor(void) {
     // Dispatch to the hit child and let events bubble to the control. HTMLElement.click()
     // loses the pointer position, which matters for images, canvases and sliders.
     NSString *click =
-        @"let target = editableElement || resolvedElement;"
+        @"if (window[Symbol.for('com.hhq365.tvbro.bilibili')]?.(resolvedElement,x,y,true)) return true;"
+         "let target = editableElement || resolvedElement;"
          "if (!target || target.closest(':disabled')) return false;"
          // A remote step can span the entire Video.js seek bar.
          "if (target.matches('.video-js .vjs-progress-control')) {"

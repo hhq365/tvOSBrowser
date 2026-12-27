@@ -149,6 +149,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
     dispatch_once(&once, ^{
         body = [NSString stringWithFormat:
             @"%@\n"
+             "if (window[Symbol.for('com.hhq365.tvbro.bilibili')]?.(resolvedElement,x,y)) return true;"
              "const youtube = resolvedElement?.closest('#movie_player.html5-video-player');"
              "if (youtube && window[Symbol.for('com.hhq365.tvbro.watchPlayer')]) {"
                  "youtube.dispatchEvent(new MouseEvent('mousemove',{view:window,bubbles:true,clientX:x,clientY:y}));"
@@ -280,6 +281,8 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                                                                        "if (!link && element.tagName && element.tagName.toLowerCase() === 'a') {"
                                                                            "link = element;"
                                                                        "}"
+                                                                       "if (!link && resolvedElement?.closest('.bpx-player-control-wrap,.bili-mini-mask')) "
+                                                                           "return JSON.stringify({bilibiliControl:true});"
                                                                        "if (!link) { return ''; }"
                                                                        "var href = link.href || (link.getAttribute ? (link.getAttribute('href') || '') : '');"
                                                                        "if (!href) { return ''; }"
@@ -463,6 +466,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
     NSString *result = [self evaluateResolvedElementJavaScriptAtPoint:point
                                                                webView:webView
                                                                   body:@"if (resolvedElement?.ownerDocument !== document || "
+                                                                       "resolvedElement.closest('.bpx-player-container .bpx-player-control-wrap') || "
                                                                        "document.elementsFromPoint(x,y).some(el=>"
                                                                            "el.matches('dialog[open],[role=dialog],[aria-modal=true],.bili-mini-mask'))) return 'true';"
                                                                        "function browserLooksLikeDismissControl(element) {"
