@@ -20,6 +20,9 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic) UIAlertActionStyle style;
 @property (nonatomic, copy) BrowserAdvancedMenuItemHandler handler;
+// Settings with a live value can be adjusted repeatedly without leaving the panel.
+@property (nonatomic, copy) NSString *(^settingValue)(void);
+@property (nonatomic) BOOL showsValueOnlyWhenFocused;
 
 + (instancetype)itemWithTitle:(NSString *)title
                         style:(UIAlertActionStyle)style
@@ -327,14 +330,24 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
                           : [UIColor colorWithRed:0.65 green:0.09 blue:0.14 alpha:1];
         }
 
-        UIListContentConfiguration *content = UIListContentConfiguration.cellConfiguration;
+        NSString *value = item.settingValue ? item.settingValue() : nil;
+        BOOL showValue = value.length && (state.focused || !item.showsValueOnlyWhenFocused);
+        UIListContentConfiguration *content = showValue ? UIListContentConfiguration.valueCellConfiguration
+                                                        : UIListContentConfiguration.cellConfiguration;
         content.text = item.title;
         content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 24, 0, 24);
         content.textProperties.numberOfLines = 1;
         content.textProperties.font = [UIFont systemFontOfSize:31 weight:state.focused ? UIFontWeightSemibold : UIFontWeightRegular];
         content.textProperties.color = state.focused ? (dark ? UIColor.blackColor : UIColor.whiteColor)
                                                      : (destructive ? accent : UIColor.labelColor);
+        if (showValue) {
+            content.secondaryText = value;
+            content.secondaryTextProperties.font = [UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
+            content.secondaryTextProperties.color = state.focused ? content.textProperties.color : accent;
+            content.secondaryTextProperties.numberOfLines = 1;
+        }
         row.contentConfiguration = content;
+        row.accessibilityValue = value;
 
         UIBackgroundConfiguration *background = UIBackgroundConfiguration.clearConfiguration;
         background.backgroundInsets = NSDirectionalEdgeInsetsMake(2, 0, 2, 0);
@@ -346,15 +359,17 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    [tableView deselectRowAtIndexPath:indexPath animated:NO];
+    if (self.dismissalInProgress) return;
     BrowserAdvancedMenuSection *section = self.sections[(NSUInteger)indexPath.section];
     BrowserAdvancedMenuItem *item = section.items[(NSUInteger)indexPath.row];
-    BrowserAdvancedMenuItemHandler handler = item.handler;
-    [self dismissMenuWithCompletion:^{
-        if (handler != nil) {
-            handler();
-        }
-    }];
+    if (item.settingValue) {
+        item.handler();
+        // The three font actions share one value. Keep the focused cell and scroll position.
+        for (UITableViewCell *row in tableView.visibleCells) [row setNeedsUpdateConfiguration];
+        return;
+    }
+    [self dismissMenuWithCompletion:item.handler];
 }
 
 - (NSArray<id<UIFocusEnvironment>> *)preferredFocusEnvironments {
@@ -611,11 +626,9 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
 
 - (void)setPageScalingEnabled:(BOOL)enabled {
     self.preferencesStore.scalePagesToFit = enabled;
-    [[self.host browserWebView] setScalesPageToFit:enabled];
-    if (enabled) {
-        [[self.host browserWebView] setContentMode:UIViewContentModeScaleAspectFit];
-    }
-    [[self.host browserWebView] reload];
+    BrowserWebView *webView = self.host.browserWebView;
+    webView.contentMode = enabled ? UIViewContentModeScaleAspectFit : UIViewContentModeScaleToFill;
+    webView.scalesPageToFit = enabled;
 }
 
 - (void)clearCacheAndReload {
@@ -902,13 +915,13 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
 }
 
 - (BrowserAdvancedMenuItem *)pageScalingMenuItem {
-    BOOL scalesPageToFit = [[self.host browserWebView] scalesPageToFit];
-    NSString *title = scalesPageToFit ? @"Stop Scaling Pages to Fit" : @"Scale Pages to Fit";
-    return [self advancedMenuItemWithTitle:title
-                                     style:UIAlertActionStyleDefault
-                                   handler:^{
-        [self setPageScalingEnabled:!scalesPageToFit];
+    BrowserAdvancedMenuItem *item = [self advancedMenuItemWithTitle:@"Scale Pages to Fit"
+                                                             style:UIAlertActionStyleDefault
+                                                           handler:^{
+        [self setPageScalingEnabled:!self.host.browserWebView.scalesPageToFit];
     }];
+    item.settingValue = ^{ return self.host.browserWebView.scalesPageToFit ? @"On" : @"Off"; };
+    return item;
 }
 
 - (UIAlertAction *)playVideoUnderCursorAction {
@@ -922,34 +935,31 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
 }
 
 - (BrowserAdvancedMenuItem *)fullscreenVideoPlaybackToggleMenuItem {
-    BOOL enabled = self.host.browserFullscreenVideoPlaybackEnabled;
-    NSString *title = enabled ? @"Disable Full Screen player" : @"Enable Full Screen player";
-    return [self advancedMenuItemWithTitle:title
-                                     style:UIAlertActionStyleDefault
-                                   handler:^{
-        self.host.browserFullscreenVideoPlaybackEnabled = !enabled;
+    BrowserAdvancedMenuItem *item = [self advancedMenuItemWithTitle:@"Full Screen Player"
+                                                             style:UIAlertActionStyleDefault
+                                                           handler:^{
+        self.host.browserFullscreenVideoPlaybackEnabled = !self.host.browserFullscreenVideoPlaybackEnabled;
     }];
+    item.settingValue = ^{ return self.host.browserFullscreenVideoPlaybackEnabled ? @"On" : @"Off"; };
+    return item;
+}
+
+- (BrowserAdvancedMenuItem *)fontSizeMenuItemWithTitle:(NSString *)title step:(NSInteger)step {
+    BrowserAdvancedMenuItem *item = [self advancedMenuItemWithTitle:title
+                                                             style:UIAlertActionStyleDefault
+                                                           handler:^{
+        NSInteger current = self.host.browserTextFontSize;
+        self.host.browserTextFontSize = step ? current + step : 100;
+        if (self.host.browserTextFontSize != current) [self.host browserUpdateTextFontSize];
+    }];
+    item.settingValue = ^{
+        return [NSString stringWithFormat:@"%lu%%", (unsigned long)self.host.browserTextFontSize];
+    };
+    item.showsValueOnlyWhenFocused = YES;
+    return item;
 }
 
 - (NSArray<BrowserAdvancedMenuSection *> *)advancedMenuSections {
-    BrowserAdvancedMenuItem *increaseFontSizeItem = [self advancedMenuItemWithTitle:@"Increase Font Size"
-                                                                               style:UIAlertActionStyleDefault
-                                                                             handler:^{
-        self.host.browserTextFontSize += 5;
-        [self.host browserUpdateTextFontSize];
-    }];
-    BrowserAdvancedMenuItem *decreaseFontSizeItem = [self advancedMenuItemWithTitle:@"Decrease Font Size"
-                                                                               style:UIAlertActionStyleDefault
-                                                                             handler:^{
-        self.host.browserTextFontSize -= 5;
-        [self.host browserUpdateTextFontSize];
-    }];
-    BrowserAdvancedMenuItem *resetFontSizeItem = [self advancedMenuItemWithTitle:@"Reset Font Size"
-                                                                            style:UIAlertActionStyleDefault
-                                                                          handler:^{
-        self.host.browserTextFontSize = 100;
-        [self.host browserUpdateTextFontSize];
-    }];
     BrowserAdvancedMenuItem *mediaDiagnosticsItem = [self advancedMenuItemWithTitle:@"Media Diagnostics"
                                                                                style:UIAlertActionStyleDefault
                                                                              handler:^{
@@ -984,9 +994,9 @@ typedef void (^BrowserAdvancedMenuItemHandler)(void);
         [BrowserAdvancedMenuSection sectionWithTitle:@"Appearance"
                                                items:@[
             [self pageScalingMenuItem],
-            increaseFontSizeItem,
-            decreaseFontSizeItem,
-            resetFontSizeItem,
+            [self fontSizeMenuItemWithTitle:@"Increase Font Size" step:5],
+            [self fontSizeMenuItemWithTitle:@"Decrease Font Size" step:-5],
+            [self fontSizeMenuItemWithTitle:@"Reset Font Size" step:0],
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:@"Video Playback"
                                                items:@[

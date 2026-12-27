@@ -536,7 +536,10 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
                            // every node in a newly loaded YouTube grid.
                            "if (!document.body || !window.getComputedStyle || "
                               "(multiplier===1 && !document.querySelector('[data-browser-original-font-size]'))) return;"
+                           // Measure descendants before resizing their parents so inherited
+                           // font sizes use the same baseline at every adjustment.
                            "var elements = document.querySelectorAll('body, body *');"
+                           "var sizes = new Array(elements.length);"
                            "for (var i = 0; i < elements.length; i++) {"
                                "var element = elements[i];"
                                "if (!element || !element.tagName) { continue; }"
@@ -553,7 +556,10 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
                                "}"
                                "var baseSize = parseFloat(originalSize);"
                                "if (!isFinite(baseSize) || baseSize <= 0) { continue; }"
-                               "element.style.setProperty('font-size', (baseSize * multiplier) + 'px', 'important');"
+                               "sizes[i] = baseSize * multiplier;"
+                           "}"
+                           "for (var i = 0; i < elements.length; i++) {"
+                               "if (sizes[i]) elements[i].style.setProperty('font-size', sizes[i] + 'px', 'important');"
                            "}"
                            "return value;"
                           "})()",
