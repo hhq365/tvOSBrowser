@@ -44,6 +44,7 @@ static UIImage *BrowserPointerCursor(void) {
 @property (nonatomic) CGPoint manualScrollVelocity;
 @property (nonatomic) CFTimeInterval manualScrollLastTimestamp;
 @property (nonatomic) CFTimeInterval manualScrollLastMovementTimestamp;
+@property (nonatomic) BOOL canRetryAtEnd;
 @property (nonatomic) BOOL pageOwnsSelect;
 @property (nonatomic) BOOL videoOwnsSelect;
 @property (nonatomic) UIImageView *videoCursor;
@@ -185,6 +186,13 @@ static UIImage *BrowserPointerCursor(void) {
                                      BrowserManualScrollOffset(contentOffset.y, delta.y, size.height, viewport.height));
     if (nextOffset.y > contentOffset.y) {
         nextOffset.y = [self.host browserRemoteInputControllerLimitScrollY:nextOffset.y];
+    }
+    // Even a swipe with zero remaining scroll range can ask for the next
+    // batch. Consume it once at the edge, including while still loading.
+    if (self.canRetryAtEnd && delta.y > 0 && contentOffset.y >= 0 &&
+        contentOffset.y <= MAX(0, size.height - viewport.height) &&
+        [self.host browserRemoteInputControllerReachedEndAtY:nextOffset.y]) {
+        self.canRetryAtEnd = NO;
     }
     // A held direction can reach the current end before the next batch arrives.
     if (!isfinite(nextOffset.x) || !isfinite(nextOffset.y) || CGPointEqualToPoint(contentOffset, nextOffset)) return NO;
@@ -335,6 +343,7 @@ static UIImage *BrowserPointerCursor(void) {
     if (gestureRecognizer.state == UIGestureRecognizerStateBegan) {
         [self.host browserRemoteInputControllerWillMove];
         [self stopManualScrollInertia];
+        self.canRetryAtEnd = YES;
     }
 
     CGPoint translation = [gestureRecognizer translationInView:self.rootView];
@@ -345,6 +354,7 @@ static UIImage *BrowserPointerCursor(void) {
     }
 
     if (gestureRecognizer.state == UIGestureRecognizerStateEnded) {
+        self.canRetryAtEnd = NO;
         CFTimeInterval timeSinceLastMovement = CACurrentMediaTime() - self.manualScrollLastMovementTimestamp;
         CGPoint velocity = [gestureRecognizer velocityInView:self.rootView];
         if (timeSinceLastMovement < 0.08) {
@@ -355,12 +365,14 @@ static UIImage *BrowserPointerCursor(void) {
         [self.host browserRemoteInputControllerPersistSession];
     } else if (gestureRecognizer.state == UIGestureRecognizerStateCancelled ||
                gestureRecognizer.state == UIGestureRecognizerStateFailed) {
+        self.canRetryAtEnd = NO;
         [self stopManualScrollInertia];
         [self.host browserRemoteInputControllerPersistSession];
     }
 }
 
 - (void)cancelHeldPress {
+    if (self.arrowTimer) self.canRetryAtEnd = NO;
     self.pageOwnsSelect = NO;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showContextMenu) object:nil];
     [self.arrowTimer invalidate];
@@ -468,7 +480,9 @@ static UIImage *BrowserPointerCursor(void) {
     BOOL video = [self.host browserRemoteInputControllerVideoActive];
     if (horizontal || press.type == UIPressTypeUpArrow || press.type == UIPressTypeDownArrow) {
         [self cancelHeldPress];
+        [self stopManualScrollInertia];
         self.heldArrow = press.type;
+        self.canRetryAtEnd = !video && press.type == UIPressTypeDownArrow;
         self.arrowSteps = 0;
         if (video && !horizontal) {
             [self stepArrow];
@@ -550,6 +564,7 @@ static UIImage *BrowserPointerCursor(void) {
     if (!self.cursorModeEnabled) {
         return NO;
     }
+    self.canRetryAtEnd = YES;
     self.lastTouchLocation = CGPointMake(-1, -1);
     return YES;
 }
@@ -601,6 +616,7 @@ static UIImage *BrowserPointerCursor(void) {
 }
 
 - (void)handleTouchesEnded {
+    self.canRetryAtEnd = NO;
     self.lastTouchLocation = CGPointMake(-1, -1);
 }
 

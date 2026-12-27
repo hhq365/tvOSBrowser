@@ -155,6 +155,19 @@ static char BrowserListOffsetContext;
     return next;
 }
 
+// A grid can end at the last real row, before WebKit's trailing placeholders.
+// Do not depend on the throttled layout probe to catch a single short press.
+- (BOOL)reachedGridEndAtY:(CGFloat)y {
+    if (!_grid) return NO;
+    CGFloat height = CGRectGetHeight(_scroll.bounds);
+    CGFloat end = MAX(0, _scroll.contentSize.height - height);
+    if (_gridEnd != 0) end = MIN(end, _gridEnd);
+    if (height <= 0 || y < end - 1) return NO;
+    [_page evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.grid')]?.retry?.()"
+                    completion:^(__unused id result) {}];
+    return YES;
+}
+
 - (BOOL)showingListSnapshot {
     return _listSnapshot != nil;
 }

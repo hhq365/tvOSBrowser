@@ -55,6 +55,7 @@
 - (UIViewController *)browserRemoteInputControllerPresentedViewController { return nil; }
 - (UIScrollView *)browserRemoteInputControllerActiveScrollView { return _page; }
 - (CGFloat)browserRemoteInputControllerLimitScrollY:(CGFloat)target { return target; }
+- (BOOL)browserRemoteInputControllerReachedEndAtY:(CGFloat)y { return NO; }
 - (void)browserRemoteInputControllerSetWebInteractionEnabled:(BOOL)enabled {}
 - (void)browserRemoteInputControllerCancelHover {}
 - (void)browserRemoteInputControllerHoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion { completion(YES); }

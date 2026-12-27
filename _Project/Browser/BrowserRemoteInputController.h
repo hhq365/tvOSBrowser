@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (nullable UIScrollView *)browserRemoteInputControllerActiveScrollView;
 - (CGFloat)browserRemoteInputControllerLimitScrollY:(CGFloat)target;
+- (BOOL)browserRemoteInputControllerReachedEndAtY:(CGFloat)y;
 - (void)browserRemoteInputControllerWillMove;
 - (nullable UIViewController *)browserRemoteInputControllerPresentedViewController;
 - (BOOL)browserRemoteInputControllerTopBarFocusActive;
