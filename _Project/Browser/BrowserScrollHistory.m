@@ -235,11 +235,8 @@ static char BrowserListOffsetContext;
 }
 
 - (void)keepVisibleList {
-    if (_listSnapshot) {
-        _listSnapshot.alpha = 1;
-        [_listSnapshot.layer removeAllAnimations];
-        return;
-    }
+    // Never resurrect an expiring frame if another failure arrives mid-fade.
+    if (_listSnapshot) return;
     if (![self canCaptureList]) return;
     BrowserWebView *page = _page;
     UIView *snapshot = fabs(_gridFrameY - _listOffset.y) < CGRectGetHeight(page.bounds) ? _gridFrame : nil;
@@ -255,12 +252,10 @@ static char BrowserListOffsetContext;
     [page addSubview:snapshot];
     _listSnapshot = snapshot;
     _coveringGridRecovery = _grid;
-    // Retry delays can exceed the old three-second visual timeout. For grids
-    // start the rendering timeout when the new document actually commits.
-    if (!_grid) {
-        [self expireSnapshotAfter:3 token:nil];
-        return;
-    }
+    // Bound the lifetime of this frame, including backoff before commit.
+    // A retry that reuses it must not reset the clock.
+    [self expireSnapshotAfter:_grid ? 6 : 3];
+    if (!_grid) return;
     // Long retries should remain distinguishable from a frozen page.
     __weak UIView *frame = snapshot;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -276,14 +271,12 @@ static char BrowserListOffsetContext;
     });
 }
 
-- (void)expireSnapshotAfter:(NSTimeInterval)delay token:(NSObject *)token {
+- (void)expireSnapshotAfter:(NSTimeInterval)delay {
     __weak typeof(self) weakSelf = self;
     __weak UIView *frame = _listSnapshot;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         BrowserScrollHistory *history = weakSelf;
-        if (frame && history && history->_listSnapshot == frame && (!token || history->_restoreToken == token)) {
-            [history fadeListSnapshot];
-        }
+        if (frame && history && history->_listSnapshot == frame) [history fadeListSnapshot];
     });
 }
 
@@ -315,6 +308,14 @@ static char BrowserListOffsetContext;
     if (_restoreToken) _resumeAfterCommit = YES;
     _restoreToken = nil;
     _restoringPosition = nil;
+}
+
+- (BOOL)beginUserInteraction {
+    if (_page.waitingForListRecovery) return NO;
+    BOOL covered = self.showingListSnapshot;
+    if (covered && !_page.pageURL) return NO;
+    [self cancelRestoration];
+    return !covered;
 }
 
 - (void)cancelRestoration {
@@ -397,7 +398,6 @@ static char BrowserListOffsetContext;
     if (_grid) [self resetGridLimit];
     _deadline = CACurrentMediaTime() + (position.videoID ? 30 : (recovery ? 15 : 5));
     _restoreToken = [NSObject new];
-    if (self.coveringGridRecovery) [self expireSnapshotAfter:6 token:_restoreToken];
     [self restorePosition:_restoreToken];
 }
 

@@ -589,9 +589,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 - (void)browserHandlePrimaryAction {
     [self.webview cancelYouTubePlaybackRequest];
-    // The card under a retained frame may belong to a different batch.
-    if (self.webview.scrollHistory.showingListSnapshot || self.webview.waitingForListRecovery) return;
-    [self.webview.scrollHistory cancelRestoration];
+    if (![self.webview.scrollHistory beginUserInteraction]) return;
     if (!self.remoteInputController.cursorModeEnabled || self.webview == nil) {
         return;
     }
@@ -854,10 +852,9 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)browserRemoteInputControllerWillMove {
-    // Let the pointer move without sending residual swipes into a hidden
-    // replacement grid or discarding its saved position.
-    if (self.webview.waitingForListRecovery || self.webview.scrollHistory.coveringGridRecovery) return;
-    [self.webview.scrollHistory cancelRestoration];
+    // A new gesture takes over as soon as the replacement document commits.
+    // Inertia never enters this path. Don't discard the row before commit.
+    [self.webview.scrollHistory beginUserInteraction];
 }
 
 - (UIViewController *)browserRemoteInputControllerPresentedViewController {
@@ -940,7 +937,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)browserRemoteInputControllerHandleContextPress {
-    if (self.webview.scrollHistory.showingListSnapshot || self.webview.waitingForListRecovery) return;
+    if (![self.webview.scrollHistory beginUserInteraction]) return;
     NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:self.browserDOMPointForCursor webView:self.webview];
     NSURL *url = [NSURL URLWithString:link[@"href"] ?: @""];
     BOOL isLink = url.host.length && [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
@@ -1103,7 +1100,13 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)webViewDidStartLoad:(id)webView {
-    if (webView == self.webview) [self.remoteInputController cancelHover];
+    if (webView == self.webview) {
+        [self.remoteInputController cancelHover];
+        if (self.webview.scrollHistory.coveringGridRecovery) {
+            [self.remoteInputController cancelHeldPress];
+            [self.remoteInputController stopManualScrollInertia];
+        }
+    }
     [[webView youTubePlayer] removeFromSuperview];
     [self.tabCoordinator webViewDidStartLoad:webView];
     if (webView == self.webview) {

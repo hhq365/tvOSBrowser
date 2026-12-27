@@ -10,6 +10,8 @@
 @interface BrowserWebView (HistoryProcessLossTest)
 - (void)webViewWebContentProcessDidTerminate:(id)webView;
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation;
+- (void)webView:(id)webView didCommitNavigation:(id)navigation;
+- (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error;
 - (void)webView:(id)webView decidePolicyForNavigationAction:(id)action decisionHandler:(void (^)(NSInteger))handler;
 @end
 
@@ -19,6 +21,19 @@
 @end
 
 @implementation BrowserListNavigationAction
+@end
+
+// No network. Record a fresh GET but never deliver its navigation callbacks.
+@interface BrowserStalledGrid : BrowserWebView
+@property (nonatomic) NSUInteger requests;
+@property (nonatomic) NSURLRequest *freshRequest;
+@end
+
+@implementation BrowserStalledGrid
+- (void)loadRequest:(NSURLRequest *)request {
+    self.requests++;
+    self.freshRequest = request;
+}
 @end
 
 @interface BrowserRemoteInputController (GridTest)
@@ -36,17 +51,26 @@
 
 @interface BrowserScrollHistoryTests : XCTestCase <BrowserWebViewDelegate>
 @property (nonatomic) XCTestExpectation *loaded;
+@property (nonatomic) NSError *loadError;
 @end
 
 @implementation BrowserScrollHistoryTests
+
+- (void)webView:(id)webView didFailLoadWithError:(NSError *)error {
+    self.loadError = error;
+}
 
 - (void)webViewDidFinishLoad:(BrowserWebView *)webView {
     [self.loaded fulfill];
 }
 
 - (BrowserWebView *)newPage {
+    return [self newPageOfClass:BrowserWebView.class];
+}
+
+- (BrowserWebView *)newPageOfClass:(Class)pageClass {
     self.continueAfterFailure = NO;
-    BrowserWebView *page = [[BrowserWebView alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    BrowserWebView *page = [[pageClass alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
     page.frame = CGRectMake(0, 0, 1280, 720);
     [page layoutIfNeeded];
     page.delegate = self;
@@ -276,10 +300,13 @@
 }
 
 - (BrowserWebView *)gridWithPendingBatch {
+    return [self gridWithPendingBatchInPage:[self newPage]];
+}
+
+- (BrowserWebView *)gridWithPendingBatchInPage:(BrowserWebView *)page {
     NSInteger previous = BrowserYouTubeColumnCount();
     [self addTeardownBlock:^{ BrowserSetYouTubeColumnCount(previous); }];
     BrowserSetYouTubeColumnCount(3);
-    BrowserWebView *page = [self newPage];
     page.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.fixtureWindow addSubview:page];
     [page layoutIfNeeded];
@@ -484,11 +511,8 @@
     return page;
 }
 
-- (void)testGridRecoveryKeepsTheLastFrameAcrossSlowRetryAndTitleOnlyRows {
-    BrowserWebView *page = [self gridWithPendingBatch];
-    BrowserScrollHistory *history = page.scrollHistory;
-    NSURL *url = page.pageURL;
-    id<BrowserHistoryFixtureLoader> runtime = [page valueForKey:@"runtimeWebView"];
+- (void)scrollGridBeforeLoss:(BrowserWebView *)page {
+    // didFinish can precede the first WebKit layout and its initial offset.
     NSPredicate *laidOut = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
         return page.scrollView.contentSize.height >= 1000;
     }];
@@ -496,6 +520,89 @@
     [self waitForExpectationsWithTimeout:3 handler:nil];
     page.scrollView.contentOffset = CGPointMake(0, 280);
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 280, 1);
+}
+
+- (void)testGridGestureRevealsCommittedPageWithoutSelectingAnUnseenCard {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    BrowserScrollHistory *history = page.scrollHistory;
+    [self scrollGridBeforeLoss:page];
+    id runtime = [page valueForKey:@"runtimeWebView"];
+    [page webViewWebContentProcessDidTerminate:runtime];
+    id replacement = [NSObject new];
+    [page webView:runtime didStartProvisionalNavigation:replacement];
+    XCTAssertFalse([history beginUserInteraction]);
+    XCTAssertTrue(history.awaitingListDocument);
+    XCTAssertTrue(history.coveringGridRecovery);
+    [page webView:runtime didCommitNavigation:replacement];
+    XCTAssertTrue(page.isLoading);
+    XCTAssertFalse(page.waitingForListRecovery);
+    XCTAssertTrue(history.showingListSnapshot);
+    XCTAssertFalse([history beginUserInteraction]);
+    XCTAssertFalse(history.showingListSnapshot);
+    XCTAssertTrue([history beginUserInteraction]);
+    page.scrollView.contentOffset = CGPointMake(0, 80);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 80, 1);
+}
+
+- (void)testStoppingAnOrdinaryNavigationCanRestoreThePreviousPage {
+    BrowserWebView *page = [self listFixture];
+    NSURL *previous = page.pageURL;
+    id runtime = [page valueForKey:@"runtimeWebView"], navigation = [NSObject new];
+    [page webView:runtime didStartProvisionalNavigation:navigation];
+    [page stopLoading];
+    XCTAssertFalse(page.isLoading);
+    NSError *cancelled = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil];
+    [page webView:runtime didFailProvisionalNavigation:navigation withError:cancelled];
+    XCTAssertEqualObjects(page.pageURL, previous);
+    XCTAssertFalse(page.waitingForListRecovery);
+}
+
+- (void)testStalledGridRecoveryCannotKeepTheSnapshotOrRetryForever {
+    BrowserStalledGrid *page = (id)[self newPageOfClass:BrowserStalledGrid.class];
+    [self gridWithPendingBatchInPage:page];
+    NSURL *url = page.pageURL;
+    [self scrollGridBeforeLoss:page];
+    id runtime = [page valueForKey:@"runtimeWebView"];
+    [page webViewWebContentProcessDidTerminate:runtime];
+    id stalled = [NSObject new];
+    [page webView:runtime didStartProvisionalNavigation:stalled];
+    XCTAssertTrue(page.waitingForListRecovery);
+    XCTAssertTrue(page.scrollHistory.coveringGridRecovery);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3]];
+    // A second loss must not restart the eight-second timeout.
+    [page webViewWebContentProcessDidTerminate:runtime];
+    [page webView:runtime didStartProvisionalNavigation:stalled];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"requests == 1"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:7 handler:nil];
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
+    XCTAssertFalse(page.scrollHistory.awaitingListDocument);
+    XCTAssertFalse(page.waitingForListRecovery);
+    XCTAssertEqualObjects(page.freshRequest.URL, url);
+    XCTAssertEqualObjects(page.freshRequest.HTTPMethod, @"GET");
+    XCTAssertNil(self.loadError);
+
+    id fresh = [NSObject new];
+    [page webView:runtime didStartProvisionalNavigation:fresh];
+    NSError *cancelled = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil];
+    [page webView:runtime didFailProvisionalNavigation:stalled withError:cancelled];
+    XCTAssertTrue(page.isLoading);
+    XCTAssertNil(self.loadError);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"loadError != nil"] evaluatedWithObject:self handler:nil];
+    [self waitForExpectationsWithTimeout:10 handler:nil];
+    XCTAssertEqualObjects(self.loadError.domain, BrowserContentProcessErrorDomain);
+    XCTAssertFalse(page.isLoading);
+    XCTAssertFalse(page.waitingForListRecovery);
+    XCTAssertEqual(page.requests, 1u);
+}
+
+- (void)testGridRecoveryKeepsTheLastFrameAcrossSlowRetryAndTitleOnlyRows {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    BrowserScrollHistory *history = page.scrollHistory;
+    NSURL *url = page.pageURL;
+    id<BrowserHistoryFixtureLoader> runtime = [page valueForKey:@"runtimeWebView"];
+    [self scrollGridBeforeLoss:page];
     [history limitScrollY:300];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
     XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 280, 1);

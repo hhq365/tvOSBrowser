@@ -700,6 +700,18 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @implementation BrowserPageRecovery
 @end
 
+// Unlike an individual retry, this deadline spans process losses, backoff
+// and provisional loads until we have a usable replacement document.
+@interface BrowserGridRecovery : NSObject
+@property (nonatomic, copy) NSURLRequest *request;
+@property (nonatomic) BOOL fromTop;
+@property (nonatomic) BOOL expired;
+@property (nonatomic) BOOL issuingRetry;
+@end
+
+@implementation BrowserGridRecovery
+@end
+
 @interface BrowserWebView ()
 
 @property (nullable, nonatomic, strong) id runtimeWebView;
@@ -718,12 +730,17 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nonatomic) BrowserWebView *youTubePreview;
 @property (nonatomic) NSUInteger previewGeneration;
 @property (nonatomic, copy) NSString *previewHref;
+@property (nonatomic, copy) NSString *failedPreviewHref;
+@property (nonatomic, weak) BrowserWebView *previewOwner;
+@property (nonatomic) NSTimer *previewTimeout;
+@property (nonatomic) double lastPreviewFrame;
 @property (nonatomic) CGFloat unscaledOverflowWidth;
 @property (nullable, nonatomic) NSURL *fittedPageURL;
 @property (nullable, nonatomic, readwrite, copy) NSURL *pageURL;
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
 @property (nonatomic, weak) id activeNavigation;
 @property (nonatomic) BrowserPageRecovery *pendingRecovery;
+@property (nonatomic) BrowserGridRecovery *gridRecovery;
 @property (nonatomic, copy) NSURL *lastRecoveryURL;
 @property (nonatomic) NSTimeInterval lastRecoveryTime;
 @property (nonatomic) NSUInteger recoveryAttempts;
@@ -1041,6 +1058,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (request == nil || self.runtimeWebView == nil) {
         return;
     }
+    if (!self.gridRecovery.issuingRetry) [self cancelGridRecovery];
     self.pendingRecovery = nil;
     if (self.embeddedPlayback) {
         self.userStartedEmbed = NO;
@@ -1059,10 +1077,14 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)stopLoading {
+    // A normal Stop can still get a provisional cancellation that restores
+    // the preceding page URL. A discarded grid must ignore that callback.
+    if (self.gridRecovery) self.activeNavigation = nil;
+    [self cancelGridRecovery];
     self.pendingRecovery = nil;
-    self.activeNavigation = nil;
     if (self.scrollHistory.coveringGridRecovery || self.scrollHistory.awaitingListDocument) [self.scrollHistory cancelRestoration];
     [self.scrollHistory dismissListSnapshot];
+    self.loading = NO;
     self.pendingRequest = nil;
     SEL stop = NSSelectorFromString(@"stopLoading");
     if ([self.runtimeWebView respondsToSelector:stop]) {
@@ -1071,6 +1093,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)reload {
+    if (!self.gridRecovery.issuingRetry) [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
     // Before the first commit WKWebView can have no reloadable entry, or
@@ -1085,6 +1108,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)goBack {
+    [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
     SEL selector = NSSelectorFromString(@"goBack");
@@ -1095,6 +1119,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)goForward {
+    [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
     SEL selector = NSSelectorFromString(@"goForward");
@@ -1412,9 +1437,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         if (generation == self.previewGeneration && BrowserYouTubeIsListURL(self.pageURL)) {
             NSString *href = [hit.lastObject isKindOfClass:NSString.class] ? hit.lastObject : nil;
             if (self.previewHref && ![self.previewHref isEqual:href]) [self cancelYouTubePreview];
-            if (href.length) {
+            if (![self.failedPreviewHref isEqual:href]) self.failedPreviewHref = nil;
+            if (href.length && !self.failedPreviewHref) {
                 self.previewHref = href;
-                [self scheduleYouTubePreviewCheckUntil:CACurrentMediaTime() + 60];
+                [self scheduleYouTubePreviewCheck];
             }
         }
         completion([hit.firstObject isKindOfClass:NSNumber.class] && [hit.firstObject boolValue]);
@@ -1423,45 +1449,59 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 // Recheck the hit after the cursor settles. Lists can recycle a row or move
 // its thumbnail without another remote event.
-- (void)scheduleYouTubePreviewCheckUntil:(CFTimeInterval)deadline {
+- (void)scheduleYouTubePreviewCheck {
     NSUInteger generation = self.previewGeneration;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         typeof(self) self = weakSelf;
         if (!self || generation != self.previewGeneration) return;
         [self evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.preview')]?.()" completion:^(id result) {
-            if (generation != self.previewGeneration) return;
+            BrowserWebView *page = weakSelf;
+            if (!page || generation != page.previewGeneration) return;
             NSDictionary *card = [result isKindOfClass:NSDictionary.class] ? result : nil;
-            CGRect frame = BrowserYouTubePlayerFrame(card[@"frame"], CGRectGetWidth(self.bounds));
-            if (![self.previewHref isEqual:card[@"href"]] || !CGRectContainsRect(self.bounds, frame) ||
-                CGRectIsEmpty(frame) || !BrowserYouTubeIsListURL(self.pageURL)) {
-                [self cancelYouTubePreview];
+            CGRect frame = BrowserYouTubePlayerFrame(card[@"frame"], CGRectGetWidth(page.bounds));
+            if (![page.previewHref isEqual:card[@"href"]] || !CGRectContainsRect(page.bounds, frame) ||
+                CGRectIsEmpty(frame) || !BrowserYouTubeIsListURL(page.pageURL)) {
+                [page cancelYouTubePreview];
                 return;
             }
-            if (!self.youTubePreview) [self loadYouTubePreviewInFrame:frame];
-            else self.youTubePreview.frame = frame;
-            if (self.youTubePreview) [self checkPreviewPlaybackUntil:deadline];
+            if (!page.youTubePreview) [page loadYouTubePreviewInFrame:frame];
+            else page.youTubePreview.frame = frame;
+            if (page.youTubePreview) [page checkPreviewPlayback];
         }];
     });
 }
 
 // Leave the original thumbnail in place until the embed can display a muted
 // frame. A restricted or finished preview must never take over the watch page.
-- (void)checkPreviewPlaybackUntil:(CFTimeInterval)deadline {
+- (void)checkPreviewPlayback {
     NSUInteger generation = self.previewGeneration;
-    BrowserWebView *preview = self.youTubePreview;
+    __weak BrowserWebView *weakPreview = self.youTubePreview;
     NSString *state = @"(()=>{const v=document.querySelector('video');"
-        "if(v?.error || v?.ended || document.querySelector('#movie_player.ytp-error'))return 'stop';"
-        "return v?.videoWidth && v.readyState>=2 && !v.paused && v.muted ? 'playing' : 'wait'})()";
-    [preview evaluateJavaScript:state completion:^(id status) {
-        if (generation != self.previewGeneration || preview != self.youTubePreview) return;
-        if ([status isEqual:@"playing"]) preview.alpha = 1;
-        else if ([status isEqual:@"stop"] || (!status && preview.alpha > 0) ||
-                 (preview.alpha == 0 && CACurrentMediaTime() >= deadline)) {
-            [self cancelYouTubePreview];
+        "if(v?.error || document.querySelector('#movie_player.ytp-error'))return 'error';"
+        "if(v?.ended)return 'ended';"
+        "if(!v?.videoWidth || v.readyState<2 || v.paused || !v.muted)return 0;"
+        "const q=v.getVideoPlaybackQuality?.();"
+        "return q ? q.totalVideoFrames-q.droppedVideoFrames : v.webkitDecodedFrameCount??v.currentTime})()";
+    [self.youTubePreview evaluateJavaScript:state completion:^(id status) {
+        BrowserWebView *preview = weakPreview;
+        BrowserWebView *page = preview.previewOwner;
+        if (!page || generation != page.previewGeneration || page.youTubePreview != preview) return;
+        if ([status isEqual:@"ended"]) {
+            [page cancelYouTubePreview];
             return;
         }
-        [self scheduleYouTubePreviewCheckUntil:deadline];
+        if ([status isEqual:@"error"] || (!status && preview.alpha > 0)) {
+            [preview dismissFailedPreview];
+            return;
+        }
+        if ([status isKindOfClass:NSNumber.class] && [status doubleValue] > 0 &&
+            [status doubleValue] != preview.lastPreviewFrame) {
+            preview.lastPreviewFrame = [status doubleValue];
+            preview.alpha = 1;
+            preview.previewTimeout.fireDate = [NSDate dateWithTimeIntervalSinceNow:6];
+        }
+        [page scheduleYouTubePreviewCheck];
     }];
 }
 
@@ -1478,15 +1518,37 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     preview.clipsToBounds = YES;
     preview.layer.cornerRadius = 12;
     self.youTubePreview = preview;
+    preview.previewOwner = self;
+    // A hung web process may never answer the playback probe. Only actual
+    // frames, not pointer movements over the same card, extend this timer.
+    __weak BrowserWebView *weakPreview = preview;
+    preview.previewTimeout = [NSTimer scheduledTimerWithTimeInterval:12 repeats:NO block:^(NSTimer *timer) {
+        [weakPreview dismissFailedPreview];
+    }];
     [self addSubview:preview];
     [preview loadRequest:request];
+}
+
+// A preview is disposable. Its navigation and process errors never enter
+// the tab's recovery path or affect a newer preview on another card.
+- (BOOL)dismissFailedPreview {
+    BrowserWebView *page = self.previewOwner;
+    if (!page || page.youTubePreview != self) return NO;
+    NSString *href = page.previewHref;
+    [page cancelYouTubePreview];
+    page.failedPreviewHref = href;
+    return YES;
 }
 
 - (void)cancelYouTubePreview {
     ++_previewGeneration;
     self.previewHref = nil;
+    self.failedPreviewHref = nil;
     BrowserWebView *preview = self.youTubePreview;
     self.youTubePreview = nil;
+    preview.previewOwner = nil;
+    [preview.previewTimeout invalidate];
+    preview.previewTimeout = nil;
     [preview setMediaPlaybackSuspended:YES];
     [preview stopLoading];
     [preview removeFromSuperview];
@@ -1744,6 +1806,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didCommitNavigation:(id)navigation {
+    if (navigation && navigation != self.activeNavigation) return;
+    self.gridRecovery = nil;
     [self.hlsBridge reset];
     [self updateContentFilteringForURL:self.currentURL];
     [self publishPageURL];
@@ -1751,6 +1815,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didFinishNavigation:(id)navigation {
+    if (navigation && navigation != self.activeNavigation) return;
+    self.gridRecovery = nil;
     self.activeNavigation = nil;
     self.pendingRecovery = nil;
     self.loading = NO;
@@ -1771,7 +1837,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error {
+    if (navigation && navigation != self.activeNavigation) return;
+    if ([self dismissFailedPreview]) return;
     if ([self deferFailedListRequest:error navigation:navigation]) return;
+    [self cancelGridRecovery];
     [self.scrollHistory dismissListSnapshot];
     [self cancelYouTubePlaybackRequest];
     self.loading = NO;
@@ -1781,7 +1850,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error {
+    if (navigation && navigation != self.activeNavigation) return;
+    if ([self dismissFailedPreview]) return;
     if ([self deferFailedListRequest:error navigation:navigation]) return;
+    [self cancelGridRecovery];
     [self.scrollHistory dismissListSnapshot];
     [self cancelYouTubePlaybackRequest];
     self.loading = NO;
@@ -1793,6 +1865,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(id)webView {
+    if ([self dismissFailedPreview]) return;
+    self.activeNavigation = nil;
     self.emptyPageCheck = nil;
     [self.hlsBridge reset];
     self.youTubePlayerCheck = nil;
@@ -1827,7 +1901,51 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     // Once the retry starts, the saved row still belongs to the old document
     // until WebKit commits its replacement, even if the snapshot times out.
     if (self.loading && self.scrollHistory.awaitingListDocument) return YES;
+    if (self.gridRecovery && !self.gridRecovery.fromTop) return YES;
     return self.pendingRecovery && BrowserYouTubeIsListURL(self.pendingRecovery.request.URL);
+}
+
+- (void)cancelGridRecovery {
+    if (!self.gridRecovery) return;
+    self.gridRecovery = nil;
+    [self.scrollHistory cancelRestoration];
+}
+
+- (void)watchGridRecoveryForRequest:(NSURLRequest *)request fromTop:(BOOL)fromTop {
+    if (self.gridRecovery || !BrowserYouTubeIsGridURL(request.URL) || ![request.HTTPMethod isEqual:@"GET"]) return;
+    BrowserGridRecovery *grid = [BrowserGridRecovery new];
+    grid.request = request;
+    grid.fromTop = fromTop;
+    self.gridRecovery = grid;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        BrowserWebView *page = weakSelf;
+        if (page.gridRecovery != grid) return;
+        grid.expired = YES;
+        [page recoverYouTubePageIfNeeded];
+    });
+}
+
+- (void)finishStalledGridRecovery:(BrowserGridRecovery *)grid {
+    if (self.pageURL || ![grid.request.URL isEqual:self.lastRequest.URL] ||
+        ![self.lastRequest.HTTPMethod isEqual:@"GET"]) {
+        [self cancelGridRecovery];
+        return;
+    }
+    [self stopLoading];
+    if (!grid.fromTop) {
+        // A failed restore can repeatedly pull in the same long feed. Make
+        // one clean GET without seeking through the old batches again.
+        NSMutableURLRequest *request = grid.request.mutableCopy;
+        request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        [self loadRequest:request];
+        [self watchGridRecoveryForRequest:request fromTop:YES];
+    } else if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
+        NSError *error = [NSError errorWithDomain:BrowserContentProcessErrorDomain code:2 userInfo:@{
+            NSLocalizedDescriptionKey: @"The YouTube list is taking too long to load. Reload this page?"
+        }];
+        [self.delegate webView:self didFailLoadWithError:error];
+    }
 }
 
 - (NSUInteger)recentAttemptsForURL:(NSURL *)url {
@@ -1838,7 +1956,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 // Subresource and continuation requests belong to the live document. Only
 // replay a failed main-frame GET with the original URL and headers.
 - (BOOL)deferFailedListRequest:(NSError *)error navigation:(id)navigation {
-    if (self.embeddedPlayback || !self.loading || ![error.domain isEqual:NSURLErrorDomain]) return NO;
+    if (self.embeddedPlayback || self.gridRecovery.fromTop || !self.loading || ![error.domain isEqual:NSURLErrorDomain]) return NO;
     switch (error.code) {
         case NSURLErrorTimedOut:
         case NSURLErrorNetworkConnectionLost:
@@ -1870,6 +1988,13 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)prepareYouTubeRecoveryForRequest:(NSURLRequest *)request networkFailure:(BOOL)networkFailure {
+    if (self.gridRecovery.fromTop) {
+        // The clean load also lost its process. The owner will present the
+        // reload action when this tab becomes active.
+        self.gridRecovery.expired = YES;
+        return;
+    }
+    [self watchGridRecoveryForRequest:request fromTop:NO];
     BrowserPageRecovery *recovery = [BrowserPageRecovery new];
     recovery.request = request;
     recovery.retryRequest = networkFailure;
@@ -1895,14 +2020,23 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 // when a delay expires and leave the request pending until the tab returns.
 - (void)recoverYouTubePageIfNeeded {
     BrowserPageRecovery *recovery = self.pendingRecovery;
-    if (!recovery || recovery.waiting) return;
+    if (!self.gridRecovery.expired && (!recovery || recovery.waiting)) return;
     if ([self.delegate respondsToSelector:@selector(webViewMayRecoverYouTubePage:)] &&
         ![self.delegate webViewMayRecoverYouTubePage:self]) return;
+    if (self.gridRecovery.expired) {
+        [self finishStalledGridRecovery:self.gridRecovery];
+        return;
+    }
     self.pendingRecovery = nil;
     NSURL *url = recovery.request.URL;
     if (self.loading || self.pageURL || ![url isEqual:self.lastRequest.URL] ||
         !BrowserCanRetryYouTubePage(url, self.lastRequest)) return;
+    // An automatic reload can fall back to loadRequest: before the first
+    // commit. Neither call should renew the original recovery deadline.
+    BrowserGridRecovery *grid = self.gridRecovery;
+    grid.issuingRetry = YES;
     [self retryYouTubePage:url failedRequest:recovery.retryRequest ? recovery.request : nil];
+    grid.issuingRetry = NO;
 }
 
 // Some failed loads finish normally but leave an empty document. Check just
@@ -2055,6 +2189,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
     }
     if (shouldAllow && isMainFrameRequest && request != nil) {
+        if (self.gridRecovery && (![self.gridRecovery.request.URL isEqual:request.URL] ||
+            ![request.HTTPMethod isEqual:@"GET"])) [self cancelGridRecovery];
         self.pendingRecovery = nil;
         // A real reload of the same scrolled list can also come from the
         // site. Ordinary continuation requests never enter this path.
@@ -2062,6 +2198,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
             BrowserYouTubeIsListURL(request.URL) && [request.HTTPMethod isEqual:@"GET"] &&
             self.scrollView.contentOffset.y > 0) {
             [self.scrollHistory preserveListPositionForRecovery];
+            [self watchGridRecoveryForRequest:request fromTop:NO];
         }
         [self.scrollHistory savePosition];
         self.lastRequest = request;
