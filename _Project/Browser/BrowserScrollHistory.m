@@ -398,6 +398,24 @@ static char BrowserListOffsetContext;
     if (recovery && item) [_positions setObject:recovery forKey:item];
     BrowserHistoryPosition *position = recovery ?: [_positions objectForKey:item];
     if (!position) return;
+    [self startRestoringPosition:position recovery:recovery != nil];
+}
+
+// WebKit can report a finished navigation before the first content size arrives.
+// Keep the intended offset across session saves until layout or user input settles it.
+- (CGPoint)sessionOffset {
+    return _restoringPosition ? _restoringPosition.offset : _scroll.contentOffset;
+}
+
+- (void)restoreTabOffset:(CGPoint)offset {
+    if (_restoreToken || _recoveryPosition || CGPointEqualToPoint(offset, CGPointZero)) return;
+    BrowserHistoryPosition *position = [BrowserHistoryPosition new];
+    position.offset = offset;
+    if (_currentItem) [_positions setObject:position forKey:_currentItem];
+    [self startRestoringPosition:position recovery:NO];
+}
+
+- (void)startRestoringPosition:(BrowserHistoryPosition *)position recovery:(BOOL)recovery {
     _restoringPosition = position;
     if (position.cursorOrigin && self.cursorView) {
         CGRect frame = self.cursorView.frame;

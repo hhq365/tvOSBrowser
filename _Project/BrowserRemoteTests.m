@@ -574,6 +574,65 @@
     XCTAssertTrue([tabs elementBoundByIndex:1].selected);
 }
 
+- (void)testRestoredTabKeepsOffsetAfterDelayedLayout {
+    self.continueAfterFailure = NO;
+    NSString *html = @"<!doctype html><button style='position:fixed;top:30%'>Loading</button>"
+                      "<script>onscroll=()=>{if(scrollY>0)document.querySelector('button').textContent='Restored'};"
+                      "setTimeout(()=>document.body.style.height='400vh',500)</script>";
+    NSString *base64 = [[html dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    // Preserve numeric scroll offsets when passing the session through launch arguments.
+    NSMutableArray *tabs = [NSMutableArray array];
+    for (int i = 0; i < 9; i++) [tabs addObject:@{@"URLString": @"about:blank"}];
+    [tabs addObject:@{@"URLString": [@"data:text/html;base64," stringByAppendingString:base64],
+                      @"scrollOffsetX": @0, @"scrollOffsetY": @765}];
+    NSData *plist = [NSPropertyListSerialization dataWithPropertyList:@{@"tabs": tabs, @"activeTabIndex": @9}
+                                                                format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+    NSString *session = [[NSString alloc] initWithData:plist encoding:NSUTF8StringEncoding];
+    session = [[session componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@""];
+    XCUIApplication *app = [XCUIApplication new];
+    app.launchArguments = @[@"-BrowserSession", session, @"-TVBarInitialFocus", @"address",
+                            @"-DontShowDashboardOnLaunch", @"NO"];
+    [app launch];
+    XCTAssertTrue([app.buttons[@"Restored"] waitForExistenceWithTimeout:8]);
+    XCUIElement *last = [[app.buttons matchingIdentifier:@"TVBar.tab"] elementBoundByIndex:9];
+    XCTAssertTrue(last.selected);
+    XCTAssertTrue(CGRectContainsRect(app.frame, last.frame));
+}
+
+- (void)testTabsGrowAndScrollPastFive {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [XCUIApplication new];
+    NSString *session = @"{tabs=({URLString=\"about:blank\";title=First;},{URLString=\"about:blank\";},"
+                         "{URLString=\"about:blank\";},{URLString=\"about:blank\";},{URLString=\"about:blank\";});activeTabIndex=4;}";
+    app.launchArguments = @[@"-BrowserSession", session, @"-TVBarInitialFocus", @"address",
+                            @"-DontShowDashboardOnLaunch", @"NO", @"-homepage", @"about:blank"];
+    [app launch];
+    XCUIElement *plus = app.buttons[@"TVBar.newTab"];
+    XCTAssertTrue([plus waitForExistenceWithTimeout:6]);
+    XCUIElementQuery *tabs = [app.buttons matchingIdentifier:@"TVBar.tab"];
+    XCTAssertEqual(tabs.count, 5u);
+    [self press:XCUIRemoteButtonDown];
+    for (int i = 0; i < 5 && !plus.hasFocus; i++) [self press:XCUIRemoteButtonRight];
+    for (NSUInteger count = 6; count <= 10; count++) {
+        XCTAssertTrue(plus.hasFocus);
+        [self press:XCUIRemoteButtonSelect];
+        XCTAssertEqual(tabs.count, count);
+        XCUIElement *last = [tabs elementBoundByIndex:count - 1];
+        XCTAssertTrue(last.hasFocus && last.selected);
+        XCTAssertGreaterThan(CGRectGetWidth(last.frame), 200);
+        if (count < 10) [self press:XCUIRemoteButtonRight];
+    }
+    [XCUIRemote.sharedRemote pressButton:XCUIRemoteButtonSelect forDuration:0.85];
+    XCTAssertTrue([app.sheets.buttons[@"New tab to the right"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonMenu];
+    for (int i = 0; i < 9; i++) [self press:XCUIRemoteButtonLeft];
+    XCTAssertTrue(tabs.firstMatch.hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    [self press:XCUIRemoteButtonMenu];
+    XCTAssertTrue(tabs.firstMatch.selected);
+    XCTAssertEqual(tabs.count, 10u);
+}
+
 - (void)testBottomCloseTargetsCurrentTabAndRestoresHomeAfterLastTab {
     self.continueAfterFailure = NO;
     XCUIApplication *app = [self launchWithHTML:@"<title>First page</title><button>First page loaded</button>"];

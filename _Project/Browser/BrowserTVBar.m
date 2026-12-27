@@ -103,6 +103,8 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 
 @interface BrowserTVBar ()
 @property (nonatomic) UIView *topBar;
+@property (nonatomic) UIScrollView *tabStrip;
+@property (nonatomic) BOOL revealActiveTab;
 @property (nonatomic) UIView *quickBar;
 @property (nonatomic) UILabel *zoomLabel;
 @property (nonatomic) UILabel *adBadge;
@@ -173,6 +175,11 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     _topBar.layer.shadowRadius = 12;
     _topBar.layer.shadowOffset = CGSizeMake(0, 6);
     [self addSubview:_topBar];
+    _tabStrip = [UIScrollView new];
+    _tabStrip.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    _tabStrip.showsHorizontalScrollIndicator = NO;
+    _tabStrip.bounces = NO;
+    [_topBar addSubview:_tabStrip];
     _quickBar = [UIView new];
     _quickBar.layer.cornerRadius = 30;
     _quickBar.layer.cornerCurve = kCACornerCurveContinuous;
@@ -293,7 +300,8 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     }
     [button addTarget:self action:@selector(activate:) forControlEvents:UIControlEventPrimaryActionTriggered];
     [button applyAppearance];
-    [self.topBar addSubview:button];
+    UIView *row = [action isEqual:@"tab"] || [action isEqual:@"newTab"] ? self.tabStrip : self.topBar;
+    [row addSubview:button];
     return button;
 }
 
@@ -334,14 +342,27 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     }
     self.spinner.center = CGPointMake(CGRectGetWidth(self.buttons[@"address"].bounds) - 34, 42);
 
-    CGFloat tabWidth = MIN(400, floor((available - 80) / MAX(1, self.tabs.count)) - 10);
-    x = inset;
-    for (NSUInteger i = 0; i < self.tabs.count; i++) {
-        self.tabButtons[i].frame = CGRectMake(x, 132, tabWidth, 78);
+    // Keep titles readable. tvOS scrolls the focused tab and the + button into view.
+    self.tabStrip.frame = CGRectMake(inset, 132, available, 78);
+    CGFloat tabWidth = MAX(230, MIN(400, floor((available - 80) / MAX(1, self.tabs.count)) - 10));
+    x = 0;
+    for (BrowserTVButton *button in self.tabButtons) {
+        button.frame = CGRectMake(x, 0, tabWidth, 78);
         x += tabWidth + 10;
     }
-    self.buttons[@"newTab"].frame = CGRectMake(x, 132, 80, 78);
-    if (self.stripGuideStart.constant != x + 80) self.stripGuideStart.constant = x + 80;
+    self.buttons[@"newTab"].frame = CGRectMake(x, 0, 80, 78);
+    self.tabStrip.contentSize = CGSizeMake(x + 80, 78);
+    // Opening the toolbar can focus the address while the active tab is offscreen.
+    if (self.revealActiveTab) {
+        self.revealActiveTab = NO;
+        CGRect visible = self.activeTabButton.frame;
+        if (self.activeTabButton == self.tabButtons.lastObject) {
+            visible = CGRectUnion(visible, self.buttons[@"newTab"].frame);
+        }
+        [self.tabStrip scrollRectToVisible:visible animated:NO];
+    }
+    CGFloat end = inset + MIN(available, x + 80);
+    if (self.stripGuideStart.constant != end) self.stripGuideStart.constant = end;
 }
 
 - (void)layoutShortcuts {
@@ -376,6 +397,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 }
 
 - (void)prepareToOpen {
+    self.revealActiveTab = YES;
     NSArray *order = [BrowserTVBar actionOrder];
     self.groups = @[@[@"closeApp"], [@[@"voice"] arrayByAddingObjectsFromArray:[order subarrayWithRange:NSMakeRange(0, 4)]],
                     @[order[4], @"address", order[5]],
@@ -486,7 +508,10 @@ static UIImage *AdBlockIcon(BOOL enabled) {
             adBlocking:(BOOL)adBlocking
         blockedAdCount:(NSUInteger)count {
     // Reuse by model identity so loading a title or reordering a tab never steals focus.
-    if (self.activeIndex != index || ![self.tabs isEqualToArray:tabs]) [self endPreview];
+    if (self.activeIndex != index || ![self.tabs isEqualToArray:tabs]) {
+        [self endPreview];
+        self.revealActiveTab = YES;
+    }
     NSMutableArray *titles = [NSMutableArray array];
     for (NSUInteger i = 0; i < tabs.count; i++) {
         BrowserTabViewModel *tab = tabs[i];

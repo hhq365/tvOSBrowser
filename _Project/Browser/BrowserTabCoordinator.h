@@ -14,7 +14,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)browserTabCoordinatorRefreshControls;
 
-- (void)browserTabCoordinatorPresentViewController:(UIViewController *)viewController;
 - (void)browserTabCoordinatorUpdateTextFontSize;
 - (BOOL)browserTabCoordinatorIsCursorModeEnabled;
 - (BOOL)browserTabCoordinatorIsTabOverviewVisible;
@@ -55,6 +54,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)prepareTabOverviewThumbnails;
 - (void)preparePreviewForTab:(BrowserTabViewModel *)tab;
 - (void)persistSession;
+- (void)releaseInactiveTabResources;
 - (void)updateContentFiltering;
 - (void)updateYouTubeColumns;
 - (void)handleWebViewPanGesture:(UIPanGestureRecognizer *)gestureRecognizer;

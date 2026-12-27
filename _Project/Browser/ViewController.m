@@ -137,6 +137,11 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     [self.tabCoordinator restoreInitialStateOrCreateFirstTab];
 }
 
+- (void)didReceiveMemoryWarning {
+    [super didReceiveMemoryWarning];
+    [self.tabCoordinator releaseInactiveTabResources];
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self.tabCoordinator webViewDidAppear];
@@ -491,7 +496,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     };
     if (index > 0) add(@"Move left", ^{ [host.tabCoordinator moveTabAtIndex:index toIndex:index - 1]; });
     if (index + 1 < self.viewModel.tabs.count) add(@"Move right", ^{ [host.tabCoordinator moveTabAtIndex:index toIndex:index + 1]; });
-    if (self.viewModel.canAddTab) add(@"New tab to the right", ^{
+    add(@"New tab to the right", ^{
         NSUInteger count = host.viewModel.tabs.count;
         [host.tabCoordinator createNewTabLoadingHomePage:YES];
         if (host.viewModel.tabs.count > count) [host.tabCoordinator moveTabAtIndex:count toIndex:index + 1];
@@ -718,10 +723,6 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 #pragma mark - BrowserTabCoordinatorHost
-
-- (void)browserTabCoordinatorPresentViewController:(UIViewController *)viewController {
-    [self browserPresentViewController:viewController];
-}
 
 - (void)browserTabCoordinatorUpdateTextFontSize {
     [self updateTextFontSize];
