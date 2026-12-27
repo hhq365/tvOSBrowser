@@ -11,7 +11,6 @@
 @property (nonatomic) BOOL fullscreenVideoPlaybackEnabled;
 
 - (BrowserTabViewModel *)activeTab;
-- (BOOL)canAddTab;
 - (BrowserTabViewModel *)addTab;
 - (BrowserTabViewModel *)ensureActiveTab;
 - (BrowserTabViewModel *)removeTabAtIndex:(NSInteger)tabIndex;

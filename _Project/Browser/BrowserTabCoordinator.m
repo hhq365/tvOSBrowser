@@ -282,7 +282,8 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 }
 
 - (void)updateStoredScrollOffsetForTab:(BrowserTabViewModel *)tab {
-    if (tab == nil) {
+    // A newly recreated web view starts at zero until its document has loaded.
+    if (tab == nil || tab.needsScrollRestore) {
         return;
     }
 
@@ -291,8 +292,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         return;
     }
 
-    UIScrollView *scrollView = webView.scrollView;
-    tab.savedScrollOffset = scrollView.contentOffset;
+    tab.savedScrollOffset = webView.scrollHistory.sessionOffset;
     tab.hasSavedScrollOffset = YES;
 }
 
@@ -313,6 +313,27 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
         [self updateStoredScrollOffsetForTab:tab];
     }
     [self.sessionStore saveSessionForViewModel:self.viewModel];
+}
+
+- (void)releaseInactiveTabResources {
+    // Retain the session records and the foreground page. Inactive pages are
+    // already paused and can be rebuilt through the normal tab restore path.
+    for (BrowserTabViewModel *tab in self.viewModel.tabs) {
+        tab.snapshotImage = nil;
+        BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
+        if (!webView || webView == self.activeWebView) continue;
+
+        NSString *url = webView.request.URL.absoluteString;
+        if (url.length) tab.URLString = url;
+        tab.youTubeResume = webView.youTubeResume;
+        [self updateStoredScrollOffsetForTab:tab];
+        tab.needsScrollRestore = tab.hasSavedScrollOffset;
+        webView.delegate = nil;
+        [webView stopLoading];
+        [webView removeFromSuperview];
+        [self.webViewsByTabIdentifier removeObjectForKey:tab.identifier];
+    }
+    [self persistSession];
 }
 
 - (void)loadStoredContentForTab:(BrowserTabViewModel *)tab
@@ -342,28 +363,6 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
             [webView loadRequest:homePageRequest];
         }
     }
-}
-
-- (void)restoreSavedScrollOffsetForTab:(BrowserTabViewModel *)tab webView:(BrowserWebView *)webView {
-    if (tab == nil || !tab.needsScrollRestore || !tab.hasSavedScrollOffset) {
-        return;
-    }
-
-    UIScrollView *scrollView = webView.scrollView;
-    CGPoint savedScrollOffset = tab.savedScrollOffset;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [scrollView layoutIfNeeded];
-        CGFloat maxOffsetX = MAX(0.0, scrollView.contentSize.width - CGRectGetWidth(scrollView.bounds));
-        CGFloat maxOffsetY = MAX(0.0, scrollView.contentSize.height - CGRectGetHeight(scrollView.bounds));
-        CGPoint clampedScrollOffset = CGPointMake(MIN(MAX(savedScrollOffset.x, 0.0), maxOffsetX),
-                                                  MIN(MAX(savedScrollOffset.y, 0.0), maxOffsetY));
-        [scrollView setContentOffset:clampedScrollOffset animated:NO];
-        tab.savedScrollOffset = clampedScrollOffset;
-        tab.hasSavedScrollOffset = YES;
-        [self captureSnapshotForTab:tab];
-        [self persistSession];
-    });
-    tab.needsScrollRestore = NO;
 }
 
 - (void)captureSnapshotForTab:(BrowserTabViewModel *)tab {
@@ -416,28 +415,14 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 - (void)prepareTabOverviewThumbnails {
     [self captureSnapshotForCurrentTab];
     for (BrowserTabViewModel *tab in self.viewModel.tabs) {
-        [self preparePreviewForTab:tab];
+        // Don't reload every discarded page just to open the overview.
+        if (self.webViewsByTabIdentifier[tab.identifier]) [self preparePreviewForTab:tab];
     }
-}
-
-- (void)showMaxTabsAlert {
-    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Maximum Tabs Reached"
-                                                                             message:@"This build keeps up to five tabs open at once."
-                                                                      preferredStyle:UIAlertControllerStyleAlert];
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Dismiss"
-                                                        style:UIAlertActionStyleCancel
-                                                      handler:nil]];
-    [self.host browserTabCoordinatorPresentViewController:alertController];
 }
 
 - (void)createNewTabLoadingHomePage:(BOOL)loadHomePage {
     [self captureSnapshotForCurrentTab];
-    BrowserTabViewModel *tab = [self.viewModel addTab];
-    if (tab == nil) {
-        [self showMaxTabsAlert];
-        return;
-    }
-
+    [self.viewModel addTab];
     [self initWebView];
     [self.rootView bringSubviewToFront:self.cursorView];
 
@@ -453,11 +438,7 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     }
 
     [self captureSnapshotForTab:self.activeTab];
-    if ([self.viewModel addTab] == nil) {
-        [self showMaxTabsAlert];
-        return NO;
-    }
-
+    [self.viewModel addTab];
     [self initWebView];
     [self.rootView bringSubviewToFront:self.cursorView];
     [self.activeWebView loadRequest:request];
@@ -631,11 +612,12 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
     } else if ([self isWebViewStaged:webView]) {
         [webView pauseAllMediaPlayback];
     }
-    [self restoreSavedScrollOffsetForTab:tab webView:webView];
-    if (!tab.needsScrollRestore) {
-        [self captureSnapshotForTab:tab];
-        [self persistSession];
+    if (tab.needsScrollRestore && tab.hasSavedScrollOffset) {
+        [[webView scrollHistory] restoreTabOffset:tab.savedScrollOffset];
+        tab.needsScrollRestore = NO;
     }
+    [self captureSnapshotForTab:tab];
+    [self persistSession];
 }
 
 @end

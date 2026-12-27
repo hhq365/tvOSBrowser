@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithPage:(BrowserWebView *)page;
 - (void)recordSelection:(nullable NSURL *)link cardTop:(nullable NSNumber *)cardTop;
 - (void)savePosition;
+@property (nonatomic, readonly) CGPoint sessionOffset;
+- (void)restoreTabOffset:(CGPoint)offset;
 - (void)resetGridLimit;
 - (CGFloat)limitScrollY:(CGFloat)y;
 - (BOOL)reachedGridEndAtY:(CGFloat)y;

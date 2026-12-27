@@ -30,7 +30,7 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 
 ## Browsing
 
-- Use Left and Right to move directly between tabs. Choose **+** for a new tab. Up to five tabs can stay open. Closing the last tab opens the home page.
+- Use Left and Right to move directly between tabs. Choose **+** for a new tab. The tab strip scrolls as you move between tabs. When tvOS reports low memory, inactive pages may reload the next time you view them. Closing the last tab opens the home page.
 - Tab titles follow the page as it changes, even without a reload. YouTube tabs omit the notification count and can use the current video's name when the page title only says “YouTube”.
 - Each tab shows the website's icon. TV Bro keeps a small copy with the saved tab and uses a globe if it cannot load the icon. The built-in home page uses the TV Bro logo.
 - Home shows saved and recent sites. An existing custom homepage takes precedence. Use **More → Settings → Reset home page** to restore the built-in page.

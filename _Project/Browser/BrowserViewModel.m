@@ -5,7 +5,7 @@
 static NSUInteger const kDefaultTextFontSize = 100;
 static NSUInteger const kMinimumTextFontSize = 50;
 static NSUInteger const kMaximumTextFontSize = 200;
-static NSUInteger const kMaximumTabCount = 5;
+
 @implementation BrowserViewModel
 
 - (instancetype)init {
@@ -26,15 +26,7 @@ static NSUInteger const kMaximumTabCount = 5;
     return self.tabs[self.activeTabIndex];
 }
 
-- (BOOL)canAddTab {
-    return self.tabs.count < kMaximumTabCount;
-}
-
 - (BrowserTabViewModel *)addTab {
-    if (!self.canAddTab) {
-        return nil;
-    }
-    
     BrowserTabViewModel *tab = [BrowserTabViewModel new];
     [self.tabs addObject:tab];
     self.activeTabIndex = self.tabs.count - 1;
