@@ -1612,6 +1612,43 @@
     XCTAssertEqualObjects(result, @"true");
 }
 
+- (void)testYouTubeHLSKeepsPlayingWhenAutoQualityReplacesAQueuedVideoFragment {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
+    [self loadHTML:@"<video playsinline></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    // Feed two video headers through the parser and the real HLS bridge. Only the decoder is stubbed.
+    NSString *result = [self runHLSCommands:
+        @"const s=new MediaSource(),v=document.querySelector('video');"
+         "const video=s.addSourceBuffer('video/mp4; codecs=avc1.4D401F'),audio=s.addSourceBuffer('audio/mp4; codecs=mp4a.40.2');"
+         "const word=n=>[0,0,n>>8,n&255],z=word(0),id=word(1),tag=t=>Array.from(t,c=>c.charCodeAt(0));"
+         "const box=(t,...parts)=>{const data=parts.flat();return [...word(data.length+8),...tag(t),...data]};"
+         "const init=(height,duration=2)=>box('moov',box('trak',box('tkhd',z,z,z,id),box('mdia',"
+             "box('mdhd',z,z,z,id),box('hdlr',z,z,tag('vide')),"
+             "box('minf',box('stbl',box('stsd',z,id,box('avc1',word(height))))))),"
+             "box('mvex',box('trex',z,id,id,word(duration),z)));"
+         "const frame=t=>[...box('moof',box('traf',box('tfhd',z,id),box('tfdt',z,word(t)),box('trun',z,id))),...box('mdat',0)];"
+         "video.parse(new Uint8Array([...init(480),...frame(0),...frame(2),...frame(4)]));"
+         "audio.parts=[...video.parts,{...video.parts[2],start:6,end:8}];"
+         "v.src=URL.createObjectURL(s);s.duration=60;"
+         "let loads=0;s.loadWindow=w=>{loads++;s.useWindow(w);s.pending=null};s.render();"
+         "const h=s.hls;if(!h)return 'no HLS';"
+         "try{"
+             "while(h.busy)await new Promise(r=>setTimeout(r,10));"
+             "const url=s.url,track=h.tracks[0],queued=track.entries[2];"
+             "if(!url||!queued||s.until!==6)return 'initial playlist';"
+             "video.parse(new Uint8Array([...init(720),...frame(4),...frame(6)]));"
+             "if(s.hls!==h||h.closed||s.holding||s.url!==url)return 'restarted';"
+             "await h.update();"
+             "if(loads!==1||s.until!==8||track.entries.length!==4||track.entries[2]!==queued)return 'replaced published media';"
+             "if(track.entries[3].map===queued.map||video.parts[2].init!==track.init)return 'lost upgrade';"
+             "video.parse(new Uint8Array([...init(480,1),...frame(6)]));"
+             "return h.closed&&!s.hls&&s.holding?'ok':'ignored timeline change';"
+         "}finally{v.removeAttribute('src');h.close()}" inView:embed];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
 - (void)testYouTubeHLSPrunesPlayedMediaBeforePublishingTheLastLargeFragment {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
@@ -1761,6 +1798,34 @@
     XCTAssertEqualObjects(result, @"true");
 }
 
+- (void)testYouTubeHLSAllowsTimeForPictureAfterSeekWithoutDisablingStallRecovery {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
+    [self loadHTML:@"<video playsinline></video>" inView:embed url:@"https://www.youtube.com/embed/aqz-KE-bpKQ"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [self runHLSCommands:
+        @"const s=new MediaSource(),v=document.querySelector('video');"
+         "const video=s.addSourceBuffer('video/mp4; codecs=avc1.640028'),audio=s.addSourceBuffer('audio/mp4; codecs=mp4a.40.2');"
+         "const init=new Uint8Array([0,0,0,8,102,116,121,112]),bytes=new Uint8Array([0,0,0,8,109,111,111,102]);"
+         "video.parts=[0,2,4].map(start=>({start,end:start+2,duration:2,init,bytes}));audio.parts=video.parts.slice();"
+         "v.src=URL.createObjectURL(s);s.duration=60;s.loadWindow=w=>{s.useWindow(w);s.pending=null};"
+         "Object.defineProperties(v,{paused:{value:false},readyState:{value:2}});"
+         "let tick,clock=0,stalls=0;const interval=window.setInterval;"
+         "Object.defineProperty(performance,'now',{configurable:true,value:()=>clock});"
+         "try{window.setInterval=fn=>{tick=fn;return 0};s.render();window.setInterval=interval;"
+             "const h=s.hls;if(!h||!tick)return 'no monitor';"
+             "while(h.busy)await new Promise(r=>setTimeout(r,10));"
+             "h.fail=stalled=>{if(stalled)stalls++};"
+             "clock=1600;v.dispatchEvent(new Event('seeked'));clock=2000;tick();"
+             "if(stalls)return 'counted the seek as a stall';"
+             "clock=4000;tick();if(stalls!==1)return 'lost stall recovery';"
+             "clock=6100;v.dispatchEvent(new Event('seeked'));tick();"
+             "return stalls===2?'ok':'lost hard timeout';"
+         "}finally{window.setInterval=interval;delete performance.now;v.removeAttribute('src')}" inView:embed];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
 - (void)testYouTubeStandbyCanStartBeforeALongVideoFragment {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
@@ -1784,6 +1849,39 @@
              "return stream===h&&cue===52.1&&h.base===cue&&v.currentTime===51.2;"
          "}finally{stream?.close();v.removeAttribute('src')}" inView:embed];
     XCTAssertEqualObjects(result, @"true");
+}
+
+- (void)testYouTubeMP4PreparesEarlyAndKeepsStandbyWhenTheLastFragmentArrives {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<video playsinline></video>" inView:embed url:@"https://www.youtube.com/embed/aqz-KE-bpKQ"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    // Minimal boxes for the real muxer. Intercept decoder startup so its seek can stay pending.
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),s=new MediaSource();"
+         "const video=s.addSourceBuffer('video/mp4; codecs=avc1.64002A'),audio=s.addSourceBuffer('audio/mp4; codecs=mp4a.40.2');"
+         "const box=(name,...items)=>{const data=items.flat();return [0,0,0,data.length+8,...Array.from(name,c=>c.charCodeAt(0)),...data]};"
+         "const z=[0,0,0,0],one=[0,0,0,1];"
+         "const init=Uint8Array.from([...box('ftyp'),...box('moov',box('mvhd',z,z,z,one,z,z),"
+             "box('trak',box('tkhd',z,z,z,one,z,z),box('mdia',box('mdhd',z,z,z,one,z))),box('mvex',box('trex',z,one)))]);"
+         "const bytes=Uint8Array.from([...box('moof',box('mfhd',z,one),box('traf',box('tfhd',z,one),box('tfdt',z,z))),...box('mdat',0)]);"
+         "const part=(start,end)=>({start,end,duration:end-start,init,bytes});"
+         "video.parts=[part(599,606),part(606,611.5),part(611.5,630)];audio.parts=[part(599.07483,634.62458)];"
+         "v.src=URL.createObjectURL(s);s.duration=634.62458;s.noHLS=true;s.from=569;s.until=606;"
+         "const url=s.url=URL.createObjectURL(new Blob());let loads=0,cue;"
+         "s.canOverlap=()=>true;s.prepare=(next,t)=>{cue=t;s.next=next;next.player=document.createElement('video')};"
+         "s.loadWindow=w=>{loads++;URL.revokeObjectURL(w.url)};"
+         "const tick=t=>{s.base=t;v.dispatchEvent(new Event('timeupdate'))};"
+         "try{tick(597);if(s.next||loads)return 'too early';"
+             "tick(600.5);const first=s.next;"
+             "if(!first||first.until!==630||cue<603||cue>=605)return 'no time to prepare';"
+             "video.parts.push(part(630,634.56667));s.endOfStream();tick(605.807);"
+             "if(s.next!==first||loads||s.url!==url||s.holding)return 'interrupted at download completion';"
+             "s.next=null;s.useWindow(first);tick(624.5);"
+             "if(!s.next||s.next.until!==634.56667||loads)return 'lost final window';"
+             "s.seek(580);return !s.next&&s.pending===580?'ok':'ignored explicit seek';"
+         "}finally{v.removeAttribute('src')}})()"];
+    XCTAssertEqualObjects(result, @"ok");
 }
 
 - (void)testYouTubeShortInitialBatchPlaysDirectlyOnHLS {
@@ -2274,7 +2372,8 @@
              "videoWidth:{value:1280},videoHeight:{value:720}});"
          "HTMLCanvasElement.prototype.getContext=()=>({drawImage:()=>draws++});"
          "v.requestVideoFrameCallback=cb=>{frame=cb;return 1};v.cancelVideoFrameCallback=()=>{};"
-         "fire('playing');fire('stalled');if(draws||still())return 'healthy playback';"
+         "fire('playing');fire('stalled');fire('waiting');"
+         "v.readyState=3;fire('waiting');if(draws||still())return 'covered healthy playback';"
          "v.readyState=2;v.parentNode.className='ad-showing';fire('waiting');v.parentNode.className='';"
          "v.paused=true;fire('waiting');v.paused=false;if(draws||still())return 'ad or pause';"
          "fire('waiting');if(!still())return 'no protection';"
