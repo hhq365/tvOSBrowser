@@ -34,10 +34,20 @@
 
 // The preview is a separate instance of the same class. Exercise its real
 // configuration and injected scripts without contacting the video service.
-@interface BrowserHoverFixture : BrowserWebView
+@interface BrowserHoverFixture : BrowserListFixture
+@property (nonatomic) BOOL withholdPlaybackReply;
+@property (nonatomic, copy) void (^lateReply)(id);
 @end
 
 @implementation BrowserHoverFixture
+- (void)evaluateJavaScript:(NSString *)script completion:(void (^)(id))completion {
+    if (self.withholdPlaybackReply && [script containsString:@"videoWidth"]) {
+        self.lateReply = completion;
+        return;
+    }
+    [super evaluateJavaScript:script completion:completion];
+}
+
 - (void)loadRequest:(NSURLRequest *)request {
     if (![request.URL.path hasPrefix:@"/embed/"]) {
         [super loadRequest:request];
@@ -2372,13 +2382,89 @@
     XCTAssertNil(preview.superview);
 }
 
+- (void)assertListStillActive:(BrowserWebView *)tab {
+    XCTAssertNil([tab valueForKey:@"youTubePreview"]);
+    XCTAssertEqual(((BrowserHoverFixture *)tab).reloadCount, 0u);
+    XCTAssertEqual(self.processLossCount, 0u);
+    XCTAssertNil(self.recoveryError);
+    XCTAssertFalse(tab.waitingForListRecovery);
+    XCTAssertFalse(tab.scrollHistory.showingListSnapshot);
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:@"window.listMarker"], @"unchanged");
+}
+
+- (void)testYouTubePreviewFailureAndProcessLossOnlyRemoveThatPreview {
+    BrowserWebView *tab = [self hoverFixture];
+    [tab stringByEvaluatingJavaScriptFromString:@"window.listMarker='unchanged'"];
+    BrowserWebView *previous = nil;
+    for (NSString *failure in @[@"provisional", @"committed", @"process"]) {
+        BrowserWebView *preview = [self waitForPreviewInTab:tab];
+        if (previous) {
+            [previous webViewWebContentProcessDidTerminate:[previous valueForKey:@"runtimeWebView"]];
+            XCTAssertEqual([tab valueForKey:@"youTubePreview"], preview);
+        }
+        id runtime = [preview valueForKey:@"runtimeWebView"];
+        NSError *error = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil];
+        if ([failure isEqual:@"provisional"]) [preview webView:runtime didFailProvisionalNavigation:nil withError:error];
+        else if ([failure isEqual:@"committed"]) [preview webView:runtime didFailNavigation:nil withError:error];
+        else [preview webViewWebContentProcessDidTerminate:runtime];
+        XCTAssertNil(preview.superview);
+        [self assertListStillActive:tab];
+        // Small cursor movements should keep the hand but not restart the failed embed.
+        [self hoverInTab:tab overThumbnail:YES];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+        [self assertListStillActive:tab];
+        [self hoverInTab:tab overThumbnail:NO];
+        previous = preview;
+    }
+}
+
+- (void)testYouTubeUnresponsivePreviewTimesOutIndependentlyOfJavaScript {
+    BrowserWebView *tab = [self hoverFixture];
+    [tab stringByEvaluatingJavaScriptFromString:@"window.listMarker='unchanged'"];
+    BrowserHoverFixture *preview = (id)[self waitForPreviewInTab:tab];
+    preview.withholdPlaybackReply = YES;
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"lateReply != nil"] evaluatedWithObject:preview handler:nil];
+    [self waitForExpectationsWithTimeout:2 handler:nil];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"youTubePreview == nil"] evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:14 handler:nil];
+    XCTAssertNil(preview.superview);
+    [self assertListStillActive:tab];
+    preview.lateReply(@1);
+    preview.lateReply = nil;
+    XCTAssertEqual(preview.alpha, 0);
+    [self assertListStillActive:tab];
+}
+
+- (void)simulatePreviewBeforeFirstFrame:(BrowserWebView *)preview {
+    [preview stringByEvaluatingJavaScriptFromString:
+        @"const v=document.querySelector('video');v.muted=true;"
+         "Object.defineProperties(v,{videoWidth:{value:320},readyState:{value:4},paused:{value:false}});"
+         "window.framesShown=0;v.getVideoPlaybackQuality=()=>({totalVideoFrames:framesShown+1,droppedVideoFrames:1});true"];
+}
+
+- (void)testYouTubePreviewNeedsAFrameAndDropsAStalledPreview {
+    BrowserWebView *tab = [self hoverFixture];
+    [tab stringByEvaluatingJavaScriptFromString:@"window.listMarker='unchanged'"];
+    BrowserWebView *preview = [self waitForPreviewInTab:tab];
+    [self simulatePreviewBeforeFirstFrame:preview];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.9]];
+    XCTAssertEqual(preview.alpha, 0);
+    [preview stringByEvaluatingJavaScriptFromString:@"framesShown=1"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"alpha == 1"] evaluatedWithObject:preview handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    [self hoverInTab:tab overThumbnail:YES];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"youTubePreview == nil"] evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:8 handler:nil];
+    XCTAssertNil(preview.superview);
+    [self assertListStillActive:tab];
+}
+
 - (void)testYouTubePreviewRevealsOnlyPlayingVideoAndRestoresThumbnailOnEndOrError {
     BrowserWebView *tab = [self hoverFixture];
     for (NSString *property in @[@"ended", @"error"]) {
         BrowserWebView *preview = [self waitForPreviewInTab:tab];
-        [preview stringByEvaluatingJavaScriptFromString:
-            @"const v=document.querySelector('video');v.muted=true;"
-             "Object.defineProperties(v,{videoWidth:{value:320},readyState:{value:4},paused:{value:false}});true"];
+        [self simulatePreviewBeforeFirstFrame:preview];
+        [preview stringByEvaluatingJavaScriptFromString:@"framesShown=1"];
         [self expectationForPredicate:[NSPredicate predicateWithFormat:@"alpha == 1"] evaluatedWithObject:preview handler:nil];
         [self waitForExpectationsWithTimeout:3 handler:nil];
         [preview stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:

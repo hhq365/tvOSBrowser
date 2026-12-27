@@ -21,6 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)dismissListSnapshot;
 - (void)navigationStarted;
 - (void)didNavigateToItem:(nullable id)item;
+// User motion can take over a committed list. A tap can only hit-test a
+// document that was already visible before this input.
+- (BOOL)beginUserInteraction;
 - (void)cancelRestoration;
 
 @end
