@@ -194,9 +194,12 @@ static UIColor *BrowserPageActionTextColor(void) {
 - (BOOL)handlePageSelectionAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView {
     [webView cancelYouTubePreview];
     NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:point webView:webView];
+    // An opaque frame has no accessible target. Don't click through to a video below it.
+    if ([link[@"frame"] boolValue]) return YES;
     NSString *href = [link[@"href"] isKindOfClass:NSString.class] ? link[@"href"] : nil;
     NSURL *url = href.length ? [NSURL URLWithString:href] : nil;
     [webView.scrollHistory recordSelection:url cardTop:link[@"cardTop"]];
+    if ([webView handleBilibiliVideoSelection:url]) return YES;
     if (BrowserYouTubeVideoID(url, NULL)) {
         [webView requestYouTubePlaybackForURL:BrowserYouTubeWatchURL(url)];
         // Let YouTube handle the actual link activation, including its player
@@ -245,35 +248,33 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                                                                 "if (tagName === 'textarea' || target.isContentEditable) { return 'text'; }"
                                                                                                 "if (tagName === 'input' && !type) { return 'text'; }"
                                                                                                 "return type;"];
-    [self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point
-                                                                 webView:webView
-                                                                    body:@"var target = editableElement || interactiveElement || resolvedElement;"
-                                                                         "if (!target) { return 'false'; }"
-                                                                         // A remote step can span the entire Video.js seek bar.
-                                                                         // Forward clicks on its padding to the site's own slider.
-                                                                         "if (resolvedElement?.matches('.video-js .vjs-progress-control')) {"
-                                                                             "target = resolvedElement.querySelector('.vjs-progress-holder') || target;"
-                                                                         "}"
-                                                                         "try { if (target.focus) { target.focus(); } } catch (error) {}"
-                                                                         "function dispatchPointerLikeEvent(type, constructorName) {"
-                                                                             "try {"
-                                                                                 "var Constructor = window[constructorName];"
-                                                                                 "if (Constructor) {"
-                                                                                     "var event = new Constructor(type, { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, buttons: 1, pointerType: 'mouse' });"
-                                                                                     "return target.dispatchEvent(event);"
-                                                                                 "}"
-                                                                             "} catch (error) {}"
-                                                                             "var mouseEvent = document.createEvent('MouseEvents');"
-                                                                             "mouseEvent.initMouseEvent(type, true, true, window, 1, x, y, x, y, false, false, false, false, 0, null);"
-                                                                             "return target.dispatchEvent(mouseEvent);"
-                                                                         "}"
-                                                                         "dispatchPointerLikeEvent('pointerdown', 'PointerEvent');"
-                                                                         "dispatchPointerLikeEvent('mousedown', 'MouseEvent');"
-                                                                         "dispatchPointerLikeEvent('pointerup', 'PointerEvent');"
-                                                                         "dispatchPointerLikeEvent('mouseup', 'MouseEvent');"
-                                                                         "if (typeof target.click === 'function') { target.click(); }"
-                                                                         "else { dispatchPointerLikeEvent('click', 'MouseEvent'); }"
-                                                                         "return 'true';"];
+    // Dispatch to the hit child and let events bubble to the control. HTMLElement.click()
+    // loses the pointer position, which matters for images, canvases and sliders.
+    NSString *click =
+        @"let target = editableElement || resolvedElement;"
+         "if (!target || target.closest(':disabled')) return false;"
+         // A remote step can span the entire Video.js seek bar.
+         "if (target.matches('.video-js .vjs-progress-control')) {"
+             "target = target.querySelector('.vjs-progress-holder') || target;"
+         "}"
+         "const view = target.ownerDocument.defaultView;"
+         "const control = editableElement || interactiveElement || target;"
+         "try { control.focus?.({preventScroll:true}); } catch (error) {}"
+         "function send(type, buttons, EventClass) {"
+             "if (!EventClass) return;"
+             "target.dispatchEvent(new EventClass(type, {"
+                 "bubbles:true, cancelable:true, composed:true, view, detail:1,"
+                 "clientX:hitX, clientY:hitY, screenX:x, screenY:y,"
+                 "button:0, buttons, pointerType:'mouse', pointerId:1, isPrimary:true"
+             "}));"
+         "}"
+         "send('pointerdown',1,view.PointerEvent);"
+         "send('mousedown',1,view.MouseEvent);"
+         "send('pointerup',0,view.PointerEvent);"
+         "send('mouseup',0,view.MouseEvent);"
+         "send('click',0,view.MouseEvent);"
+         "return true;";
+    [self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:click];
     fieldType = fieldType.lowercaseString;
     if ([fieldType isEqualToString:@"date"] ||
         [fieldType isEqualToString:@"datetime"] ||

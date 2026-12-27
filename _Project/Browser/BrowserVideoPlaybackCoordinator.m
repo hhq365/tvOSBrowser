@@ -87,7 +87,7 @@ static NSString * const kUserAgentDefaultsKey = @"UserAgent";
     }
 
     CGPoint point = self.host.browserDOMCursorPoint;
-    if ([self.domInteractionService isVideoDismissTargetAtDOMPoint:point webView:self.host.browserWebView]) {
+    if ([self.domInteractionService shouldBypassVideoSelectionAtDOMPoint:point webView:self.host.browserWebView]) {
         return NO;
     }
 

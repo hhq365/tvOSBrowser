@@ -65,6 +65,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                         @"(function(){"
                         "const width=%.6f,scale=width>0 && innerWidth>0 ? innerWidth/width : 1;"
                         "var x=Math.round(%.6f*scale),y=Math.round(%.6f*scale);"
+                        "let hitX=x,hitY=y;"
                         "var interactiveSelector=\"%@\";"
                         "var editableSelector=\"%@\";"
                         "function resolveElement(root, px, py) {"
@@ -73,11 +74,14 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                                 "const next=root.elementFromPoint(px,py);"
                                 "if(!next || next===element)break;"
                                 "element=next;"
+                                "hitX=px;hitY=py;"
                                 // Shadow roots use the viewport of their owner document.
                                 "if(element.shadowRoot){root=element.shadowRoot;continue;}"
                                 "if(element.tagName!=='IFRAME')break;"
                                 "const rect=element.getBoundingClientRect();"
-                                "px-=rect.left;py-=rect.top;"
+                                "if(!rect.width || !rect.height)break;"
+                                "px=(px-rect.left)*element.offsetWidth/rect.width-element.clientLeft;"
+                                "py=(py-rect.top)*element.offsetHeight/rect.height-element.clientTop;"
                                 "try{root=element.contentDocument;}catch(e){break;}"
                             "}"
                             "return element;"
@@ -266,6 +270,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                                                                        "if (!url) { return ''; }"
                                                                        "try { return String(new URL(url, document.baseURI).toString()); } catch (error) { return String(url); }"
                                                                        "}"
+                                                                       "if (resolvedElement?.tagName === 'IFRAME') return JSON.stringify({frame:true});"
                                                                        "var element = interactiveElement || resolvedElement;"
                                                                        "if (!element) { return ''; }"
                                                                        "var link = null;"
@@ -452,11 +457,15 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
     return [result isEqualToString:@"true"];
 }
 
-- (BOOL)isVideoDismissTargetAtDOMPoint:(CGPoint)point
-                                webView:(BrowserWebView *)webView {
+- (BOOL)shouldBypassVideoSelectionAtDOMPoint:(CGPoint)point
+                                     webView:(BrowserWebView *)webView {
+    // The modal and its controls can occupy separate layers over the player.
     NSString *result = [self evaluateResolvedElementJavaScriptAtPoint:point
                                                                webView:webView
-                                                                  body:@"function browserLooksLikeDismissControl(element) {"
+                                                                  body:@"if (resolvedElement?.ownerDocument !== document || "
+                                                                       "document.elementsFromPoint(x,y).some(el=>"
+                                                                           "el.matches('dialog[open],[role=dialog],[aria-modal=true],.bili-mini-mask'))) return 'true';"
+                                                                       "function browserLooksLikeDismissControl(element) {"
                                                                        "if (!element) { return false; }"
                                                                        "var tagName = element.tagName ? element.tagName.toLowerCase() : '';"
                                                                        "var role = element.getAttribute ? (element.getAttribute('role') || '').toLowerCase() : '';"

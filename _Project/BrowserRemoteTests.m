@@ -433,12 +433,17 @@
 }
 
 - (XCUIApplication *)launchWithHTML:(NSString *)html {
+    return [self launchWithHTML:html extraArguments:@[]];
+}
+
+- (XCUIApplication *)launchWithHTML:(NSString *)html extraArguments:(NSArray<NSString *> *)arguments {
     NSString *base64 = [[html dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
     NSString *session = [NSString stringWithFormat:@"{tabs=({URLString=\"data:text/html;base64,%@\";});activeTabIndex=0;}", base64];
     XCUIApplication *app = [XCUIApplication new];
     app.launchArguments = @[@"-BrowserSession", session, @"-TVBarOrder", @"()", @"-TVBarInitialFocus", @"address",
                             @"-TVBarHiddenActions", @"(find)",
                             @"-DontShowDashboardOnLaunch", @"NO", @"-homepage", @"about:blank"];
+    app.launchArguments = [app.launchArguments arrayByAddingObjectsFromArray:arguments];
     [app launch];
     return app;
 }
@@ -919,6 +924,76 @@
         XCTAssertTrue([app.buttons[@"DPlayer inline"] waitForExistenceWithTimeout:3]);
         XCTAssertFalse(app.buttons[@"TVBar.address"].exists);
     }
+}
+
+- (void)testRemoteClickPreservesHitChildAndPosition {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:
+        @"<!doctype html><button>Ready</button><div role='button' tabindex='0'>"
+         "<canvas style='position:fixed;inset:20%;width:60%;height:60%'></canvas></div>"
+         "<script>const canvas=document.querySelector('canvas'),events=[];"
+         "for (const type of ['pointerdown','mousedown','pointerup','mouseup','click']) {"
+            "canvas.addEventListener(type,e=>{"
+                "const r=canvas.getBoundingClientRect();"
+                "if (Math.abs(e.clientX-innerWidth/2)<innerWidth/10 && Math.abs(e.clientY-innerHeight/2)<innerHeight/10 && "
+                    "Math.abs(e.offsetX-e.clientX+r.left)<2 && Math.abs(e.offsetY-e.clientY+r.top)<2)"
+                    "events.push(type+e.buttons);"
+            "});"
+         "}"
+         "canvas.parentElement.onclick=()=>document.querySelector('button').textContent=events.join(' ');</script>"];
+    XCTAssertTrue([app.buttons[@"Ready"] waitForExistenceWithTimeout:8]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"pointerdown1 mousedown1 pointerup0 mouseup0 click0"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testRemoteClickInScaledFrame {
+    self.continueAfterFailure = NO;
+    NSString *html =
+        @"<!doctype html><button>Ready</button>"
+         "<script>let clicks=0;onmessage=e=>{document.querySelector('button').textContent=e.data+' '+(++clicks)}</script>"
+         "<iframe style='position:fixed;left:25%;top:25%;width:100%;height:100%;border:8px solid;"
+         "transform:scale(.5);transform-origin:0 0' srcdoc=\"<!doctype html>"
+         "<button style='position:fixed;inset:0'>Inside</button>"
+         "<script>onclick=e=>parent.postMessage(e.view===window &amp;&amp; e.target.tagName==='BUTTON' &amp;&amp; "
+         "Math.abs(e.clientX-innerWidth/2)&lt;innerWidth/6 &amp;&amp; Math.abs(e.clientY-innerHeight/2)&lt;innerHeight/6"
+         "?'Hit':'Miss','*')</script>\"></iframe>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Ready"] waitForExistenceWithTimeout:8]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Hit 1"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testRemoteClickActivatesLabelOnceAndRespectsDisabledButton {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:
+        @"<!doctype html><button id='report'>Ready</button>"
+         "<input type='checkbox' id='agree'>"
+         "<label for='agree'><span style='position:fixed;inset:20%'></span></label>"
+         "<button disabled hidden style='position:fixed;inset:20%'><span style='position:fixed;inset:20%'></span></button>"
+         "<script>const report=document.querySelector('#report'),disabled=document.querySelector(':disabled');"
+         "document.querySelector('input').onchange=e=>{report.textContent=e.target.checked?'Checked':'Unchecked';disabled.hidden=false};"
+         "disabled.onclick=()=>report.textContent='Disabled activated';</script>"];
+    XCTAssertTrue([app.buttons[@"Ready"] waitForExistenceWithTimeout:8]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Checked"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue(app.buttons[@"Checked"].exists);
+}
+
+- (void)testLoginOverlayReceivesRemoteClickOverVideo {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [self launchWithHTML:
+        @"<!doctype html><video playsinline style='position:fixed;inset:0;width:100%;height:100%'></video>"
+         "<div class='bili-mini-mask' style='position:fixed;inset:0'><button>Ready</button></div>"
+         "<div style='position:fixed;inset:20%' onclick=\"document.querySelector('button').textContent='Overlay clicked'\"></div>"
+         extraArguments:@[@"-EnableFullscreenVideoPlayback", @"YES"]];
+    XCTAssertTrue([app.buttons[@"Ready"] waitForExistenceWithTimeout:8]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Overlay clicked"] waitForExistenceWithTimeout:3]);
 }
 
 - (void)testVideoJSProgressPaddingSendsPointerToSeekBar {
