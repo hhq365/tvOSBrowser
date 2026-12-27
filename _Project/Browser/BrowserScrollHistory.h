@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)savePosition;
 - (void)resetGridLimit;
 - (CGFloat)limitScrollY:(CGFloat)y;
+- (BOOL)reachedGridEndAtY:(CGFloat)y;
 - (void)preserveListPositionForRecovery;
 - (void)dismissListSnapshot;
 - (void)navigationStarted;

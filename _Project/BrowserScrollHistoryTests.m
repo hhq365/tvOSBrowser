@@ -47,6 +47,22 @@
 @implementation BrowserGridRemoteHost
 - (UIScrollView *)browserRemoteInputControllerActiveScrollView { return self.page.scrollView; }
 - (CGFloat)browserRemoteInputControllerLimitScrollY:(CGFloat)y { return [self.page.scrollHistory limitScrollY:y]; }
+- (BOOL)browserRemoteInputControllerReachedEndAtY:(CGFloat)y { return [self.page.scrollHistory reachedGridEndAtY:y]; }
+- (BOOL)browserRemoteInputControllerVideoActive { return NO; }
+- (BOOL)browserRemoteInputControllerTopBarFocusActive { return NO; }
+- (BOOL)browserRemoteInputControllerHomeActive { return NO; }
+- (BOOL)browserRemoteInputControllerTabOverviewVisible { return NO; }
+- (UIViewController *)browserRemoteInputControllerPresentedViewController { return nil; }
+- (void)browserRemoteInputControllerSetWebInteractionEnabled:(BOOL)enabled { self.page.userInteractionEnabled = enabled; }
+- (void)browserRemoteInputControllerWillMove { [self.page.scrollHistory beginUserInteraction]; }
+- (void)browserRemoteInputControllerCancelHover {}
+@end
+
+@interface BrowserGridDownPress : NSObject
+@end
+
+@implementation BrowserGridDownPress
+- (UIPressType)type { return UIPressTypeDownArrow; }
 @end
 
 @interface BrowserScrollHistoryTests : XCTestCase <BrowserWebViewDelegate>
@@ -328,6 +344,169 @@
          "</script>" baseURL:[NSURL URLWithString:@"https://www.youtube.com/"]];
     [self waitForExpectationsWithTimeout:5 handler:nil];
     return page;
+}
+
+// Install the bundled script over an offline transport. Construct a Request
+// on every send so a second attempt cannot reuse an already consumed body.
+- (void)startGridRequests:(NSString *)commands inPage:(BrowserWebView *)page {
+    NSURL *url = [[NSBundle bundleForClass:BrowserWebView.class] URLForResource:@"BrowserYouTubeGrid" withExtension:@"js"];
+    NSString *source = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertNotNil(source);
+    NSString *script = [NSString stringWithFormat:
+        @"window.gridResult=null;(async()=>{"
+         "const endpoint='/youtubei/v1/browse?prettyPrint=false',marker=grid.lastElementChild,requests=[];"
+         "marker.data={continuationEndpoint:{continuationCommand:{token:'next'}}};"
+         "const body=JSON.stringify({context:{client:{clientName:'WEB'}},continuation:'next'});"
+         "const post={method:'POST',headers:{'Content-Type':'application/json'},body};"
+         "let reply=async()=>new Response(null,{status:503});"
+         "window.fetch=(input,init)=>{const req=new Request(input,init);requests.push(req);return reply(req)};"
+         "%@\n"
+         "const api=window[Symbol.for('com.hhq365.tvbro.grid')];api.configure(true,3);"
+         "marker.scrollIntoView({block:'end'});api.sample();"
+         "const paused=()=>marker.hasAttribute('data-tvbro-paused');"
+         "const until=async fn=>{for(let i=0;i<150;i++){if(fn())return;"
+            "await new Promise(r=>setTimeout(r,20))}throw Error('Timed out: '+fn)};"
+         "%@})().then(x=>window.gridResult=String(x),e=>window.gridResult=String(e));true", source, commands];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:script], @"1");
+}
+
+- (NSString *)runGridRequests:(NSString *)commands inPage:(BrowserWebView *)page {
+    [self startGridRequests:commands inPage:page];
+    NSPredicate *finished = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"window.gridResult!==null"] isEqual:@"1"];
+    }];
+    [self expectationForPredicate:finished evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:6 handler:nil];
+    return [page stringByEvaluatingJavaScriptFromString:@"window.gridResult"];
+}
+
+- (void)testGridLeavesUnrelatedRequestsAndRateLimitsAlone {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    NSString *result = [self runGridRequests:
+        @"const statuses=[];"
+         "statuses.push((await fetch(endpoint,{...post,body:JSON.stringify({context:{},browseId:'home'})})).status);"
+         "statuses.push((await fetch('https://www.youtube.com.example.org'+endpoint,post)).status);"
+         "statuses.push((await fetch('/youtubei/v1/player',post)).status);"
+         "api.configure(false,0);statuses.push((await fetch(endpoint,post)).status);api.configure(true,3);"
+         "reply=async()=>new Response(null,{status:429});"
+         "statuses.push((await fetch(endpoint,post)).status);api.retry();"
+         "return [...statuses,requests.length,paused()].join(',')" inPage:page];
+    XCTAssertEqualObjects(result, @"503,503,503,503,429,5,false");
+}
+
+- (void)testGridDiscardsLateResponsesAfterAbortOrLeavingTheList {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    NSString *result = [self runGridRequests:
+        // The fake transport deliberately answers even after cancellation.
+        @"for(const action of ['abort','remove','navigate']){"
+            "const controller=new AbortController();let deliver;"
+            "reply=()=>new Promise(resolve=>deliver=resolve);"
+            "const pending=fetch(endpoint,{...post,signal:controller.signal}).then(()=> 'late',e=>e.name);"
+            "await until(()=>deliver);"
+            "if(action==='abort')controller.abort();"
+            "if(action==='remove')marker.remove();"
+            "if(action==='navigate'){dispatchEvent(new Event('yt-navigate-start'));history.pushState({},'','/watch?v=d1cjv4So_Ys')}"
+            "deliver(new Response('old'));"
+            "const outcome=await pending;if(outcome!=='AbortError'||paused())return action+': '+outcome;"
+            "if(action==='remove')grid.append(marker);"
+         "}return requests.length" inPage:page];
+    XCTAssertEqualObjects(result, @"3");
+}
+
+- (void)testGridDoesNotRetryFilterChangesOrReuseAReplacedContinuation {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    NSString *result = [self runGridRequests:
+        @"const pending=fetch(endpoint,post).then(()=> 'late',e=>e.name);"
+         "await until(paused);"
+         "const filter=await fetch(endpoint,{...post,body:JSON.stringify({continuation:'filter'})});"
+         "if(!paused()||filter.status!==503)return 'intercepted filter';"
+         "marker.data.continuationEndpoint.continuationCommand.token='different';api.retry();"
+         "return [await pending,requests.length,paused()].join(',')" inPage:page];
+    XCTAssertEqualObjects(result, @"AbortError,3,false");
+}
+
+- (void)testGridRetriesAStalledBodyAndIgnoresItsLateCompletion {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [self startGridRequests:
+        @"let aborted=false;"
+         "reply=async req=>{"
+            "if(requests.length===2)return new Response('next');"
+            "return new Response(new ReadableStream({start(stream){"
+                "req.signal.addEventListener('abort',()=>{aborted=true;stream.close()})"
+            "}}))"
+         "};"
+         "const response=await fetch(endpoint,post);"
+         "return [await response.text(),aborted,requests.length,paused()].join(',')" inPage:page];
+    NSPredicate *done = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"gridResult!==null"] boolValue];
+    }];
+    [self expectationForPredicate:done evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:13 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"gridResult"], @"next,true,2,false");
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
+}
+
+- (void)testGridResumesTheOriginalCompressedContinuationOnce {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    XCTSkipUnless([[page stringByEvaluatingJavaScriptFromString:
+        @"!!(window.CompressionStream&&window.DecompressionStream)"] boolValue], @"WebKit lacks gzip streams");
+    NSString *result = [self runGridRequests:
+        @"const zip=await new Response(new Blob([body]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();"
+         "const original=grid.firstElementChild;"
+         "const pending=fetch(new Request(endpoint,{method:'POST',credentials:'include',body:zip,"
+            "headers:{'Content-Type':'application/json','Content-Encoding':'gzip'}})).then(async response=>{"
+            "if(await response.text()==='new')marker.insertAdjacentHTML('beforebegin',card)});"
+         "await until(paused);if(requests.length!==2)return 'automatic sends: '+requests.length;"
+         "reply=async()=>new Response('new');api.retry();api.retry();await pending;api.retry();"
+         "for(const req of requests){"
+            "if(req.credentials!=='include'||req.headers.get('Content-Encoding')!=='gzip')return 'lost settings';"
+            "if(await new Response(req.body.pipeThrough(new DecompressionStream('gzip'))).text()!==body)return 'lost body';"
+         "}"
+         "return [requests.length,paused(),original===grid.firstElementChild,"
+            "grid.querySelectorAll('ytd-rich-item-renderer').length].join(',')" inPage:page];
+    XCTAssertEqualObjects(result, @"3,false,true,13");
+    XCTAssertFalse(page.waitingForListRecovery);
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
+}
+
+- (void)testOnlyNewDownAtBottomResumesAFailedBatch {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    BrowserGridRemoteHost *host = [BrowserGridRemoteHost new];
+    host.page = page;
+    BrowserRemoteInputController *remote = [[BrowserRemoteInputController alloc] initWithHost:(id)host rootView:page];
+    [remote setCursorModeEnabled:NO];
+    [self startGridRequests:
+        @"window.count=()=>requests.length;window.isPaused=paused;"
+         "reply=async()=>{if(requests.length<=2)throw new TypeError('offline');return new Response('ok')};"
+         "const response=await fetch(endpoint,post);return response.text()" inPage:page];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    BrowserGridDownPress *press = [BrowserGridDownPress new];
+    NSSet *down = [NSSet setWithObject:press];
+    [remote handlePressesBegan:(id)down withEvent:(id)press];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.5]];
+    [remote handlePressesEnded:(id)down withEvent:(id)press];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"isPaused() && count()===2"], @"1");
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
+    XCTAssertFalse(page.waitingForListRecovery);
+    CGFloat bottom = page.scrollView.contentOffset.y;
+    XCTAssertGreaterThan(bottom, 150);
+    XCTAssertTrue([remote applyManualScrollDelta:CGPointMake(0, -150)]);
+    [remote handlePressesBegan:(id)down withEvent:(id)press];
+    [remote handlePressesEnded:(id)down withEvent:(id)press];
+    XCTAssertLessThan(page.scrollView.contentOffset.y, bottom);
+    // Coasting to the very end must not count as another gesture.
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    [remote applyManualScrollDelta:CGPointMake(0, 150)];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, bottom, 1);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"count()"], @"2");
+    [remote handlePressesBegan:(id)down withEvent:(id)press];
+    [remote handlePressesEnded:(id)down withEvent:(id)press];
+    NSPredicate *done = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"gridResult==='ok' && count()===3 && !isPaused()"] boolValue];
+    }];
+    [self expectationForPredicate:done evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, bottom, 1);
 }
 
 - (void)testGridStartsVisibleCoversDuringContinuousScrolling {

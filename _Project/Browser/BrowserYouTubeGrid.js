@@ -10,7 +10,120 @@
     const loadingBlock = ':is(' + ghost + ',div:has(> :is(' + tile + '):first-child))';
     const loader = 'ytd-continuation-item-renderer,' + loadingBlock + ',' + tile;
     const sheet = document.createElement('style');
-    let columns, enabled, contents;
+    let columns, enabled, contents, batch;
+
+    // Only a continuation POST belongs to the trailing loader. In particular,
+    // the same browse endpoint also serves navigation and changes of filter.
+    const send = window.fetch.bind(window);
+    function continuation(marker) {
+        return marker?.data?.continuationEndpoint?.continuationCommand?.token;
+    }
+
+    async function isContinuation(request, token) {
+        try {
+            const copy = request.clone();
+            const body = copy.headers.get('content-encoding') === 'gzip'
+                ? new Response(copy.body.pipeThrough(new DecompressionStream('gzip'))) : copy;
+            const data = await body.json();
+            return data?.continuation === token && !data.browseId;
+        } catch {
+            return false;
+        }
+    }
+
+    function cancelBatch() { batch?.cancel(); }
+    function retry() { batch?.resume?.(); }
+    addEventListener('yt-navigate-start', cancelBatch);
+    addEventListener('pagehide', cancelBatch);
+
+    // Keep YouTube's original promise so it appends the response itself.
+    // While paused there is no running request or timer and the old rows
+    // remain interactive. Never send the body or credentials to native code.
+    async function loadBatch(request, marker, token) {
+        const url = location.href, list = marker.parentNode;
+        const current = () => enabled && location.href === url && list.isConnected &&
+            marker === list.lastElementChild && continuation(marker) === token &&
+            list.matches(grid + ' > #contents');
+        if (!await isContinuation(request, token)) return send(request);
+        const abort = () => new DOMException('Grid changed', 'AbortError');
+        if (!current() || request.signal.aborted || batch?.current()) throw abort();
+        cancelBatch();
+        return new Promise((resolve, reject) => {
+            let timer, attempt, retried = false;
+            const job = batch = {current, cancel: () => finish(null, abort())};
+            const changes = new MutationObserver(() => { if (!current()) job.cancel(); });
+            changes.observe(list, {childList: true});
+            request.signal.addEventListener('abort', job.cancel);
+
+            function finish(response, error) {
+                if (batch !== job) return;
+                batch = null;
+                clearTimeout(timer);
+                changes.disconnect();
+                request.signal.removeEventListener('abort', job.cancel);
+                marker.removeAttribute('data-tvbro-paused');
+                if (error) {
+                    attempt?.abort();
+                    reject(error);
+                } else resolve(response);
+            }
+
+            function failed() {
+                if (batch !== job) return;
+                clearTimeout(timer);
+                attempt.abort();
+                attempt = null;
+                if (!current()) return job.cancel();
+                if (!retried) {
+                    retried = true;
+                    timer = setTimeout(start, 1000);
+                } else {
+                    marker.setAttribute('data-tvbro-paused', '');
+                    job.resume = () => {
+                        job.resume = null;
+                        retried = false;
+                        start();
+                    };
+                }
+            }
+
+            async function start() {
+                if (!current() || request.signal.aborted) return job.cancel();
+                marker.removeAttribute('data-tvbro-paused');
+                const controller = attempt = new AbortController();
+                timer = setTimeout(failed, 8000);
+                try {
+                    const response = await send(request.clone(), {signal: controller.signal});
+                    // A connection may stall after headers arrive. Check the
+                    // body before giving the still-readable response to YouTube.
+                    if (response.ok) await response.clone().arrayBuffer();
+                    if (batch !== job || attempt !== controller) return;
+                    if (!current()) return job.cancel();
+                    if ([408, 500, 502, 503, 504].includes(response.status) &&
+                        !response.headers.has('retry-after')) return failed();
+                    finish(response);
+                } catch (error) {
+                    if (batch !== job || attempt !== controller) return;
+                    if (error?.name === 'AbortError') finish(null, error);
+                    else failed();
+                }
+            }
+            start();
+        });
+    }
+
+    window.fetch = async function(input, init) {
+        const path = '/youtubei/v1/browse';
+        if (!enabled || (init?.method || input?.method) !== 'POST') return send(input, init);
+        const raw = String(input?.url || input);
+        if (!raw.includes(path)) return send(input, init);
+        const url = new URL(raw, document.baseURI);
+        if (url.origin !== location.origin || url.pathname !== path) return send(input, init);
+        const marker = document.querySelector(grid + ' > #contents > ytd-continuation-item-renderer:last-child');
+        const token = continuation(marker);
+        if (typeof token !== 'string' || !token || !marker.previousElementSibling) return send(input, init);
+        return loadBatch(new Request(input, init), marker, token);
+    };
 
     // Give full-width shelves their own row. Video cards can then flow
     // forward into every available cell without CSS dense placement
@@ -45,6 +158,7 @@
         const previous = contents;
         const changed = columns !== count;
         enabled = isGrid;
+        if (batch && !batch.current()) cancelBatch();
         columns = count;
         trackHome();
         if (changed && contents && previous === contents) placeShelves();
@@ -57,7 +171,8 @@
         // Trim only trailing loading blocks, never the first loading screen,
         // the continuation trigger itself, or a real row of cards.
         let css = grid + ' > #contents > ' + loadingBlock + ':not(:first-child)' +
-            '{max-height:8vh!important;overflow:hidden!important}';
+            '{max-height:8vh!important;overflow:hidden!important}' +
+            grid + ' > #contents > ytd-continuation-item-renderer[data-tvbro-paused]{visibility:hidden!important}';
         if (count) {
             const cards = grid + ' > #contents > ' + video;
             css += cards + ',' + grid + ' :is(' + ghost + ',' + tile + ')' +
@@ -143,7 +258,7 @@
         return [scrollY / innerWidth, edge, !!list && waitingForCovers(list)];
     }
 
-    window[Symbol.for('com.hhq365.tvbro.grid')] = {configure, sample};
+    window[Symbol.for('com.hhq365.tvbro.grid')] = {configure, sample, retry};
     addEventListener('DOMContentLoaded', trackHome);
     addEventListener('yt-navigate-finish', trackHome);
 })();

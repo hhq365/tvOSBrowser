@@ -65,11 +65,13 @@ Scrolling closes the current preview. TV Bro prioritizes visible thumbnails, inc
 
 On YouTube grids, downward scrolling slows when most visible thumbnails are still loading and stops near the last available row while the next batch loads. You can scroll up immediately. Hold Down to continue as new videos appear, or swipe again after they arrive. TV Bro discards extra swipes at the boundary.
 
+If the next batch times out or hits a temporary network or server error, TV Bro retries it once after one second. Each attempt has eight seconds. If both fail, the loading indicator disappears. You can still scroll up, point at videos and open them. At the bottom, swipe down again or release and press Down to start a new attempt. Holding Down will not keep retrying. TV Bro only handles requests that match the current grid's next batch. This leaves the live list in place throughout.
+
 If a YouTube video grid reloads while you scroll, TV Bro briefly shows the previous screen while it restores your row. A spinner appears in the upper right after two seconds. The previous screen fades out when the row is ready or six seconds after recovery began. As soon as the new page opens, swipe or move the pointer to take control. If you press **Select** while the previous screen still covers the new one, the first press reveals the new page without opening a different video.
 
 If the grid has not reopened after eight seconds, TV Bro tries once from the top. Recommendations may change. If that attempt also stalls, choose **Reload Page** to try again. Slow batches of recommendations on a working page never trigger this recovery.
 
-Other YouTube lists keep the previous view for up to three seconds and retry with delays of up to 30 seconds. TV Bro retries only GET requests while the tab is active. Use **Stop** or navigate away to cancel.
+Other YouTube lists keep the previous view for up to three seconds and retry with delays of up to 30 seconds. For page recovery, TV Bro retries only GET requests while the tab is active. Use **Stop** or navigate away to cancel.
 
 TV Bro also checks for pages that stay empty after loading. If a YouTube watch page fails again within a minute, choose **Reload Page** to try again. If only the embedded player stops responding, it gets one separate retry. Press **Select** on the player to retry after an error.
 

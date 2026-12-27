@@ -851,6 +851,10 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     return [self.webview.scrollHistory limitScrollY:target];
 }
 
+- (BOOL)browserRemoteInputControllerReachedEndAtY:(CGFloat)y {
+    return [self.webview.scrollHistory reachedGridEndAtY:y];
+}
+
 - (void)browserRemoteInputControllerWillMove {
     // A new gesture takes over as soon as the replacement document commits.
     // Inertia never enters this path. Don't discard the row before commit.
