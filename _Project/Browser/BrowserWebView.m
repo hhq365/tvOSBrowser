@@ -34,6 +34,23 @@ static BOOL BrowserBilibiliVideo(NSURL *url) {
                                        options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location == 0;
 }
 
+static BOOL BrowserBilibiliSameTabTarget(NSURL *url) {
+    if (BrowserBilibiliVideo(url)) return YES;
+    if (!BrowserBilibiliPage(url)) return NO;
+
+    // A creator's space starts with a numeric UID, followed by optional sections.
+    // Inspect the encoded path only, keeping the original URL for navigation.
+    NSString *host = url.host.lowercaseString;
+    NSString *path = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].percentEncodedPath;
+    if ([host isEqual:@"m.bilibili.com"] && [path hasPrefix:@"/space/"]) {
+        path = [path substringFromIndex:@"/space".length];
+    } else if (![host isEqual:@"space.bilibili.com"]) {
+        return NO;
+    }
+    return path.length && [path rangeOfString:@"\\A/[1-9][0-9]*(?:/[A-Za-z0-9_-]+)*/?\\z"
+                                       options:NSRegularExpressionSearch].location == 0;
+}
+
 static BOOL BrowserCanRetryYouTubePage(NSURL *url, NSURLRequest *request) {
     return [request.HTTPMethod isEqual:@"GET"] && (BrowserYouTubeIsListURL(url) || BrowserYouTubeVideoID(url, NULL));
 }
@@ -753,6 +770,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nullable, nonatomic) NSURL *fittedPageURL;
 @property (nullable, nonatomic, readwrite, copy) NSURL *pageURL;
 @property (nonatomic) CFTimeInterval bilibiliWindowDeadline;
+@property (nullable, nonatomic, copy) NSURL *selectedBilibiliVideo;
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
 @property (nonatomic, weak) id activeNavigation;
 @property (nonatomic) BrowserPageRecovery *pendingRecovery;
@@ -860,7 +878,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
     } else {
         BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
-        for (NSString *name in @[@"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview"]) {
+        for (NSString *name in @[@"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview", @"BrowserBilibili"]) {
             NSString *script = BrowserScriptResource(name);
             if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
         }
@@ -1093,6 +1111,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)stopLoading {
+    [self cancelBilibiliSelection];
     // A normal Stop can still get a provisional cancellation that restores
     // the preceding page URL. A discarded grid must ignore that callback.
     if (self.gridRecovery) self.activeNavigation = nil;
@@ -1207,6 +1226,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)pauseAllMediaPlayback {
+    [self cancelBilibiliSelection];
     [self.scrollHistory dismissListSnapshot];
     self.userStartedEmbed = NO;
     [self cancelYouTubePlaybackRequest];
@@ -1436,11 +1456,33 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     [self stringByEvaluatingJavaScriptFromString:script];
 }
 
-- (BOOL)handleBilibiliVideoSelection:(NSURL *)url {
+- (void)loadBilibiliSelection:(NSURLRequest *)request {
+    BOOL video = BrowserBilibiliVideo(request.URL);
+    // The desktop site redirects /video/BV… to /video/BV…/. WebKit starts
+    // that redirect with default playback preferences. Use the final address
+    // directly, preserving the part number, timestamp and fragment.
+    if (video && [request.URL.host.lowercaseString isEqual:@"www.bilibili.com"] &&
+        [request.URL.path hasPrefix:@"/video/BV"] && !request.URL.hasDirectoryPath) {
+        NSURLComponents *parts = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO];
+        parts.percentEncodedPath = [parts.percentEncodedPath stringByAppendingString:@"/"];
+        NSMutableURLRequest *canonical = request.mutableCopy;
+        canonical.URL = parts.URL;
+        request = canonical;
+    }
+    self.selectedBilibiliVideo = video ? request.URL : nil;
+    [self loadRequest:request];
+}
+
+- (void)cancelBilibiliSelection {
     self.bilibiliWindowDeadline = 0;
+    self.selectedBilibiliVideo = nil;
+}
+
+- (BOOL)handleBilibiliSelection:(NSURL *)url {
+    [self cancelBilibiliSelection];
     if (self.embeddedPlayback || !BrowserBilibiliPage(self.pageURL)) return NO;
-    if (BrowserBilibiliVideo(url)) {
-        [self loadRequest:[NSURLRequest requestWithURL:url]];
+    if (BrowserBilibiliSameTabTarget(url)) {
+        [self loadBilibiliSelection:[NSURLRequest requestWithURL:url]];
         return YES;
     }
     // Some cards call window.open from a click handler without an anchor.
@@ -1827,7 +1869,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     self.pendingRecovery = nil;
     self.loading = YES;
     self.pageURL = nil;
-    self.bilibiliWindowDeadline = 0;
+    [self cancelBilibiliSelection];
     self.title = nil;
     self.blockedAdCount = 0;
     if ([self.delegate respondsToSelector:@selector(webViewDidStartLoad:)]) {
@@ -2173,6 +2215,13 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView decidePolicyForNavigationAction:(id)navigationAction decisionHandler:(void (^)(NSInteger policy))decisionHandler {
+    [self webView:webView decidePolicyForNavigationAction:navigationAction preferences:nil decisionHandler:^(NSInteger policy, id preferences) {
+        if (decisionHandler) decisionHandler(policy);
+    }];
+}
+
+- (void)webView:(id)webView decidePolicyForNavigationAction:(id)navigationAction
+    preferences:(id)preferences decisionHandler:(void (^)(NSInteger policy, id preferences))decisionHandler {
     NSURLRequest *request = [self requestFromNavigationAction:navigationAction];
     NSInteger navigationType = [self navigationTypeFromNavigationAction:navigationAction];
     BOOL isMainFrameRequest = YES;
@@ -2182,7 +2231,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         id targetFrame = ((id (*)(id, SEL))objc_msgSend)(navigationAction, targetFrameSelector);
         SEL mainFrameSelector = NSSelectorFromString(@"isMainFrame");
         if (!targetFrame && navigationType != 0 && [NSUserDefaults.standardUserDefaults boolForKey:@"TVBlockPopups"]) {
-            decisionHandler(0);
+            decisionHandler(0, preferences);
             return;
         }
         if (!targetFrame) {
@@ -2192,6 +2241,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
     }
 
+    NSURL *selection = isMainFrameRequest ? self.selectedBilibiliVideo : nil;
+    if (selection) self.selectedBilibiliVideo = nil;
     BOOL shouldAllow = YES;
     if ([self.delegate respondsToSelector:@selector(webView:shouldStartLoadWithRequest:navigationType:)]) {
         shouldAllow = [self.delegate webView:self shouldStartLoadWithRequest:request navigationType:navigationType];
@@ -2213,7 +2264,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         if (retry) {
             if (!self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
                 retry = BrowserYouTubePausedRequest(retry, 0);
-            decisionHandler(0);
+            decisionHandler(0, preferences);
             [self loadRequest:retry];
             return;
         }
@@ -2238,9 +2289,16 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         [self updateContentFilteringForURL:self.currentURL];
     }
 
-    if (decisionHandler != nil) {
-        decisionHandler(shouldAllow ? 1 : 0);
+    // A native loadRequest loses the remote's web gesture. Grant only the
+    // selected document audible playback, leaving the player's mute state alone.
+    if (shouldAllow && [selection isEqual:request.URL] && [request.HTTPMethod isEqual:@"GET"] &&
+        (navigationType == -1 || navigationType == 0)) {
+        SEL autoplay = NSSelectorFromString(@"_setAutoplayPolicy:");
+        if ([preferences respondsToSelector:autoplay]) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(preferences, autoplay, 1); // Allow
+        }
     }
+    decisionHandler(shouldAllow ? 1 : 0, preferences);
 }
 
 - (id)webView:(id)webView
@@ -2258,13 +2316,13 @@ windowFeatures:(id)windowFeatures {
     // iframe, form submission or blocked script popup to a top-level load.
     BOOL selected = self.bilibiliWindowDeadline > CACurrentMediaTime();
     self.bilibiliWindowDeadline = 0;
-    if (selected && BrowserBilibiliPage(self.pageURL) && BrowserBilibiliVideo(request.URL) &&
+    if (selected && BrowserBilibiliPage(self.pageURL) && BrowserBilibiliSameTabTarget(request.URL) &&
         [request.HTTPMethod isEqual:@"GET"] && (navigationType == 0 ||
         (navigationType == -1 && ![NSUserDefaults.standardUserDefaults boolForKey:@"TVBlockPopups"]))) {
         id frame = BrowserObjectResultForGetter(navigationAction, @"sourceFrame");
         SEL mainFrame = NSSelectorFromString(@"isMainFrame");
         if ([frame respondsToSelector:mainFrame] && ((BOOL (*)(id, SEL))objc_msgSend)(frame, mainFrame)) {
-            [self loadRequest:request];
+            [self loadBilibiliSelection:request];
             return nil;
         }
     }

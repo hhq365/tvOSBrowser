@@ -15,6 +15,8 @@
 - (void)webView:(id)webView didFinishNavigation:(id)navigation;
 - (id)webView:(id)webView createWebViewWithConfiguration:(id)configuration
     forNavigationAction:(id)navigationAction windowFeatures:(id)windowFeatures;
+- (void)webView:(id)webView decidePolicyForNavigationAction:(id)action
+    preferences:(id)preferences decisionHandler:(void (^)(NSInteger, id))handler;
 @end
 
 // Count reloads without navigating the offline fixture to a real YouTube URL.
@@ -40,10 +42,13 @@
 @property (nonatomic) NSURLRequest *request;
 @property (nonatomic, getter=isMainFrame) BOOL mainFrame;
 @property (nonatomic) NSUInteger newTabRequests;
+@property (nonatomic) NSInteger autoplayPolicy;
 @end
 
 @implementation BrowserWindowActionFixture
 - (id)sourceFrame { return self; }
+- (id)targetFrame { return self; }
+- (void)_setAutoplayPolicy:(NSInteger)policy { self.autoplayPolicy = policy; }
 - (BOOL)webView:(id)view shouldCreateNewTabWithRequest:(NSURLRequest *)request navigationType:(NSInteger)type {
     self.newTabRequests++;
     return NO;
@@ -159,7 +164,35 @@
     return value;
 }
 
-- (void)testBilibiliVideoSelectionReusesTabOnlyForPlaybackLinks {
+- (void)testBilibiliSettingsOpensOnSelectAndKeepsPanelControlsClickable {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    NSString *html =
+        @"<!doctype html><div class='bpx-player-container' style='position:fixed;inset:0'>"
+         "<div class='bpx-player-control-wrap' style='position:absolute;top:320px;width:640px;height:40px'>"
+         "<div class='bpx-player-ctrl-setting' style='position:absolute;left:500px;width:40px;height:40px'>"
+         "<svg width='40' height='40'></svg>"
+         "<div class='bpx-player-ctrl-setting-box' hidden style='position:absolute;bottom:48px;right:0;width:160px;height:80px'>"
+         "<button style='width:100%;height:100%'>Toggle</button></div></div></div></div>"
+         "<script>const gear=document.querySelector('.bpx-player-ctrl-setting'),panel=gear.lastElementChild;"
+         "gear.onmouseenter=()=>panel.hidden=false;gear.onmouseleave=()=>panel.hidden=true;"
+         "let clicks=0;panel.firstElementChild.onclick=()=>clicks++;</script>";
+    [self loadHTML:html inView:tab url:@"https://www.bilibili.com/video/av123"];
+    NSString *result = [tab stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const handle=window[Symbol.for('com.hhq365.tvbro.bilibili')];"
+         "const move=(x,y,select=false)=>handle(document.elementFromPoint(x,y),x,y,select);"
+         "if(move(520,340,true)!==true || panel.hidden)return 'direct select';"
+         "move(520,316);if(panel.hidden)return 'gap';"
+         "if(move(480,260,true)!==false || panel.hidden)return 'panel select';"
+         "document.elementFromPoint(480,260).click();if(clicks!==1)return 'toggle';"
+         "move(40,40);if(!panel.hidden)return 'leave';"
+         "move(520,340);return panel.hidden?'hover':'ok'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+    [self loadHTML:html inView:tab url:@"https://www.bilibili.com.example.org/video/av123"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"typeof window[Symbol.for('com.hhq365.tvbro.bilibili')]"], @"undefined");
+}
+
+- (void)testBilibiliVideoSelectionReusesTabForPlaybackLinks {
     BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
     [tab setValue:[NSURL URLWithString:@"https://search.bilibili.com/all"] forKey:@"pageURL"];
     for (NSString *href in @[@"https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=30#reply",
@@ -167,7 +200,7 @@
                              @"https://www.bilibili.com/bangumi/play/ep321",
                              @"https://www.bilibili.com/bangumi/play/ss456/"]) {
         NSURL *url = [NSURL URLWithString:href];
-        XCTAssertTrue([tab handleBilibiliVideoSelection:url]);
+        XCTAssertTrue([tab handleBilibiliSelection:url]);
         XCTAssertEqualObjects(tab.retriedRequest.URL, url);
         tab.retriedRequest = nil;
     }
@@ -177,12 +210,83 @@
                              @"https://user@www.bilibili.com/video/av123",
                              @"https://www.bilibili.com:8080/video/av123",
                              @"http://www.bilibili.com/video/av123"]) {
-        XCTAssertFalse([tab handleBilibiliVideoSelection:[NSURL URLWithString:href]]);
+        XCTAssertFalse([tab handleBilibiliSelection:[NSURL URLWithString:href]]);
         XCTAssertNil(tab.retriedRequest);
     }
     [tab setValue:[NSURL URLWithString:@"https://example.org/"] forKey:@"pageURL"];
-    XCTAssertFalse([tab handleBilibiliVideoSelection:[NSURL URLWithString:@"https://www.bilibili.com/video/av123"]]);
+    XCTAssertFalse([tab handleBilibiliSelection:[NSURL URLWithString:@"https://www.bilibili.com/video/av123"]]);
     XCTAssertNil(tab.retriedRequest);
+}
+
+- (void)testBilibiliCreatorSpaceReusesTabOnlyForProfileLinks {
+    BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    for (NSString *page in @[@"https://www.bilibili.com/", @"https://www.bilibili.com/video/av123",
+                             @"https://search.bilibili.com/all", @"https://space.bilibili.com/42/upload/video"]) {
+        [tab setValue:[NSURL URLWithString:page] forKey:@"pageURL"];
+        for (NSString *href in @[@"https://space.bilibili.com/123456",
+                                 @"https://space.bilibili.com/123456/?spm_id_from=333.1007#top",
+                                 @"https://space.bilibili.com/123456/upload/video?keyword=a%20b&page=2",
+                                 @"https://m.bilibili.com/space/123456/dynamic"]) {
+            NSURL *url = [NSURL URLWithString:href];
+            XCTAssertTrue([tab handleBilibiliSelection:url]);
+            XCTAssertEqualObjects(tab.retriedRequest.URL.absoluteString, href);
+            tab.retriedRequest = nil;
+        }
+    }
+    for (NSString *href in @[@"https://space.bilibili.com/", @"https://space.bilibili.com/login",
+                             @"https://space.bilibili.com/123abc", @"https://space.bilibili.com/123/%2Fother",
+                             @"http://space.bilibili.com/123", @"https://space.bilibili.com:8080/123",
+                             @"https://user@space.bilibili.com/123", @"https://space.bilibili.com.example.org/123",
+                             @"https://www.bilibili.com/123", @"https://m.bilibili.com/123"]) {
+        XCTAssertFalse([tab handleBilibiliSelection:[NSURL URLWithString:href]]);
+        XCTAssertNil(tab.retriedRequest);
+    }
+    [tab setValue:[NSURL URLWithString:@"https://example.org/"] forKey:@"pageURL"];
+    XCTAssertFalse([tab handleBilibiliSelection:[NSURL URLWithString:@"https://space.bilibili.com/123"]]);
+    XCTAssertNil(tab.retriedRequest);
+}
+
+- (void)testBilibiliAudiblePlaybackRequiresMatchingMainFrameSelection {
+    BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    [tab setValue:[NSURL URLWithString:@"https://space.bilibili.com/42"] forKey:@"pageURL"];
+    NSURL *video = [NSURL URLWithString:@"https://www.bilibili.com/video/av123?p=2"];
+    BrowserWindowActionFixture *action = [[BrowserWindowActionFixture alloc] init];
+    action.mainFrame = YES;
+    action.navigationType = -1;
+    NSInteger (^policyForURL)(NSURL *) = ^NSInteger(NSURL *url) {
+        action.request = [NSURLRequest requestWithURL:url];
+        action.autoplayPolicy = 0;
+        [tab webView:nil decidePolicyForNavigationAction:action preferences:action decisionHandler:^(NSInteger policy, id prefs) {
+            XCTAssertEqual(policy, 1);
+            XCTAssertEqual(prefs, action);
+        }];
+        return action.autoplayPolicy;
+    };
+    XCTAssertEqual(policyForURL(video), 0);
+    XCTAssertTrue([tab handleBilibiliSelection:video]);
+    action.mainFrame = NO;
+    XCTAssertEqual(policyForURL(video), 0);
+    action.mainFrame = YES;
+    XCTAssertEqual(policyForURL(video), 1);
+    XCTAssertEqual(policyForURL(video), 0);
+    [tab handleBilibiliSelection:video];
+    XCTAssertEqual(policyForURL([NSURL URLWithString:@"https://www.bilibili.com/video/av123?p=3"]), 0);
+    XCTAssertEqual(policyForURL(video), 0);
+    [tab handleBilibiliSelection:video];
+    [tab pauseAllMediaPlayback];
+    XCTAssertEqual(policyForURL(video), 0);
+    NSURL *shortURL = [NSURL URLWithString:@"https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=30#reply"];
+    NSURL *canonical = [NSURL URLWithString:@"https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=30#reply"];
+    XCTAssertTrue([tab handleBilibiliSelection:shortURL]);
+    XCTAssertEqualObjects(tab.retriedRequest.URL, canonical);
+    XCTAssertEqual(policyForURL(canonical), 1);
+    [tab handleBilibiliSelection:shortURL];
+    action.navigationType = 3;
+    XCTAssertEqual(policyForURL(canonical), 0);
+    action.navigationType = -1;
+    NSURL *space = [NSURL URLWithString:@"https://space.bilibili.com/456"];
+    XCTAssertTrue([tab handleBilibiliSelection:space]);
+    XCTAssertEqual(policyForURL(space), 0);
 }
 
 - (void)testBilibiliScriptWindowRequiresRecentMainFrameSelection {
@@ -204,7 +308,7 @@
     void (^openWindow)(void) = ^{
         [tab webView:nil createWebViewWithConfiguration:nil forNavigationAction:action windowFeatures:nil];
     };
-    XCTAssertFalse([tab handleBilibiliVideoSelection:nil]);
+    XCTAssertFalse([tab handleBilibiliSelection:nil]);
     openWindow();
     XCTAssertEqualObjects(tab.retriedRequest, action.request);
     XCTAssertEqual(action.newTabRequests, 0u);
@@ -213,7 +317,11 @@
     XCTAssertNil(tab.retriedRequest);
     XCTAssertEqual(action.newTabRequests, 1u);
 
-    [tab handleBilibiliVideoSelection:nil];
+    [tab handleBilibiliSelection:nil];
+    [tab cancelBilibiliSelection];
+    openWindow();
+    XCTAssertNil(tab.retriedRequest);
+    [tab handleBilibiliSelection:nil];
     [tab setValue:@(-1) forKey:@"bilibiliWindowDeadline"];
     openWindow();
     XCTAssertNil(tab.retriedRequest);
@@ -221,26 +329,31 @@
     NSMutableURLRequest *post = [video mutableCopy];
     post.HTTPMethod = @"POST";
     action.request = post;
-    [tab handleBilibiliVideoSelection:nil];
+    [tab handleBilibiliSelection:nil];
     openWindow();
     XCTAssertNil(tab.retriedRequest);
     action.request = video;
     action.mainFrame = NO;
-    [tab handleBilibiliVideoSelection:nil];
+    [tab handleBilibiliSelection:nil];
     openWindow();
     XCTAssertNil(tab.retriedRequest);
     action.mainFrame = YES;
-    [tab handleBilibiliVideoSelection:nil];
+    [tab handleBilibiliSelection:nil];
     [tab webView:nil didStartProvisionalNavigation:nil];
     [tab setValue:page forKey:@"pageURL"];
     openWindow();
     XCTAssertNil(tab.retriedRequest);
+    action.request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://space.bilibili.com/42/?from=video"]];
+    [tab handleBilibiliSelection:nil];
+    openWindow();
+    XCTAssertEqualObjects(tab.retriedRequest, action.request);
+    tab.retriedRequest = nil;
     [defaults setBool:YES forKey:@"TVBlockPopups"];
-    [tab handleBilibiliVideoSelection:nil];
+    [tab handleBilibiliSelection:nil];
     openWindow();
     XCTAssertNil(tab.retriedRequest);
     action.navigationType = 0; // A clicked link is still permitted.
-    [tab handleBilibiliVideoSelection:nil];
+    [tab handleBilibiliSelection:nil];
     openWindow();
     XCTAssertEqualObjects(tab.retriedRequest, action.request);
 }
