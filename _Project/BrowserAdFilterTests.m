@@ -13,6 +13,8 @@
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error;
 - (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error;
 - (void)webView:(id)webView didFinishNavigation:(id)navigation;
+- (id)webView:(id)webView createWebViewWithConfiguration:(id)configuration
+    forNavigationAction:(id)navigationAction windowFeatures:(id)windowFeatures;
 @end
 
 // Count reloads without navigating the offline fixture to a real YouTube URL.
@@ -30,6 +32,22 @@
 
 @implementation BrowserStartupFixture
 - (void)loadRequest:(NSURLRequest *)request { self.retriedRequest = request; }
+@end
+
+// Stand in for WebKit's navigation action and a delegate with no free tabs.
+@interface BrowserWindowActionFixture : NSObject <BrowserWebViewDelegate>
+@property (nonatomic) NSInteger navigationType;
+@property (nonatomic) NSURLRequest *request;
+@property (nonatomic, getter=isMainFrame) BOOL mainFrame;
+@property (nonatomic) NSUInteger newTabRequests;
+@end
+
+@implementation BrowserWindowActionFixture
+- (id)sourceFrame { return self; }
+- (BOOL)webView:(id)view shouldCreateNewTabWithRequest:(NSURLRequest *)request navigationType:(NSInteger)type {
+    self.newTabRequests++;
+    return NO;
+}
 @end
 
 // The preview is a separate instance of the same class. Exercise its real
@@ -139,6 +157,92 @@
     }];
     [self waitForExpectationsWithTimeout:3 handler:nil];
     return value;
+}
+
+- (void)testBilibiliVideoSelectionReusesTabOnlyForPlaybackLinks {
+    BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    [tab setValue:[NSURL URLWithString:@"https://search.bilibili.com/all"] forKey:@"pageURL"];
+    for (NSString *href in @[@"https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=30#reply",
+                             @"https://m.bilibili.com/video/av123",
+                             @"https://www.bilibili.com/bangumi/play/ep321",
+                             @"https://www.bilibili.com/bangumi/play/ss456/"]) {
+        NSURL *url = [NSURL URLWithString:href];
+        XCTAssertTrue([tab handleBilibiliVideoSelection:url]);
+        XCTAssertEqualObjects(tab.retriedRequest.URL, url);
+        tab.retriedRequest = nil;
+    }
+    for (NSString *href in @[@"https://www.bilibili.com/video/av123/other",
+                             @"https://www.bilibili.com/login",
+                             @"https://www.bilibili.com.example.org/video/av123",
+                             @"https://user@www.bilibili.com/video/av123",
+                             @"https://www.bilibili.com:8080/video/av123",
+                             @"http://www.bilibili.com/video/av123"]) {
+        XCTAssertFalse([tab handleBilibiliVideoSelection:[NSURL URLWithString:href]]);
+        XCTAssertNil(tab.retriedRequest);
+    }
+    [tab setValue:[NSURL URLWithString:@"https://example.org/"] forKey:@"pageURL"];
+    XCTAssertFalse([tab handleBilibiliVideoSelection:[NSURL URLWithString:@"https://www.bilibili.com/video/av123"]]);
+    XCTAssertNil(tab.retriedRequest);
+}
+
+- (void)testBilibiliScriptWindowRequiresRecentMainFrameSelection {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    id saved = [defaults objectForKey:@"TVBlockPopups"];
+    [self addTeardownBlock:^{
+        if (saved) [defaults setObject:saved forKey:@"TVBlockPopups"];
+        else [defaults removeObjectForKey:@"TVBlockPopups"];
+    }];
+    [defaults setBool:NO forKey:@"TVBlockPopups"];
+    BrowserStartupFixture *tab = [[BrowserStartupFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    NSURL *page = [NSURL URLWithString:@"https://www.bilibili.com/"];
+    [tab setValue:page forKey:@"pageURL"];
+    BrowserWindowActionFixture *action = [[BrowserWindowActionFixture alloc] init];
+    action.mainFrame = YES;
+    action.navigationType = -1;
+    action.request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.bilibili.com/video/av123"]];
+    tab.delegate = action;
+    void (^openWindow)(void) = ^{
+        [tab webView:nil createWebViewWithConfiguration:nil forNavigationAction:action windowFeatures:nil];
+    };
+    XCTAssertFalse([tab handleBilibiliVideoSelection:nil]);
+    openWindow();
+    XCTAssertEqualObjects(tab.retriedRequest, action.request);
+    XCTAssertEqual(action.newTabRequests, 0u);
+    tab.retriedRequest = nil;
+    openWindow();
+    XCTAssertNil(tab.retriedRequest);
+    XCTAssertEqual(action.newTabRequests, 1u);
+
+    [tab handleBilibiliVideoSelection:nil];
+    [tab setValue:@(-1) forKey:@"bilibiliWindowDeadline"];
+    openWindow();
+    XCTAssertNil(tab.retriedRequest);
+    NSURLRequest *video = action.request;
+    NSMutableURLRequest *post = [video mutableCopy];
+    post.HTTPMethod = @"POST";
+    action.request = post;
+    [tab handleBilibiliVideoSelection:nil];
+    openWindow();
+    XCTAssertNil(tab.retriedRequest);
+    action.request = video;
+    action.mainFrame = NO;
+    [tab handleBilibiliVideoSelection:nil];
+    openWindow();
+    XCTAssertNil(tab.retriedRequest);
+    action.mainFrame = YES;
+    [tab handleBilibiliVideoSelection:nil];
+    [tab webView:nil didStartProvisionalNavigation:nil];
+    [tab setValue:page forKey:@"pageURL"];
+    openWindow();
+    XCTAssertNil(tab.retriedRequest);
+    [defaults setBool:YES forKey:@"TVBlockPopups"];
+    [tab handleBilibiliVideoSelection:nil];
+    openWindow();
+    XCTAssertNil(tab.retriedRequest);
+    action.navigationType = 0; // A clicked link is still permitted.
+    [tab handleBilibiliVideoSelection:nil];
+    openWindow();
+    XCTAssertEqualObjects(tab.retriedRequest, action.request);
 }
 
 - (void)testPageIconFollowsRelativeLinksAndDynamicChanges {

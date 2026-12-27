@@ -19,6 +19,21 @@ static NSString * const kBrowserAdRuleList = @"TVBrowserAdsV2";
 static char BrowserPageURLContext;
 static char BrowserPageTitleContext;
 
+static BOOL BrowserBilibiliPage(NSURL *url) {
+    if (![url.scheme.lowercaseString isEqual:@"https"] || url.user || url.password ||
+        (url.port && url.port.integerValue != 443)) return NO;
+    return [@[@"www.bilibili.com", @"bilibili.com", @"m.bilibili.com", @"search.bilibili.com",
+              @"space.bilibili.com", @"t.bilibili.com"] containsObject:url.host.lowercaseString];
+}
+
+static BOOL BrowserBilibiliVideo(NSURL *url) {
+    if (!BrowserBilibiliPage(url) ||
+        ![@[@"www.bilibili.com", @"bilibili.com", @"m.bilibili.com"] containsObject:url.host.lowercaseString]) return NO;
+    NSString *path = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].percentEncodedPath;
+    return path.length && [path rangeOfString:@"\\A/(?:video/(?:BV[a-zA-Z0-9]{10}|av[0-9]+)|bangumi/play/(?:ep|ss)[0-9]+)/?\\z"
+                                       options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location == 0;
+}
+
 static BOOL BrowserCanRetryYouTubePage(NSURL *url, NSURLRequest *request) {
     return [request.HTTPMethod isEqual:@"GET"] && (BrowserYouTubeIsListURL(url) || BrowserYouTubeVideoID(url, NULL));
 }
@@ -737,6 +752,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nonatomic) CGFloat unscaledOverflowWidth;
 @property (nullable, nonatomic) NSURL *fittedPageURL;
 @property (nullable, nonatomic, readwrite, copy) NSURL *pageURL;
+@property (nonatomic) CFTimeInterval bilibiliWindowDeadline;
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
 @property (nonatomic, weak) id activeNavigation;
 @property (nonatomic) BrowserPageRecovery *pendingRecovery;
@@ -1420,6 +1436,18 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     [self stringByEvaluatingJavaScriptFromString:script];
 }
 
+- (BOOL)handleBilibiliVideoSelection:(NSURL *)url {
+    self.bilibiliWindowDeadline = 0;
+    if (self.embeddedPlayback || !BrowserBilibiliPage(self.pageURL)) return NO;
+    if (BrowserBilibiliVideo(url)) {
+        [self loadRequest:[NSURLRequest requestWithURL:url]];
+        return YES;
+    }
+    // Some cards call window.open from a click handler without an anchor.
+    if (!url) self.bilibiliWindowDeadline = CACurrentMediaTime() + 1;
+    return NO;
+}
+
 - (void)updateYouTubeColumns {
     if (self.embeddedPlayback || ![BrowserAdFilterHost(self.pageURL) isEqualToString:@"youtube.com"]) return;
     BOOL grid = BrowserYouTubeIsGridURL(self.pageURL);
@@ -1737,6 +1765,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)publishPageURL {
     NSURL *url = self.currentURL;
     if (!url || [url isEqual:self.pageURL]) return;
+    self.bilibiliWindowDeadline = 0;
     if (!BrowserYouTubeResumeSeconds(self.youTubeResume, url)) self.youTubeResume = nil;
     self.emptyPageCheck = nil;
     self.youTubePlayerCheck = nil;
@@ -1798,6 +1827,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     self.pendingRecovery = nil;
     self.loading = YES;
     self.pageURL = nil;
+    self.bilibiliWindowDeadline = 0;
     self.title = nil;
     self.blockedAdCount = 0;
     if ([self.delegate respondsToSelector:@selector(webViewDidStartLoad:)]) {
@@ -2223,6 +2253,21 @@ windowFeatures:(id)windowFeatures {
 
     NSURLRequest *request = [self requestFromNavigationAction:navigationAction];
     NSInteger navigationType = [self navigationTypeFromNavigationAction:navigationAction];
+
+    // Consume at most one new window from this selection. Never promote an
+    // iframe, form submission or blocked script popup to a top-level load.
+    BOOL selected = self.bilibiliWindowDeadline > CACurrentMediaTime();
+    self.bilibiliWindowDeadline = 0;
+    if (selected && BrowserBilibiliPage(self.pageURL) && BrowserBilibiliVideo(request.URL) &&
+        [request.HTTPMethod isEqual:@"GET"] && (navigationType == 0 ||
+        (navigationType == -1 && ![NSUserDefaults.standardUserDefaults boolForKey:@"TVBlockPopups"]))) {
+        id frame = BrowserObjectResultForGetter(navigationAction, @"sourceFrame");
+        SEL mainFrame = NSSelectorFromString(@"isMainFrame");
+        if ([frame respondsToSelector:mainFrame] && ((BOOL (*)(id, SEL))objc_msgSend)(frame, mainFrame)) {
+            [self loadRequest:request];
+            return nil;
+        }
+    }
 
     BOOL delegateHandlesNewTabRequests = [self.delegate respondsToSelector:@selector(webView:shouldCreateNewTabWithRequest:navigationType:)];
     BOOL handledInTab = NO;
