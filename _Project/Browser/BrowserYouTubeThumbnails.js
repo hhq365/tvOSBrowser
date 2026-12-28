@@ -12,7 +12,36 @@
     const cards = 'ytd-rich-item-renderer,ytd-video-renderer,ytd-playlist-video-renderer,ytm-video-with-context-renderer,yt-lockup-view-model';
     const waiting = new WeakMap();
     const visible = new Map();
+    const thumbnailURL = /^https:\/\/i[0-9]?\.ytimg\.com\/vi(?:_webp)?\//;
     let active = 0, idleTimer = 0, dwellTimer = 0, releaseTimer = 0;
+
+    // The signed-in home feed keeps old cards in the DOM. Let WebKit drop
+    // their decoded covers while keeping the cards, links and layout intact.
+    // Restore well before they scroll back into view, from cache if possible.
+    const parked = new WeakMap();
+    const nearby = new IntersectionObserver(entries => {
+        for (const {target: img, isIntersecting} of entries) {
+            const saved = parked.get(img);
+            if (isIntersecting) {
+                if (!saved) continue;
+                parked.delete(img);
+                if (!img.hasAttribute('src') && !img.srcset && !waiting.has(img))
+                    src.set.call(img, saved);
+                continue;
+            }
+            if (saved || !img.isConnected || !img.complete || img.srcset ||
+                !thumbnailURL.test(img.src) || !img.closest('ytd-browse[page-subtype=home] ytd-rich-item-renderer')) continue;
+            parked.set(img, img.src);
+            img.removeAttribute('src');
+        }
+    }, {rootMargin: '1800px 0px'});
+    document.addEventListener('load', ({target: img}) => {
+        if (!(img instanceof HTMLImageElement) || location.pathname !== '/' ||
+            !thumbnailURL.test(img.src) || img.srcset || img.closest('picture') ||
+            !img.closest('ytd-browse[page-subtype=home] ytd-rich-item-renderer')) return;
+        parked.delete(img);
+        nearby.observe(img);
+    }, true);
 
     function load(img, url) {
         active++;
@@ -62,7 +91,8 @@
     });
 
     function setThumbnail(url) {
-        if (typeof url === 'string' && /^https:\/\/i[0-9]?\.ytimg\.com\/vi(?:_webp)?\//.test(url)
+        parked.delete(this);
+        if (typeof url === 'string' && thumbnailURL.test(url)
             && this.isConnected && !this.hasAttribute('src') && !this.srcset
             && listPath.test(location.pathname) && this.closest(cards)) {
             waiting.set(this, url);

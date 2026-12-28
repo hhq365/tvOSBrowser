@@ -725,6 +725,66 @@
     XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 80, 1);
 }
 
+- (void)testGridOnlyAbandonsTheRowOnProcessLossDuringCommittedProcessRecovery {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [self scrollGridBeforeLoss:page];
+    BrowserScrollHistory *history = page.scrollHistory;
+    id runtime = [page valueForKey:@"runtimeWebView"];
+    void (^commitReplacement)(void) = ^{
+        id navigation = [NSObject new];
+        [page webView:runtime didStartProvisionalNavigation:navigation];
+        [page webView:runtime didCommitNavigation:navigation];
+    };
+
+    // A site reload is not an earlier process loss.
+    [history preserveListPositionForRecovery];
+    commitReplacement();
+    [page webViewWebContentProcessDidTerminate:runtime];
+    [page webView:runtime didStartProvisionalNavigation:[NSObject new]];
+    [page webViewWebContentProcessDidTerminate:runtime];
+    commitReplacement();
+    XCTAssertEqualWithAccuracy(history.sessionOffset.y, 280, 1);
+    XCTAssertTrue(history.coveringGridRecovery);
+
+    // This time WebKit committed and the restoration is in progress.
+    [page webViewWebContentProcessDidTerminate:runtime];
+    commitReplacement();
+    XCTAssertEqualWithAccuracy(history.sessionOffset.y, 0, 1);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 0, 1);
+
+    // Taking control starts a new visit to the row, with a fresh recovery.
+    [history beginUserInteraction];
+    page.scrollView.contentOffset = CGPointMake(0, 160);
+    [page webViewWebContentProcessDidTerminate:runtime];
+    commitReplacement();
+    XCTAssertEqualWithAccuracy(history.sessionOffset.y, 160, 1);
+}
+
+- (void)testLoadingGridRevealsAPaintedCoverBeforeNavigationFinishes {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [self scrollGridBeforeLoss:page];
+    id runtime = [page valueForKey:@"runtimeWebView"], navigation = [NSObject new];
+    [page webViewWebContentProcessDidTerminate:runtime];
+    [page webView:runtime didStartProvisionalNavigation:navigation];
+    [page webView:runtime didCommitNavigation:navigation];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const cover=new Image();cover.style.cssText='display:block;width:100%;height:180px;opacity:0';"
+         "grid.children[6].firstChild.prepend(cover);"
+         "cover.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"180\"><rect width=\"320\" height=\"180\" fill=\"blue\"/></svg>')"];
+    // Wait beyond the usual title-only grace period. A hidden, decoded
+    // thumbnail must not reveal the document while it is still loading.
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.7]];
+    XCTAssertTrue(page.scrollHistory.coveringGridRecovery);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"cover.naturalWidth>1"], @"1");
+    [page stringByEvaluatingJavaScriptFromString:@"cover.style.opacity=1"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"showingListSnapshot == NO"]
+             evaluatedWithObject:page.scrollHistory handler:nil];
+    [self waitForExpectationsWithTimeout:2 handler:nil];
+    XCTAssertTrue(page.isLoading);
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 280, 1);
+}
+
 - (void)testStoppingAnOrdinaryNavigationCanRestoreThePreviousPage {
     BrowserWebView *page = [self listFixture];
     NSURL *previous = page.pageURL;
@@ -753,8 +813,20 @@
     // A second loss must not restart the eight-second timeout.
     [page webViewWebContentProcessDidTerminate:runtime];
     [page webView:runtime didStartProvisionalNavigation:stalled];
+    NSPredicate *progress = [NSPredicate predicateWithBlock:^BOOL(BrowserWebView *view, NSDictionary *bindings) {
+        return [[view valueForKeyPath:@"gridRecovery.progress"] isAnimating];
+    }];
+    [self expectationForPredicate:progress evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    UIActivityIndicatorView *indicator = [page valueForKeyPath:@"gridRecovery.progress"];
+    XCTAssertFalse(indicator.userInteractionEnabled);
+    XCTAssertEqual(indicator.superview, page);
     [self expectationForPredicate:[NSPredicate predicateWithFormat:@"requests == 1"] evaluatedWithObject:page handler:nil];
     [self waitForExpectationsWithTimeout:7 handler:nil];
+    XCTAssertNil(indicator.superview);
+    [self expectationForPredicate:progress evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:2 handler:nil];
+    indicator = [page valueForKeyPath:@"gridRecovery.progress"];
     XCTAssertFalse(page.scrollHistory.showingListSnapshot);
     XCTAssertFalse(page.scrollHistory.awaitingListDocument);
     XCTAssertFalse(page.waitingForListRecovery);
@@ -771,6 +843,7 @@
     [self expectationForPredicate:[NSPredicate predicateWithFormat:@"loadError != nil"] evaluatedWithObject:self handler:nil];
     [self waitForExpectationsWithTimeout:10 handler:nil];
     XCTAssertEqualObjects(self.loadError.domain, BrowserContentProcessErrorDomain);
+    XCTAssertNil(indicator.superview);
     XCTAssertFalse(page.isLoading);
     XCTAssertFalse(page.waitingForListRecovery);
     XCTAssertEqual(page.requests, 1u);

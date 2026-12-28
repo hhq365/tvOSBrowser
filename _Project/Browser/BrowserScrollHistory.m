@@ -29,6 +29,7 @@ static char BrowserListOffsetContext;
     CGFloat _gridFrameY;
     CFTimeInterval _lastFrameTime;
     BOOL _coveringGridRecovery;
+    BOOL _recoveringLostGrid;
     BrowserHistoryPosition *_restoringPosition;
     NSObject *_restoreToken;
     BOOL _interruptedBeforeCommit;
@@ -201,20 +202,26 @@ static char BrowserListOffsetContext;
     // A placeholder grid can already be tall enough to reach the saved
     // offset. Only probe while covering a recovery, never during a swipe.
     __weak typeof(self) weakSelf = self;
-    // Give visible covers a moment to replace the title-only grid. Never
-    // hold the old frame indefinitely if an image server is unavailable.
+    // A slow subresource can delay didFinish after the grid has painted.
+    // Until then require a visible cover or dialog, not just a title.
+    BOOL loadingGrid = _grid && _page.isLoading;
     NSString *script = [NSString stringWithFormat:
-        @"(()=>{const waitForCover=%d;for(const card of document.querySelectorAll('" BROWSER_YOUTUBE_CARD_SELECTOR ",yt-lockup-view-model,[role=dialog]')){"
-            "const r=card.getBoundingClientRect();"
-            "if(!r.width || !r.height || r.bottom<=0 || r.top>=innerHeight || r.right<=0 || r.left>=innerWidth)continue;"
+        @"(()=>{const loading=%d,waitForCover=%d;"
+         "const visible=el=>{const r=el.getBoundingClientRect();"
+            "if(!r.width || !r.height || r.bottom<=0 || r.top>=innerHeight || r.right<=0 || r.left>=innerWidth)return false;"
+            "if(!loading)return true;"
+            "if(el.checkVisibility)return el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});"
+            "const style=getComputedStyle(el);return style.visibility==='visible' && style.opacity!=='0'};"
+         "for(const card of document.querySelectorAll('" BROWSER_YOUTUBE_CARD_SELECTOR ",yt-lockup-view-model,[role=dialog]')){"
+            "if(!visible(card))continue;"
             "if(card.matches('[role=dialog]'))return true;"
             "if(waitForCover){"
                 "const cover=card.querySelector('yt-thumbnail-view-model img,ytd-thumbnail img,#thumbnail img,a[href*=\"/watch\"] img');"
-                "if(cover?.naturalWidth>1 && cover.clientWidth>=r.width/2)return true;"
+                "if(cover?.naturalWidth>1 && cover.clientWidth>=card.getBoundingClientRect().width/2 && (!loading || visible(cover)))return true;"
                 "continue;"
             "}"
             "if(card.innerText?.trim() || card.querySelector('img')?.naturalWidth)return true;"
-         "}return false})()", _grid && _stableSamples < 5];
+         "}return false})()", loadingGrid, _grid && (loadingGrid || _stableSamples < 5)];
     [_page evaluateJavaScript:script
         completion:^(id visible) {
             BrowserScrollHistory *history = weakSelf;
@@ -267,7 +274,7 @@ static char BrowserListOffsetContext;
     _coveringGridRecovery = _grid;
     // Bound the lifetime of this frame, including backoff before commit.
     // A retry that reuses it must not reset the clock.
-    [self expireSnapshotAfter:_grid ? 6 : 3];
+    [self expireSnapshotAfter:_grid ? BrowserGridSnapshotLifetime : 3];
     if (!_grid) return;
     // Long retries should remain distinguishable from a frozen page.
     __weak UIView *frame = snapshot;
@@ -294,14 +301,21 @@ static char BrowserListOffsetContext;
 }
 
 - (void)preserveListPositionForRecovery {
+    [self preserveListPositionForRecoveryFromProcessLoss:NO];
+}
+
+- (void)preserveListPositionForRecoveryFromProcessLoss:(BOOL)processLoss {
     if (!_listURL || _recoveryPosition) return;
+    // If chasing the saved row loses a second WebContent process after
+    // commit, don't fetch the same batches yet again. Precommit retries
+    // still share their original pending position and deadline.
+    BOOL fromTop = processLoss && _grid && _recoveringLostGrid && _restoringPosition;
+    _recoveringLostGrid = processLoss && _grid;
     [self keepVisibleList];
     _grid = NO;
     [self resetGridLimit];
-    // A second failure while rebuilding a long grid must not replace the
-    // original target with the end of a partially loaded batch.
     _recoveryURL = _listURL;
-    _recoveryPosition = _restoringPosition;
+    _recoveryPosition = fromTop ? [BrowserHistoryPosition new] : _restoringPosition;
     if (!_recoveryPosition) {
         _recoveryPosition = [BrowserHistoryPosition new];
         _recoveryPosition.offset = _listOffset;
@@ -332,6 +346,7 @@ static char BrowserListOffsetContext;
 }
 
 - (void)cancelRestoration {
+    _recoveringLostGrid = NO;
     if (_listSnapshot) [self dismissListSnapshot];
     // During a slow navigation the user can move the pointer before the new
     // history item is available. Don't move it back when the page arrives.
@@ -416,6 +431,7 @@ static char BrowserListOffsetContext;
 }
 
 - (void)startRestoringPosition:(BrowserHistoryPosition *)position recovery:(BOOL)recovery {
+    if (!recovery) _recoveringLostGrid = NO;
     _restoringPosition = position;
     if (position.cursorOrigin && self.cursorView) {
         CGRect frame = self.cursorView.frame;
@@ -503,7 +519,8 @@ static char BrowserListOffsetContext;
     if (moved) [scroll setContentOffset:next animated:NO];
 
     BOOL reached = next.y >= target.y - 1 && next.x >= target.x - 1;
-    if (!moved && reached && (!position.videoID || (found && stableLayout)) && !_page.isLoading) {
+    BOOL canCheckGrid = _grid && stableLayout && _listSnapshot.alpha > 0;
+    if (!moved && reached && (!position.videoID || (found && stableLayout)) && (!_page.isLoading || canCheckGrid)) {
         _stableSamples++;
         if (stableLayout && _listSnapshot.alpha > 0) [self checkVisibleListContent:token];
         if (!_listSnapshot && _stableSamples >= (found ? 6 : 3)) {

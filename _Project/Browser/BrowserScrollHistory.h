@@ -4,6 +4,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// The grid's loading indicator takes over when the retained frame expires.
+static const NSTimeInterval BrowserGridSnapshotLifetime = 6;
+
 // One history per browsing web view. Playback embeds have no history to restore.
 @interface BrowserScrollHistory : NSObject
 
@@ -21,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (CGFloat)limitScrollY:(CGFloat)y;
 - (BOOL)reachedGridEndAtY:(CGFloat)y;
 - (void)preserveListPositionForRecovery;
+- (void)preserveListPositionForRecoveryFromProcessLoss:(BOOL)processLoss;
 - (void)dismissListSnapshot;
 - (void)navigationStarted;
 - (void)didNavigateToItem:(nullable id)item;
