@@ -28,6 +28,36 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
     return source;
 }
 
++ (NSString *)clickScript {
+    // Dispatch to the hit child and let events bubble to the control. HTMLElement.click()
+    // loses the pointer position, which matters for images, canvases and sliders.
+    return
+        @"if (window[Symbol.for('com.hhq365.tvbro.bilibili')]?.(resolvedElement,x,y,true)) return true;"
+         "let target = editableElement || resolvedElement;"
+         "if (!target || target.closest(':disabled')) return false;"
+         // A remote step can span the entire Video.js seek bar.
+         "if (target.matches('.video-js .vjs-progress-control')) {"
+             "target = target.querySelector('.vjs-progress-holder') || target;"
+         "}"
+         "const view = target.ownerDocument.defaultView;"
+         "const control = editableElement || interactiveElement || target;"
+         "try { control.focus?.({preventScroll:true}); } catch (error) {}"
+         "function send(type, buttons, EventClass) {"
+             "if (!EventClass) return;"
+             "target.dispatchEvent(new EventClass(type, {"
+                 "bubbles:true, cancelable:true, composed:true, view, detail:1,"
+                 "clientX:hitX, clientY:hitY, screenX:x, screenY:y,"
+                 "button:0, buttons, pointerType:'mouse', pointerId:1, isPrimary:true"
+             "}));"
+         "}"
+         "send('pointerdown',1,view.PointerEvent);"
+         "send('mousedown',1,view.MouseEvent);"
+         "send('pointerup',0,view.PointerEvent);"
+         "send('mouseup',0,view.MouseEvent);"
+         "send('click',0,view.MouseEvent);"
+         "return true;";
+}
+
 - (CGPoint)DOMPointForCursorOrigin:(CGPoint)cursorOrigin
                             inView:(UIView *)containerView
                            webView:(BrowserWebView *)webView {
@@ -158,7 +188,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
              "const player = resolvedElement?.closest('.dplayer,.video-js');"
              "const adapter = player ? tvBroPagePlayer(player) : tvBroVideoJS10(resolvedElement);"
              "if (adapter) {"
-                 "adapter.show(x,y);"
+                 "adapter.show(hitX,hitY);"
                  "interactiveElement = closestMatch(resolveElement(document,x,y),interactiveSelector);"
              "}"
              "return !!interactiveElement;", BrowserDOMInteractionService.pagePlayerScript];

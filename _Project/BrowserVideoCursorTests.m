@@ -111,7 +111,7 @@
     [self swipeBy:CGPointMake(1800, 1200)];
     UIView *pointer = _root.subviews.lastObject;
     XCTAssertFalse(pointer.hidden);
-    XCTAssertTrue(CGRectContainsPoint(_root.bounds, pointer.frame.origin));
+    XCTAssertTrue(CGRectContainsRect(_root.bounds, pointer.frame));
     XCTAssertTrue(_input.cursorView.hidden);
     XCTAssertTrue(CGRectEqualToRect(pageCursor, _input.cursorView.frame));
     XCTAssertTrue(CGPointEqualToPoint(_page.contentOffset, CGPointZero));
@@ -119,8 +119,25 @@
     [self press:UIPressTypeSelect];
     [self press:UIPressTypeRightArrow];
     [self press:UIPressTypePlayPause];
-    XCTAssertEqualObjects(_actions, (@[[NSValue valueWithCGPoint:pointer.frame.origin],
+    XCTAssertEqualObjects(_actions, (@[[NSValue valueWithCGPoint:CGPointMake(1919, 1079)],
                                       @(UIPressTypeRightArrow), @(UIPressTypePlayPause)]));
+}
+
+- (void)testBottomControlsKeepTheArrowVisibleAndClickAtItsTip {
+    [self swipeBy:CGPointMake(-940, 525)];
+    UIView *pointer = _root.subviews.lastObject;
+    XCTAssertTrue(CGRectContainsRect(_root.bounds, pointer.frame));
+    XCTAssertLessThan(CGRectGetMinY(pointer.frame), 1065);
+    [self press:UIPressTypeSelect];
+    [self swipeBy:CGPointMake(1880, 0)];
+    XCTAssertTrue(CGRectContainsRect(_root.bounds, pointer.frame));
+    [self press:UIPressTypeSelect];
+    [self swipeBy:CGPointMake(-940, -525)];
+    [self press:UIPressTypeSelect];
+    XCTAssertEqualObjects(_actions, (@[[NSValue valueWithCGPoint:CGPointMake(20, 1065)],
+                                      [NSValue valueWithCGPoint:CGPointMake(1900, 1065)],
+                                      [NSValue valueWithCGPoint:CGPointMake(960, 540)]]));
+    XCTAssertTrue(CGPointEqualToPoint(_page.contentOffset, CGPointZero));
 }
 
 - (void)testMenuPinsPointerAndLateReplyCannotHideANewSwipe {

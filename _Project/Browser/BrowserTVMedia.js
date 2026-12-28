@@ -3,6 +3,22 @@
 function tvBroMedia(command, id, hit, x) {
     // Browser fullscreen can leave tvOS in fullscreen state without showing
     // a fullscreen player. Only intercept controls belonging to this media.
+    const fullscreenButton = '.dplayer button.dplayer-full-icon, .dplayer button.dplayer-full-in-icon, .video-js .vjs-fullscreen-control';
+    if (command === 'playerClick') {
+        // The site may have replaced the player between the swipe and Select.
+        const active = window[Symbol.for('com.hhq365.tvbro.video')]?.presentation;
+        if (!active) return 'exit';
+        if (!hit || hit.closest(':disabled,[aria-disabled="true"]')) return 'ignore';
+        const root = hit.closest('.dplayer,.video-js');
+        const modern = root ? null : tvBroVideoJS10(hit);
+        if ((root || modern?.root) !== active.player) return 'ignore';
+        if (hit.closest(fullscreenButton) || modern?.control?.matches('media-fullscreen-button,button.media-fullscreen-button')) return 'exit';
+        if (modern?.control?.matches('media-time-slider,.media-time-slider')) {
+            tvBroSeekVideoJS10(modern, x);
+            return 'ignore';
+        }
+        return 'click';
+    }
     let controlVideo;
     if (command === 'selectControl') {
         const youtube = hit?.closest('.ytp-fullscreen-button')?.closest('#movie_player.html5-video-player');
@@ -11,7 +27,7 @@ function tvBroMedia(command, id, hit, x) {
             controlVideo = youtube.querySelector('video');
             if (!controlVideo) return '0';
         } else if (hit?.closest('.dplayer,.video-js')) {
-            const button = hit?.closest('.dplayer button.dplayer-full-icon, .dplayer button.dplayer-full-in-icon, .video-js .vjs-fullscreen-control');
+            const button = hit.closest(fullscreenButton);
             if (!button || button.disabled || button.matches('[aria-disabled="true"]')) return '0';
             const player = button.closest('.dplayer,.video-js');
             controlVideo = player.matches('.video-js') ? player.querySelector('video.vjs-tech') :
@@ -185,8 +201,9 @@ function tvBroMedia(command, id, hit, x) {
         // Cancel asynchronous fallback on Back, removal, tab navigation or a
         // second Up. Observe the ancestor chain, not every change on the page.
         const modern = tvBroVideoJS10(video);
-        const player = modern?.root || playerFor(video);
         const root = video.closest('.dplayer,.video-js');
+        const player = modern?.root || root || playerFor(video);
+        session.player = player;
         const layers = [];
         const observer = new MutationObserver(() => {
             if (!player.contains(video) || layers.some(({target}) => !target.isConnected)) close();
@@ -230,6 +247,8 @@ function tvBroMedia(command, id, hit, x) {
         }
         if (inPage || root) {
             expand();
+            // A CSS-expanded player (e.g. inside a frame) still owns its controls.
+            if (root) session.show = tvBroPagePlayer(root)?.show;
             return;
         }
         const doc = video.ownerDocument;
