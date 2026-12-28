@@ -80,14 +80,24 @@ static char BrowserListOffsetContext;
     if (!CGPointEqualToPoint(offset, _listOffset)) [_page cancelYouTubePreview];
     if (offset.y > 0) {
         _listOffset = offset;
+        // A frame a full screen away can no longer cover this position.
+        if (_gridFrame && fabs(_gridFrameY - offset.y) >= CGRectGetHeight(_page.bounds)) _gridFrame = nil;
     } else if (_listOffset.y > 0) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIScrollView *scroll = self->_scroll;
             if (scroll.contentOffset.y <= 0 && scroll.contentSize.height > CGRectGetHeight(scroll.bounds)) {
                 self->_listOffset = CGPointZero;
+                self->_gridFrame = nil;
             }
         });
     }
+}
+
+- (void)releaseListCaches {
+    // Leave any visible recovery overlay and the current scroll position alone.
+    _gridFrame = nil;
+    _lastFrameTime = CACurrentMediaTime(); // Throttle pending capture callbacks too.
+    [_page cancelYouTubePreview];
 }
 
 - (void)resetGridLimit {

@@ -891,8 +891,13 @@
     [self waitForExpectationsWithTimeout:3 handler:nil];
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
         @"avatar.src.endsWith('/avatar.jpg') && other.src===url && account.src===icon && row.offsetTop===8500"], @"1");
+    // Changing the cover without moving its row must release the new image too.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const updated=url+'?v=2';cover.src=updated;cover.dispatchEvent(new Event('load'))"];
+    [self expectationForPredicate:test evaluatedWithObject:@"!cover.src" handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
     [page stringByEvaluatingJavaScriptFromString:@"reused.src='/new.jpg';row.style.top='20px'"];
-    [self expectationForPredicate:test evaluatedWithObject:@"cover.src===url && channel.src===icon" handler:nil];
+    [self expectationForPredicate:test evaluatedWithObject:@"cover.src===updated && channel.src===icon" handler:nil];
     [self waitForExpectationsWithTimeout:3 handler:nil];
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
         @"reused.src.endsWith('/new.jpg') && cover.isConnected"], @"1");
@@ -2889,6 +2894,15 @@
     XCTAssertFalse(tab.waitingForListRecovery);
     XCTAssertFalse(tab.scrollHistory.showingListSnapshot);
     XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:@"window.listMarker"], @"unchanged");
+}
+
+- (void)testYouTubeHomeMemoryWarningClosesPreviewAndKeepsList {
+    BrowserWebView *tab = [self hoverFixture];
+    [tab stringByEvaluatingJavaScriptFromString:@"window.listMarker='unchanged'"];
+    BrowserWebView *preview = [self waitForPreviewInTab:tab];
+    [tab.scrollHistory releaseListCaches];
+    XCTAssertNil(preview.superview);
+    [self assertListStillActive:tab];
 }
 
 - (void)testYouTubePreviewFailureAndProcessLossOnlyRemoveThatPreview {

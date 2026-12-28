@@ -167,7 +167,7 @@
                 card.setAttribute('data-tvbro-parked', '');
             }
         }
-    }, {rootMargin: '2400px 0px'});
+    }, {rootMargin: '1500px 0px'});
 
     function watchCard(card) {
         if (card.localName === 'ytd-rich-item-renderer') rows?.observe(card);

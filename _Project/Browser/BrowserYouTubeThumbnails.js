@@ -40,10 +40,13 @@
             parked.set(img, img.src);
             img.removeAttribute('src');
         }
-    }, {rootMargin: '1800px 0px'});
+    }, {rootMargin: '1000px 0px'});
     document.addEventListener('load', ({target: img}) => {
         if (!(img instanceof HTMLImageElement) || location.pathname !== '/' || !homeImage(img)) return;
         parked.delete(img);
+        // A recycled image can finish loading another URL while still offscreen.
+        // Observe it afresh even when its intersection has never changed.
+        nearby.unobserve(img);
         nearby.observe(img);
     }, true);
 
