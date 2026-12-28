@@ -60,6 +60,29 @@
     return YES;
 }
 
+- (void)checkPlayerMenuInWebView:(BrowserWebView *)webView completion:(void (^)(BOOL))completion {
+    if (webView.youTubePlayer) {
+        [webView.youTubePlayer checkSettingsVisible:completion];
+        return;
+    }
+    // Video.js keeps a clicked menu open even when the mouse stops moving.
+    [webView evaluateJavaScript:
+        @"!!window[Symbol.for('com.hhq365.tvbro.video')]?.presentation?.player"
+         "?.querySelector('.vjs-menu.vjs-lock-showing .vjs-menu-item')?.getClientRects().length"
+        completion:^(id value) { completion([value isEqual:@YES]); }];
+}
+
+- (BOOL)selectFullScreenPlayerAtPoint:(CGPoint)point inWebView:(BrowserWebView *)webView
+                       usingDOMService:(BrowserDOMInteractionService *)dom {
+    // Hit-test and dispatch in one evaluation, without opening a link or
+    // launching another player through normal page selection.
+    NSString *body = [NSString stringWithFormat:
+        @"const action=(%@)('playerClick',0,resolvedElement,x);"
+         "if(action!=='click')return action;%@", self.mediaScript, BrowserDOMInteractionService.clickScript];
+    NSString *result = [dom evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:body];
+    return ![result isEqualToString:@"exit"];
+}
+
 - (void)exitFullscreenInWebView:(BrowserWebView *)webView {
     if (webView.youTubePlayer) {
         webView.youTubePlayer.fullScreen = NO;

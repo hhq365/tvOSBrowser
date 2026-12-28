@@ -58,6 +58,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 @property (nonatomic) UIImageView *preview;
 @property (nonatomic) NSInteger previewIndex;
 @property (nonatomic, weak) BrowserWebView *videoWebView;
+@property (nonatomic) BOOL webPlayerControls;
 @property (nonatomic, weak) UILabel *videoHint;
 @property (nonatomic) BOOL didOpenInitialTab;
 @property (nonatomic) BOOL scrollViewAllowBounces;
@@ -926,7 +927,8 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (BOOL)browserRemoteInputControllerSupportsVideoCursor {
-    return self.videoWebView == self.webview && self.videoWebView.youTubePlayer.isFullScreen &&
+    BrowserWebView *page = self.videoWebView;
+    return page && page == self.webview && (page.youTubePlayer ? page.youTubePlayer.isFullScreen : self.webPlayerControls) &&
         !self.topBarFocusActive && !self.presentedViewController && !self.tabOverviewController.visible;
 }
 
@@ -935,14 +937,20 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
         completion(NO);
         return;
     }
-    [self.videoWebView.youTubePlayer checkSettingsVisible:completion];
+    [self.media checkPlayerMenuInWebView:self.videoWebView completion:completion];
 }
 
 - (void)browserRemoteInputControllerSelectVideoAtPoint:(CGPoint)point {
     BrowserWebView *page = self.videoWebView;
     BrowserYouTubePlayerView *player = page.youTubePlayer;
-    [player selectAtPoint:[self.view convertPoint:point toView:page]];
-    if (self.videoWebView == page && page.youTubePlayer == player && !player.isFullScreen) {
+    if (player) {
+        [player selectAtPoint:[self.view convertPoint:point toView:page]];
+        if (player.isFullScreen) return;
+    } else {
+        CGPoint domPoint = [self.domInteractionService DOMPointForCursorOrigin:point inView:self.view webView:page];
+        if ([self.media selectFullScreenPlayerAtPoint:domPoint inWebView:page usingDOMService:self.domInteractionService]) return;
+    }
+    if (self.videoWebView == page && page.youTubePlayer == player) {
         [self exitVideoMode];
         [self.remoteInputController refreshInteractionState];
     }
@@ -985,6 +993,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     [self.remoteInputController hideVideoCursor];
     BrowserWebView *webView = self.videoWebView;
     self.videoWebView = nil;
+    self.webPlayerControls = NO;
     [self.videoHint removeFromSuperview];
     if (webView) [self.media exitFullscreenInWebView:webView];
 }
@@ -992,8 +1001,10 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 - (void)enterVideoMode {
     [self deactivateTopBarFocusMode];
     self.videoWebView = self.webview;
+    // Query WebKit at mode changes, never for each remote touch.
+    self.webPlayerControls = !self.videoWebView.youTubePlayer && [self.media usesPlayerControlsInWebView:self.videoWebView];
     [self.remoteInputController refreshInteractionState];
-    if ([self.media usesPlayerControlsInWebView:self.videoWebView]) return;
+    if (self.videoWebView.youTubePlayer || self.webPlayerControls) return;
     UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(140, CGRectGetHeight(self.view.bounds) - 165, CGRectGetWidth(self.view.bounds) - 280, 78)];
     hint.backgroundColor = [UIColor colorWithWhite:0.09 alpha:0.92];
     hint.textColor = UIColor.whiteColor;
@@ -1013,8 +1024,9 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     if (![self.media controlVideoInWebView:self.webview press:type]) {
         [self exitVideoMode];
         [self.remoteInputController refreshInteractionState];
-    } else if (type == UIPressTypeUpArrow && !self.videoWebView.youTubePlayer.isFullScreen) {
-        [self.remoteInputController hideVideoCursor];
+    } else if (type == UIPressTypeUpArrow) {
+        self.webPlayerControls = !self.videoWebView.youTubePlayer && [self.media usesPlayerControlsInWebView:self.videoWebView];
+        if (![self browserRemoteInputControllerSupportsVideoCursor]) [self.remoteInputController hideVideoCursor];
     }
 }
 
@@ -1049,7 +1061,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
         completion(link && weakSelf.webview == source && [source.pageURL isEqual:url]);
     };
     if ([page.youTubePlayer hoverAtPoint:webPoint completion:finish]) return;
-    if (self.videoWebView) {
+    if (self.videoWebView && !self.webPlayerControls) {
         completion(NO);
         return;
     }
