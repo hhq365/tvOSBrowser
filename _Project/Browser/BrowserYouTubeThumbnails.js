@@ -16,8 +16,15 @@
     let active = 0, idleTimer = 0, dwellTimer = 0, releaseTimer = 0;
 
     // The signed-in home feed keeps old cards in the DOM. Let WebKit drop
-    // their decoded covers while keeping the cards, links and layout intact.
+    // decoded covers and channel icons. Leave the account avatar alone.
     // Restore well before they scroll back into view, from cache if possible.
+    const channelIcon = /^https:\/\/yt3\.(?:ggpht|googleusercontent)\.com\//;
+    function homeImage(img) {
+        if (img.srcset || img.closest('picture')) return false;
+        if (thumbnailURL.test(img.src)) return img.closest('ytd-browse[page-subtype=home] ytd-rich-item-renderer');
+        return channelIcon.test(img.src) &&
+            img.closest('ytd-browse[page-subtype=home] ytd-rich-item-renderer > yt-lockup-view-model');
+    }
     const parked = new WeakMap();
     const nearby = new IntersectionObserver(entries => {
         for (const {target: img, isIntersecting} of entries) {
@@ -29,16 +36,13 @@
                     src.set.call(img, saved);
                 continue;
             }
-            if (saved || !img.isConnected || !img.complete || img.srcset ||
-                !thumbnailURL.test(img.src) || !img.closest('ytd-browse[page-subtype=home] ytd-rich-item-renderer')) continue;
+            if (saved || !img.isConnected || !img.complete || !homeImage(img)) continue;
             parked.set(img, img.src);
             img.removeAttribute('src');
         }
     }, {rootMargin: '1800px 0px'});
     document.addEventListener('load', ({target: img}) => {
-        if (!(img instanceof HTMLImageElement) || location.pathname !== '/' ||
-            !thumbnailURL.test(img.src) || img.srcset || img.closest('picture') ||
-            !img.closest('ytd-browse[page-subtype=home] ytd-rich-item-renderer')) return;
+        if (!(img instanceof HTMLImageElement) || location.pathname !== '/' || !homeImage(img)) return;
         parked.delete(img);
         nearby.observe(img);
     }, true);

@@ -829,28 +829,70 @@
          "dispatchEvent(new Event('yt-navigate-finish'));setter()===original"], @"1");
 }
 
+- (void)testYouTubeHomeRestoresDistantVideoCardsWithoutMovingLaterRows {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:@"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+          "<style>body{margin:0}ytd-browse,ytd-rich-grid-renderer,ytd-rich-item-renderer,"
+          "ytd-rich-section-renderer,yt-lockup-view-model,a{display:block}a{height:160.5px}"
+          "#contents.narrow{width:600px}#contents.narrow a{height:178.25px}</style>"
+          "<ytd-browse page-subtype=home><ytd-rich-grid-renderer><div id=contents>"
+          "<ytd-rich-item-renderer><yt-lockup-view-model><a href='/watch?v=d1cjv4So_Ys'>Video</a>"
+          "</yt-lockup-view-model></ytd-rich-item-renderer>"
+          "<ytd-rich-section-renderer><a href='/feed/subscriptions'>Shelf</a></ytd-rich-section-renderer>"
+          "</div></ytd-rich-grid-renderer></ytd-browse>" inView:page url:@"https://www.youtube.com/"];
+    // The link alone determines the card height. A collapsed row would shift every later video.
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const feed=document.getElementById('contents'),[first,shelf]=feed.children;"
+         "feed.insertAdjacentHTML('beforeend',first.outerHTML.repeat(80));"
+         "const added=feed.children[2],later=feed.children[45],topBefore=later.offsetTop;"
+         "const rendered=card=>!!card.querySelector('a')?.getClientRects().length;"
+         "const intact=h=>first.getBoundingClientRect().height===h && added.getBoundingClientRect().height===h && "
+             "first.nextElementSibling===shelf && shelf.nextElementSibling===added && rendered(shelf);"
+         "rendered(first) && rendered(added) && intact(160.5)"], @"1");
+    NSPredicate *ready = [NSPredicate predicateWithBlock:^BOOL(NSString *script, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:script] isEqual:@"1"];
+    }];
+    [page stringByEvaluatingJavaScriptFromString:@"scrollTo(0,topBefore)"];
+    [self expectationForPredicate:ready evaluatedWithObject:
+        @"scrollY>6000 && !rendered(first) && !rendered(added) && rendered(later)" handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"intact(160.5) && later.offsetTop===topBefore"], @"1");
+    // Changing the guide width must invalidate heights measured at the old card width.
+    [page stringByEvaluatingJavaScriptFromString:@"feed.classList.add('narrow')"];
+    [self expectationForPredicate:ready evaluatedWithObject:@"!rendered(first) && !rendered(added) && intact(178.25)" handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    [page stringByEvaluatingJavaScriptFromString:@"scrollTo(0,0)"];
+    [self expectationForPredicate:ready evaluatedWithObject:
+        @"!scrollY && rendered(first) && rendered(added) && !rendered(later) && rendered(feed.lastElementChild)" handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"intact(178.25) && first.querySelector('a').getAttribute('href')==='/watch?v=d1cjv4So_Ys'"], @"1");
+}
+
 - (void)testYouTubeHomeReleasesDistantCoversAndRestoresOnlyUnchangedCards {
     BrowserWebView *page = [self webViewForPlayback:NO];
     [self loadHTML:@"<meta name=viewport content='width=device-width,initial-scale=1'>"
           "<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">"
           "<style>img{width:320px;height:180px}section{position:absolute;top:8500px}</style>"
           "<ytd-browse page-subtype=home><section><ytd-rich-item-renderer><img><img><img></ytd-rich-item-renderer>"
+          "<img><ytd-rich-item-renderer><yt-lockup-view-model><img></yt-lockup-view-model></ytd-rich-item-renderer>"
           "<img></section></ytd-browse>" inView:page url:@"https://www.youtube.com/"];
     // Simulate completed thumbnail requests without sending traffic to YouTube.
     [page stringByEvaluatingJavaScriptFromString:
-        @"const [cover,reused,avatar,other]=document.images, row=document.querySelector('section');"
+        @"const [cover,reused,avatar,other,channel,account]=document.images, row=document.querySelector('section');"
          "const url='https://i.ytimg.com/vi/d1cjv4So_Ys/hq720.jpg';"
-         "for(const img of document.images){img.src=img===avatar?'/avatar.jpg':url;"
+         "const icon='https://yt3.ggpht.com/example';"
+         "for(const img of document.images){img.src=(img===account||img===channel)?icon:img===avatar?'/avatar.jpg':url;"
             "img.dispatchEvent(new Event('load'))}"];
     NSPredicate *test = [NSPredicate predicateWithBlock:^BOOL(NSString *script, NSDictionary *bindings) {
         return [[page stringByEvaluatingJavaScriptFromString:script] isEqual:@"1"];
     }];
-    [self expectationForPredicate:test evaluatedWithObject:@"!cover.src && !reused.src" handler:nil];
+    [self expectationForPredicate:test evaluatedWithObject:@"!cover.src && !reused.src && !channel.src" handler:nil];
     [self waitForExpectationsWithTimeout:3 handler:nil];
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
-        @"avatar.src.endsWith('/avatar.jpg') && other.src===url && row.offsetTop===8500"], @"1");
+        @"avatar.src.endsWith('/avatar.jpg') && other.src===url && account.src===icon && row.offsetTop===8500"], @"1");
     [page stringByEvaluatingJavaScriptFromString:@"reused.src='/new.jpg';row.style.top='20px'"];
-    [self expectationForPredicate:test evaluatedWithObject:@"cover.src===url" handler:nil];
+    [self expectationForPredicate:test evaluatedWithObject:@"cover.src===url && channel.src===icon" handler:nil];
     [self waitForExpectationsWithTimeout:3 handler:nil];
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
         @"reused.src.endsWith('/new.jpg') && cover.isConnected"], @"1");
