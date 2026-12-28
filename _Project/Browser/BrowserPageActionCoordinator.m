@@ -196,6 +196,15 @@ static UIColor *BrowserPageActionTextColor(void) {
     NSDictionary *link = [self.domInteractionService linkInfoAtDOMPoint:point webView:webView];
     // An opaque frame has no accessible target. Don't click through to a video below it.
     if ([link[@"frame"] boolValue]) return YES;
+    // Select opens the profile menu even when no hover preceded it. Context
+    // presses still use the avatar's original space link.
+    if ([link[@"bilibiliAvatar"] boolValue]) {
+        [webView cancelBilibiliSelection];
+        [self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point webView:webView
+            body:@"const bili=window[Symbol.for('com.hhq365.tvbro.bilibili')];"
+                  "return bili?.isAccountTrigger?.(resolvedElement) && bili(resolvedElement,x,y,true);"];
+        return YES;
+    }
     NSString *href = [link[@"href"] isKindOfClass:NSString.class] ? link[@"href"] : nil;
     NSURL *url = href.length ? [NSURL URLWithString:href] : nil;
     [webView.scrollHistory recordSelection:url cardTop:link[@"cardTop"]];
