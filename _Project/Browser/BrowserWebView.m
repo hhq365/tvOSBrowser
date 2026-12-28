@@ -736,6 +736,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 // and provisional loads until we have a usable replacement document.
 @interface BrowserGridRecovery : NSObject
 @property (nonatomic, copy) NSURLRequest *request;
+@property (nonatomic) UIActivityIndicatorView *progress;
 @property (nonatomic) BOOL fromTop;
 @property (nonatomic) BOOL expired;
 @property (nonatomic) BOOL issuingRetry;
@@ -1951,7 +1952,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
             [self.scrollHistory cancelRestoration];
             return;
         }
-        if (BrowserYouTubeIsListURL(url)) [self.scrollHistory preserveListPositionForRecovery];
+        if (BrowserYouTubeIsListURL(url)) [self.scrollHistory preserveListPositionForRecoveryFromProcessLoss:YES];
         else [self.scrollHistory cancelRestoration];
         if (BrowserYouTubeIsGridURL(url)) {
             NSLog(@"[TVBro] YouTube grid web content process terminated, recent retries: %lu",
@@ -1977,6 +1978,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     return self.pendingRecovery && BrowserYouTubeIsListURL(self.pendingRecovery.request.URL);
 }
 
+- (void)setGridRecovery:(BrowserGridRecovery *)grid {
+    [_gridRecovery.progress removeFromSuperview];
+    _gridRecovery = grid;
+}
+
 - (void)cancelGridRecovery {
     if (!self.gridRecovery) return;
     self.gridRecovery = nil;
@@ -1990,6 +1996,23 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     grid.fromTop = fromTop;
     self.gridRecovery = grid;
     __weak typeof(self) weakSelf = self;
+    // Once the old frame expires, WebKit can still be waiting for the
+    // document. Keep a lightweight loading view until commit or Stop,
+    // including during the one retry from the top.
+    NSTimeInterval delay = fromTop ? 0 : BrowserGridSnapshotLifetime;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        BrowserWebView *page = weakSelf;
+        if (page.gridRecovery != grid || page.pageURL) return;
+        UIActivityIndicatorView *progress = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+        progress.userInteractionEnabled = NO;
+        progress.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1];
+        progress.color = UIColor.whiteColor;
+        progress.frame = page.bounds;
+        progress.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        grid.progress = progress;
+        [page addSubview:progress];
+        [progress startAnimating];
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         BrowserWebView *page = weakSelf;
         if (page.gridRecovery != grid) return;

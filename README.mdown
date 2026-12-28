@@ -62,7 +62,7 @@ On YouTube video grids, select the **grid icon** between Zoom out and Block ads 
 
 Rest the pointer on a video card for a muted preview. Previews use a separate temporary session so they do not set your signed-in viewing position. The thumbnail stays visible until the preview has a video frame. If the preview fails, takes more than 12 seconds to start or stops producing frames for 6 seconds, TV Bro closes just the preview and keeps your place in the list. Move off the card and back to try again.
 
-Scrolling closes the current preview. TV Bro prioritizes visible thumbnails, including when the next batch arrives just after you stop scrolling.
+Scrolling closes the current preview. TV Bro prioritizes visible thumbnails, including when the next batch arrives just after you stop scrolling. On the YouTube home page, TV Bro releases distant thumbnails and restores them as you scroll back. The video cards stay in place.
 
 On YouTube grids, downward scrolling slows when most visible thumbnails are still loading and stops near the last available row while the next batch loads. You can scroll up immediately. Hold Down to continue as new videos appear, or swipe again after they arrive. TV Bro discards extra swipes at the boundary.
 
@@ -70,7 +70,7 @@ If the next batch times out or hits a temporary network or server error, TV Bro 
 
 If a YouTube video grid reloads while you scroll, TV Bro briefly shows the previous screen while it restores your row. A spinner appears in the upper right after two seconds. The previous screen fades out when the row is ready or six seconds after recovery began. As soon as the new page opens, swipe or move the pointer to take control. If you press **Select** while the previous screen still covers the new one, the first press reveals the new page without opening a different video.
 
-If the grid has not reopened after eight seconds, TV Bro tries once from the top. Recommendations may change. If that attempt also stalls, choose **Reload Page** to try again. Slow batches of recommendations on a working page never trigger this recovery.
+If the previous screen expires while TV Bro is still waiting for a new page, a loading indicator appears. If the grid has not reopened after eight seconds, TV Bro tries once from the top. It also returns to the top if the web process exits again while restoring your row. Recommendations may change. If the fresh request also stalls, choose **Reload Page** to try again. Slow batches of recommendations on a working page never trigger this recovery.
 
 Other YouTube lists keep the previous view for up to three seconds and retry with delays of up to 30 seconds. For page recovery, TV Bro retries only GET requests while the tab is active. Use **Stop** or navigate away to cancel.
 

@@ -829,6 +829,33 @@
          "dispatchEvent(new Event('yt-navigate-finish'));setter()===original"], @"1");
 }
 
+- (void)testYouTubeHomeReleasesDistantCoversAndRestoresOnlyUnchangedCards {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:@"<meta name=viewport content='width=device-width,initial-scale=1'>"
+          "<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">"
+          "<style>img{width:320px;height:180px}section{position:absolute;top:8500px}</style>"
+          "<ytd-browse page-subtype=home><section><ytd-rich-item-renderer><img><img><img></ytd-rich-item-renderer>"
+          "<img></section></ytd-browse>" inView:page url:@"https://www.youtube.com/"];
+    // Simulate completed thumbnail requests without sending traffic to YouTube.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const [cover,reused,avatar,other]=document.images, row=document.querySelector('section');"
+         "const url='https://i.ytimg.com/vi/d1cjv4So_Ys/hq720.jpg';"
+         "for(const img of document.images){img.src=img===avatar?'/avatar.jpg':url;"
+            "img.dispatchEvent(new Event('load'))}"];
+    NSPredicate *test = [NSPredicate predicateWithBlock:^BOOL(NSString *script, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:script] isEqual:@"1"];
+    }];
+    [self expectationForPredicate:test evaluatedWithObject:@"!cover.src && !reused.src" handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"avatar.src.endsWith('/avatar.jpg') && other.src===url && row.offsetTop===8500"], @"1");
+    [page stringByEvaluatingJavaScriptFromString:@"reused.src='/new.jpg';row.style.top='20px'"];
+    [self expectationForPredicate:test evaluatedWithObject:@"cover.src===url" handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"reused.src.endsWith('/new.jpg') && cover.isConnected"], @"1");
+}
+
 - (void)testYouTubeScrollSkipsPassingCardsButLoadsSettledThumbnails {
     BrowserWebView *tab = [self webViewForPlayback:NO];
     NSString *html = @"<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">"
