@@ -129,6 +129,7 @@
     // forward into every available cell without CSS dense placement
     // searching from row one for every card on every append.
     function placeShelves() {
+        if (!columns) return;
         let videos = 0, shelves = 0;
         for (const el of contents.children) {
             if (el.matches(video)) {
@@ -142,14 +143,77 @@
             if (el.style.getPropertyValue('--tvbro-row') !== row) el.style.setProperty('--tvbro-row', row);
         }
     }
-    const changes = new MutationObserver(placeShelves);
+
+    // Home retains hundreds of cards after a long scroll. Drop the render
+    // trees of distant rows without removing YouTube's links or event handlers.
+    // Keep their exact border-box heights, including fractional pixels.
+    function reveal(card) {
+        if (!card.hasAttribute('data-tvbro-parked')) return;
+        card.removeAttribute('data-tvbro-parked');
+        card.style.removeProperty('--tvbro-card-height');
+    }
+    // Leave new rows below the viewport alone until they approach it.
+    const approached = new WeakSet();
+    const rows = window.IntersectionObserver && new IntersectionObserver(entries => {
+        for (const {target: card, boundingClientRect: rect, isIntersecting} of entries) {
+            if (card.parentNode !== contents) continue;
+            if (isIntersecting) {
+                approached.add(card);
+                reveal(card);
+            } else if ((rect.bottom < 0 || approached.has(card)) && rect.height && rect.width &&
+                card.matches(video + ':not(:focus-within)') && contents.matches(home) &&
+                card.querySelector(':scope > yt-lockup-view-model:only-child a[href]')) {
+                card.style.setProperty('--tvbro-card-height', rect.height + 'px');
+                card.setAttribute('data-tvbro-parked', '');
+            }
+        }
+    }, {rootMargin: '2400px 0px'});
+
+    function watchCard(card) {
+        if (card.localName === 'ytd-rich-item-renderer') rows?.observe(card);
+    }
+    function resetRows() {
+        if (!rows) return;
+        rows.disconnect();
+        rows.takeRecords(); // Discard measurements from the previous layout.
+        if (!contents) return;
+        for (const card of contents.children) {
+            reveal(card);
+            watchCard(card);
+        }
+    }
+
+    // A sidebar toggle, zoom or column change can resize every old row.
+    // Appending a batch only changes height and needs no full remeasurement.
+    let width;
+    const resize = window.ResizeObserver && new ResizeObserver(([entry]) => {
+        if (entry?.target !== contents || !entry.contentRect.width) return;
+        if (width && width !== entry.contentRect.width) resetRows();
+        width = entry.contentRect.width;
+    });
+    const changes = new MutationObserver(records => {
+        for (const {addedNodes, removedNodes} of records) {
+            for (const card of removedNodes) {
+                if (card.nodeType !== 1) continue;
+                rows?.unobserve(card);
+                approached.delete(card);
+                reveal(card);
+            }
+            for (const card of addedNodes) watchCard(card);
+        }
+        placeShelves();
+    });
     function trackHome() {
-        const next = enabled && columns && location.pathname === '/' ? document.querySelector(grid + ' > #contents') : null;
+        const next = enabled && location.pathname === '/' ? document.querySelector(grid + ' > #contents') : null;
         if (next === contents) return;
         changes.disconnect();
+        resize?.disconnect();
+        width = 0;
         contents = next;
+        resetRows();
         if (contents) {
             changes.observe(contents, {childList: true});
+            resize?.observe(contents);
             placeShelves();
         }
     }
@@ -161,7 +225,10 @@
         if (batch && !batch.current()) cancelBatch();
         columns = count;
         trackHome();
-        if (changed && contents && previous === contents) placeShelves();
+        if (changed && contents && previous === contents) {
+            resetRows();
+            placeShelves();
+        }
         if (!enabled) {
             sheet.remove();
             return;
@@ -173,6 +240,9 @@
         let css = grid + ' > #contents > ' + loadingBlock + ':not(:first-child)' +
             '{max-height:8vh!important;overflow:hidden!important}' +
             grid + ' > #contents > ytd-continuation-item-renderer[data-tvbro-paused]{visibility:hidden!important}';
+        const parked = home + ' > ' + video + '[data-tvbro-parked]:not(:focus-within)';
+        css += parked + '{box-sizing:border-box!important;height:var(--tvbro-card-height)!important}' +
+            parked + ' > yt-lockup-view-model:only-child{display:none!important}';
         if (count) {
             const cards = grid + ' > #contents > ' + video;
             css += cards + ',' + grid + ' :is(' + ghost + ',' + tile + ')' +

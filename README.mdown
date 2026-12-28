@@ -62,7 +62,7 @@ On YouTube video grids, select the **grid icon** between Zoom out and Block ads 
 
 Rest the pointer on a video card for a muted preview. Previews use a separate temporary session so they do not set your signed-in viewing position. The thumbnail stays visible until the preview has a video frame. If the preview fails, takes more than 12 seconds to start or stops producing frames for 6 seconds, TV Bro closes just the preview and keeps your place in the list. Move off the card and back to try again.
 
-Scrolling closes the current preview. TV Bro prioritizes visible thumbnails, including when the next batch arrives just after you stop scrolling. On the YouTube home page, TV Bro releases distant thumbnails and restores them as you scroll back. The video cards stay in place.
+Scrolling closes the current preview. TV Bro prioritizes visible thumbnails, including when the next batch arrives just after you stop scrolling. On the YouTube home page, TV Bro releases distant thumbnails and channel icons. It stops drawing video cards that have scrolled far out of view, keeps their rows in place and restores the cards as you scroll back.
 
 On YouTube grids, downward scrolling slows when most visible thumbnails are still loading and stops near the last available row while the next batch loads. You can scroll up immediately. Hold Down to continue as new videos appear, or swipe again after they arrive. TV Bro discards extra swipes at the boundary.
 
