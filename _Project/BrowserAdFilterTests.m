@@ -164,6 +164,48 @@
     return value;
 }
 
+- (void)testBilibiliAccountMenuOpensWithoutNavigatingOrClickingLogout {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    NSString *html =
+        @"<!doctype html><div class='bili-header__bar'><div class='right-entry'><div class='right-entry__main'>"
+         "<div class='header-avatar-wrap'><div class='v-popover-wrap'><div class='header-avatar-wrap--container'>"
+         "<a class='header-entry-mini' target='_blank' href='https://space.bilibili.com/42'><span>Avatar</span></a>"
+         "</div></div></div></div></div></div>"
+         "<template><div class='v-popover'><div class='v-popover-content avatar-popover'><div class='avatar-panel-popover'>"
+         "<a href='https://space.bilibili.com/42'>Space</a><div class='logout-item'><span>退出登录</span></div>"
+         "</div></div></div></template><button style='position:fixed;top:400px'>Outside</button>"
+         "<script>const wrap=document.querySelector('.v-popover-wrap');let clicks=0;"
+         "wrap.onclick=e=>{e.preventDefault();clicks++};"
+         "wrap.onmouseenter=()=>{if(!wrap.querySelector('.v-popover'))wrap.append(document.querySelector('template').content.cloneNode(true))};"
+         "wrap.onmouseleave=()=>wrap.querySelector('.v-popover')?.remove();</script>";
+    [self loadHTML:html inView:tab url:@"https://www.bilibili.com/"];
+    NSString *result = [tab stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const handle=window[Symbol.for('com.hhq365.tvbro.bilibili')];"
+         "const move=(el,select=false)=>{const r=el.getBoundingClientRect();return handle(el,r.left+r.width/2,r.top+r.height/2,select)};"
+         "const avatar=wrap.querySelector('a'),icon=avatar.firstElementChild;"
+         "if(!handle.isAccountTrigger(avatar)||!handle.isAccountTrigger(icon)||!move(icon,true))return 'avatar';"
+         "const logout=wrap.querySelector('.logout-item span'),space=wrap.querySelector('.avatar-panel-popover a');"
+         "if(!logout||!space||handle.isAccountTrigger(logout)||handle.isAccountTrigger(space))return 'menu';"
+         "if(!move(logout)||clicks||!logout.isConnected)return 'hover logout';"
+         "if(move(logout,true)!==false||clicks||!logout.isConnected)return 'select logout';"
+         "logout.click();if(clicks!==1)return 'click logout';"
+         "if(move(space,true)!==false||clicks!==1)return 'space';"
+         "move(document.querySelector('button'));if(wrap.querySelector('.v-popover'))return 'leave';"
+         "move(icon);return wrap.querySelector('.logout-item')&&clicks===1?'ok':'hover'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testBilibiliAccountMenuLeavesLoginAndCreatorAvatarsAlone {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    [self loadHTML:@"<div class='bili-header__bar'><div class='header-avatar-unlogin-wrap'><span>登录</span></div></div>"
+                    "<a href='https://space.bilibili.com/42'><span>UP 主</span></a>"
+             inView:tab url:@"https://www.bilibili.com/video/av123"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const handle=window[Symbol.for('com.hhq365.tvbro.bilibili')];"
+         "return String([...document.querySelectorAll('span')].every(el=>!handle.isAccountTrigger(el)&&!handle(el,10,10,true)))})()"],
+        @"true");
+}
+
 - (void)testBilibiliSettingsOpensOnSelectAndKeepsPanelControlsClickable {
     BrowserWebView *tab = [self webViewForPlayback:NO];
     NSString *html =
