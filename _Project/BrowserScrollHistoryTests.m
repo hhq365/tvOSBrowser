@@ -849,6 +849,23 @@
     XCTAssertEqual(page.requests, 1u);
 }
 
+- (void)testGridMemoryWarningDropsOnlyTheSpareFrame {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    BrowserScrollHistory *history = page.scrollHistory;
+    [self scrollGridBeforeLoss:page];
+    [history limitScrollY:300];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"gridFrame != nil"] evaluatedWithObject:history handler:nil];
+    [self waitForExpectationsWithTimeout:2 handler:nil];
+    [history releaseListCaches];
+    XCTAssertNil([history valueForKey:@"gridFrame"]);
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 280, 1);
+    XCTAssertFalse(page.waitingForListRecovery);
+    [page webViewWebContentProcessDidTerminate:[page valueForKey:@"runtimeWebView"]];
+    XCTAssertTrue(history.coveringGridRecovery);
+    [history releaseListCaches];
+    XCTAssertTrue(history.coveringGridRecovery);
+}
+
 - (void)testGridRecoveryKeepsTheLastFrameAcrossSlowRetryAndTitleOnlyRows {
     BrowserWebView *page = [self gridWithPendingBatch];
     BrowserScrollHistory *history = page.scrollHistory;

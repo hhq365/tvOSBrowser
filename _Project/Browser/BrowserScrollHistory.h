@@ -21,6 +21,7 @@ static const NSTimeInterval BrowserGridSnapshotLifetime = 6;
 @property (nonatomic, readonly) CGPoint sessionOffset;
 - (void)restoreTabOffset:(CGPoint)offset;
 - (void)resetGridLimit;
+- (void)releaseListCaches;
 - (CGFloat)limitScrollY:(CGFloat)y;
 - (BOOL)reachedGridEndAtY:(CGFloat)y;
 - (void)preserveListPositionForRecovery;

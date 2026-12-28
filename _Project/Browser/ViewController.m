@@ -139,6 +139,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 - (void)didReceiveMemoryWarning {
     [super didReceiveMemoryWarning];
+    [self.webview.scrollHistory releaseListCaches];
     [self.tabCoordinator releaseInactiveTabResources];
 }
 
