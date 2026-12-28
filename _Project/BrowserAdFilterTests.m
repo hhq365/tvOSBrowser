@@ -2205,6 +2205,78 @@
     XCTAssertEqualObjects(result, @"ok");
 }
 
+- (void)checkYouTubePauseWithScript:(NSString *)script {
+    BrowserWebView *view = [self webViewForPlayback:NO];
+    [self loadHTML:@"<div id='movie_player'><video class='html5-main-video' playsinline></video></div>"
+           inView:view url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipIf([[view stringByEvaluatingJavaScriptFromString:
+        @"!!(window.MediaSource||window.ManagedMediaSource||window.WebKitMediaSource)"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSURL *url = [[NSBundle bundleForClass:BrowserWebView.class] URLForResource:@"BrowserYouTubeMediaSource" withExtension:@"js"];
+    NSString *adapter = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertNotNil(adapter);
+    // Observe the local clock at native play(), before the adapter adds its window offset.
+    NSString *fixture = [NSString stringWithFormat:
+        @"(()=>{const v=document.querySelector('video'),calls=[],fire=name=>v.dispatchEvent(new Event(name));"
+         "v.parentNode.getVideoData=()=>({video_id:'d1cjv4So_Ys'});"
+         "let clock=5.76,stopped=false,ready=4;"
+         "Object.defineProperties(HTMLMediaElement.prototype,{"
+             "src:{configurable:true,get:()=>'',set:()=>{clock=ready=0;stopped=true}},"
+             "readyState:{configurable:true,get:()=>ready},paused:{configurable:true,get:()=>stopped},"
+             "currentTime:{configurable:true,get:()=>clock,set:t=>{clock=t;calls.push('seek@'+t.toFixed(2))}},"
+             "pause:{configurable:true,value(){stopped=true}},"
+             "play:{configurable:true,value(){calls.push('play@'+clock.toFixed(2));stopped=false;return Promise.resolve()}}});"
+         "%@\n"
+         "const s=new MediaSource();v.src=URL.createObjectURL(s);s.duration=120;"
+         "s.url=URL.createObjectURL(new Blob());s.from=0;s.until=120;fire('playing');"
+         "try{%@ return 'ok'}finally{v.removeAttribute('src')}})()", adapter, script];
+    XCTAssertEqualObjects([view stringByEvaluatingJavaScriptFromString:fixture], @"ok");
+}
+
+- (void)testYouTubeResumeOnlyRepairsAResetDecoderClockBeforePlay {
+    [self checkYouTubePauseWithScript:
+        @"for(const base of [30,0]){"
+             "s.base=s.from=base;"
+             "v.pause();fire('pause');v.play();fire('playing');"
+             "if(calls.splice(0).join()!=='play@5.76')return 'unnecessary seek '+base;"
+             "v.pause();fire('pause');clock=0;v.play();fire('seeked');fire('playing');"
+             "if(calls.join()!=='seek@5.76,play@5.76')return 'reset '+base+' '+calls;"
+             "calls.length=0;"
+         "}"
+         "v.pause();fire('pause');v.currentTime=0;fire('seeked');v.play();fire('playing');"
+         "if(calls.join()!=='seek@0.00,play@0.00')return 'ignored rewind '+calls;"];
+}
+
+- (void)testYouTubeResumeRepairsHLSRewindAfterFirstPlayingEvent {
+    [self checkYouTubePauseWithScript:
+        @"let closed=0,waiting=0;"
+         "s.hls={close(){closed++}};"
+         "s.render=force=>{if(force)s.loadWindow({url:URL.createObjectURL(new Blob()),base:4,from:4,until:20})};"
+         "v.addEventListener('waiting',()=>waiting++);"
+         "v.pause();fire('pause');v.currentTime=v.currentTime;v.play();"
+         "clock=5.77;fire('playing');"
+         "if(closed||calls.join()!=='play@5.76')return 'premature recovery '+calls;"
+         "clock=0;fire('waiting');fire('timeupdate');"
+         "if(closed!==1||waiting||!stopped||v.paused||v.currentTime!==5.76)return 'lost pause point '+v.currentTime;"
+         "ready=4;fire('loadedmetadata');fire('seeked');fire('playing');"
+         "if(calls.join()!=='play@5.76,seek@1.76,play@1.76')return 'wrong window offset '+calls;"
+         "clock=2.25;fire('timeupdate');"
+         "if(v.currentTime!==6.25||v.paused)return 'no progress';"];
+}
+
+- (void)testYouTubeResumeWaitsForReplacementMetadataAndHonorsAnotherPause {
+    [self checkYouTubePauseWithScript:
+        @"for(const cancel of [false,true]){"
+             "v.pause();fire('pause');"
+             "const next=new MediaSource();v.src=URL.createObjectURL(next);next.duration=120;"
+             "next.loadWindow({url:URL.createObjectURL(new Blob()),base:0,from:0,until:120});"
+             "calls.length=0;v.play();if(calls.length)return 'before metadata '+calls;"
+             "if(cancel)v.pause();"
+             "ready=4;fire('loadedmetadata');fire('seeked');"
+             "if(cancel){if(!stopped||calls.some(c=>c.startsWith('play')))return 'cancelled '+calls}"
+             "else{if(calls.join()!=='seek@5.76,play@5.76')return 'resume '+calls;fire('playing')}"
+         "}"];
+}
+
 - (void)testYouTubeWindowChangePreservesPlayIntentUntilMetadata {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadHTML:@"<video playsinline></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];

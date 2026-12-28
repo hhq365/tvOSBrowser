@@ -684,10 +684,10 @@
     const sources = new Map(),
         attached = new WeakMap();
     const previous = new WeakMap();
-    function remember(v) {
+    function remember(v, source) {
         const id = document.querySelector('#movie_player')?.getVideoData?.()?.video_id;
         if (id && !v.ended && !v.closest('.ad-showing'))
-            previous.set(v, { id, time: v.currentTime, playing: !v.paused, when: performance.now() });
+            previous.set(v, { id, time: v.currentTime, playing: !v.paused, pausedAt: source.pausedAt, when: performance.now() });
         else previous.delete(v);
     }
     const event = (target, name) => target.dispatchEvent(new Event(name));
@@ -1220,6 +1220,32 @@
         interrupted() {
             return this.url && native.ended.get.call(this.output) && this.hasMore(this.video.currentTime);
         }
+        // A paused live HLS window can report 'playing' at the right position,
+        // then restart from its first segment on the next 'waiting' event.
+        // Keep the pause point until the native clock has actually advanced.
+        repairResume(beforePlay = false) {
+            const target = this.pausedAt, player = this.output;
+            if (target == null || !this.url || this.loading || this.holding || this.pending != null ||
+                native.seeking.get.call(player) || (!beforePlay && native.paused.get.call(player))) return false;
+            const time = this.base + native.currentTime.get.call(player);
+            if (time >= target + 0.35 || native.ended.get.call(player) ||
+                this.video.closest('.ad-showing,.ad-interrupting')) {
+                this.pausedAt = null;
+                return false;
+            }
+            if (!Number.isFinite(time) || time >= target - 0.15) return false;
+            this.pausedAt = null;
+            if (this.hls) {
+                // Even with both tracks buffered the live seekable range can
+                // be empty. Resume from the same fragments on a local MP4.
+                this.playPending = true;
+                this.stopHLS(target);
+                this.render(true);
+                return true;
+            }
+            native.currentTime.set.call(player, target - this.base);
+            return false;
+        }
         hold(time) {
             this.cancelNext();
             clearTimeout(this.timer);
@@ -1373,7 +1399,7 @@
             const v = this.video, player = this.output;
             if (this.url && !this.pendingSeek) this.holdLastFrame();
             this.playPending = !v.paused || this.playPending;
-            if (this.url) this.switching = true;
+            if (this.url || this.pending > next.base) this.switching = true;
             this.useWindow(next);
             this.loading = true;
             this.holding = false;
@@ -1437,6 +1463,7 @@
         }
         seek(t) {
             if (this.hls && !this.loading && this.url && Math.abs(t - this.video.currentTime) < 0.015) return;
+            this.pausedAt = null;
             this.clearStill?.();
             this.cancelNext();
             this.audioOnly = null;
@@ -1479,7 +1506,7 @@
     function detach(v) {
         const x = attached.get(v);
         if (!x) return;
-        remember(v);
+        remember(v, x);
         x.clearStill?.();
         if (x.hls) {
             x.hls.close();
@@ -1519,6 +1546,7 @@
         ) {
             x.pending = last.time;
             x.playPending = last.playing;
+            x.pausedAt = last.pausedAt;
         }
         x.video = v;
         x.src = val;
@@ -1546,7 +1574,7 @@
         paused: (x, v) => x.holding || x.switching ? !x.playPending :
             native.paused.get.call(v) && !(x.playing && x.interrupted()),
         ended: (x, v) => !x.holding && !x.switching && native.ended.get.call(v) && !x.hasMore(x.video.currentTime),
-        currentTime: (x, v) => x.pending ?? Math.max(x.resumeFloor ?? 0, x.base + native.currentTime.get.call(v))
+        currentTime: (x, v) => x.pending ?? Math.max(x.resumeFloor ?? 0, x.pausedAt ?? 0, x.base + native.currentTime.get.call(v))
     })) {
         const desc = {
             ...native[key],
@@ -1594,13 +1622,19 @@
         if (x && (!x.url || x.loading || x.holding)) {
             x.playPending = true;
             x.waitForData();
-            if (x.holding || x.switching) return Promise.resolve();
+            if (x.holding || x.switching || x.pending > 0) return Promise.resolve();
         }
+        if (x?.repairResume(true)) return Promise.resolve();
         return native.play.value.call(x?.output || this);
     };
     media.pause = function () {
         const x = attached.get(this);
         if (x) {
+            if (x.url && !x.loading && !x.holding && !x.pendingSeek && !this.paused &&
+                !this.seeking && !this.ended && !this.closest('.ad-showing,.ad-interrupting')) {
+                const time = this.currentTime;
+                if (time > x.base && time < x.until) x.pausedAt = time;
+            }
             x.cancelNext();
             x.playing = false;
             x.playPending = false;
@@ -1615,6 +1649,11 @@
                     x = attached.get(v);
                 if (!x) return;
                 if (x.output !== v && e.isTrusted) {
+                    e.stopImmediatePropagation();
+                    return;
+                }
+                if (x.pausedAt != null && (name === 'waiting' || name === 'playing' ||
+                    name === 'timeupdate' || name === 'stalled') && x.repairResume()) {
                     e.stopImmediatePropagation();
                     return;
                 }
