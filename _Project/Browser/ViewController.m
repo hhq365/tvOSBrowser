@@ -788,22 +788,36 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     };
     [page checkForEmptyYouTubePageWhileActive:stillActive];
     if (!video) return;
+    [page resumeProtectedYouTubeCheck];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!stillActive()) return;
         [BrowserYouTubePlayerView showOnPage:page whileActive:stillActive];
     });
 }
 
-- (void)webViewDidEncounterYouTubeEmbedRestriction:(BrowserWebView *)page {
-    NSURL *url = page.pageURL;
+- (void)webViewWillRestoreYouTubePlayer:(BrowserWebView *)page {
     if (self.videoWebView == page) [self exitVideoMode];
-    [page.youTubePlayer removeFromSuperview];
+}
+
+- (void)webViewDidEncounterYouTubeEmbedRestriction:(BrowserWebView *)page {
+    [self offerYouTubeAppForPage:page title:
+        BrowserYouTubeLabel(@"This video can’t play in an embedded player", @"此视频不支持嵌入播放")];
+}
+
+- (BOOL)webViewShowProtectedYouTubeFailure:(BrowserWebView *)page {
+    if (self.presentedViewController) return NO;
+    [self offerYouTubeAppForPage:page title:
+        BrowserYouTubeLabel(@"This protected video couldn’t start in the browser", @"受保护的视频未能播放")];
+    return YES;
+}
+
+- (void)offerYouTubeAppForPage:(BrowserWebView *)page title:(NSString *)title {
+    NSURL *url = page.pageURL;
     if (page != self.webview || ![page.request.URL isEqual:url] || !self.viewIfLoaded.window ||
         self.presentedViewController || self.tabOverviewController.visible ||
         UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
 
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:
-        BrowserYouTubeLabel(@"This video can’t play in an embedded player", @"此视频不支持嵌入播放")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
         message:BrowserYouTubeLabel(@"Stay on the YouTube page or open the video in the YouTube app.",
                                     @"可以留在 YouTube 网页，或使用 YouTube App 打开此视频。")
         preferredStyle:UIAlertControllerStyleAlert];

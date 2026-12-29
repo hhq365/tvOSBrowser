@@ -10,20 +10,25 @@
     // A newly created, cued player can also ignore its start on the first Play.
     let suspendedAt = params.get('autoplay') === '0' && Number.isSafeInteger(start) && start > 0 ? start : 0;
     let soughtToStart = false;
-    function content() {
+    function content(checkProtection = false) {
         const p = document.getElementById('movie_player');
+        if (!p || p.matches('.ad-showing,.ad-interrupting')) return;
         const v = p?.querySelector('video.html5-main-video') || p?.querySelector('video');
-        if (!v || p.matches('.ad-showing,.ad-interrupting,.ytp-error')) return;
-        const data = p.getVideoData?.(), details = p.getPlayerResponse?.()?.videoDetails;
+        const data = p.getVideoData?.(), response = p.getPlayerResponse?.(), details = response?.videoDetails;
         if ([data?.video_id, details?.videoId].some(value => value && value !== id) ||
-            data?.isLive || details?.isLive || v.duration === Infinity) return;
-        return { p, v };
+            data?.isLive || details?.isLive || v?.duration === Infinity) return;
+        // A cued embed may receive its first format list only after Play.
+        // YouTube can already have removed the video on decoder failure.
+        if (checkProtection && !v?.videoWidth && ![0, 2, 5].includes(p.getPlayerState?.()) &&
+            window[Symbol.for('com.hhq365.tvbro.protection')]?.protectedOnly(response, id))
+            return 'protected';
+        if (v && !p.matches('.ytp-error')) return { p, v };
     }
 
     window[Symbol.for('com.hhq365.tvbro.position')] = (expected, suspend, previous) => {
         if (expected !== id || location.pathname !== '/embed/' + id) return;
-        const video = content();
-        if (!video) return;
+        const video = content(!suspend);
+        if (!video || video === 'protected') return video;
         const { p, v } = video;
         if (v.ended || p.getPlayerState?.() === 0) {
             suspendedAt = 0;

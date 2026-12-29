@@ -125,7 +125,13 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [self.player evaluateJavaScript:script completion:^(id value) {
         typeof(self) view = weakSelf;
         if (!view || view.positionCheck != check || view.loadGeneration != generation ||
-            page.youTubePlayer != view || ![page.pageURL isEqual:url] || ![value isKindOfClass:NSNumber.class]) return;
+            page.youTubePlayer != view || ![page.pageURL isEqual:url]) return;
+        if (!suspending && view.layoutTimer && [value isEqual:@"protected"]) {
+            BOOL requested = view.player.userStartedEmbed || [view.player.embedRequest.URL.query containsString:@"autoplay=1"];
+            [page tryProtectedYouTubePlayback:videoID requested:requested afterEmbed:YES];
+            return;
+        }
+        if (![value isKindOfClass:NSNumber.class]) return;
         if (value == (id)kCFBooleanTrue || value == (id)kCFBooleanFalse) return;
         NSInteger seconds = [value integerValue];
         if (seconds == previous || seconds < 0 || seconds > INT32_MAX) return;
