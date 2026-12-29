@@ -527,52 +527,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 - (void)updateTextFontSize {
     if (!self.webview.pageURL || !self.homeView.hidden) return;
 
-    NSString *jsString = [[NSString alloc] initWithFormat:
-                          @"(function(){"
-                           "var value='%lu%%';"
-                           "var multiplier=%lu/100;"
-                           "if (document.documentElement && document.documentElement.style) {"
-                               "document.documentElement.style.setProperty('-webkit-text-size-adjust', value, 'important');"
-                               "document.documentElement.style.setProperty('text-size-adjust', value, 'important');"
-                           "}"
-                           "if (document.body && document.body.style) {"
-                               "document.body.style.setProperty('-webkit-text-size-adjust', value, 'important');"
-                               "document.body.style.setProperty('text-size-adjust', value, 'important');"
-                           "}"
-                           // At the default size, avoid measuring and rewriting
-                           // every node in a newly loaded YouTube grid.
-                           "if (!document.body || !window.getComputedStyle || "
-                              "(multiplier===1 && !document.querySelector('[data-browser-original-font-size]'))) return;"
-                           // Measure descendants before resizing their parents so inherited
-                           // font sizes use the same baseline at every adjustment.
-                           "var elements = document.querySelectorAll('body, body *');"
-                           "var sizes = new Array(elements.length);"
-                           "for (var i = 0; i < elements.length; i++) {"
-                               "var element = elements[i];"
-                               "if (!element || !element.tagName) { continue; }"
-                               "var tagName = element.tagName.toLowerCase();"
-                               "if (tagName === 'script' || tagName === 'style' || tagName === 'noscript') { continue; }"
-                               "var originalSize = element.getAttribute('data-browser-original-font-size');"
-                               "if (!originalSize) {"
-                                   "var computedSize = window.getComputedStyle(element).fontSize || '';"
-                                   "if (computedSize.indexOf('px') == -1) { continue; }"
-                                   "var parsedSize = parseFloat(computedSize);"
-                                   "if (!isFinite(parsedSize) || parsedSize <= 0) { continue; }"
-                                   "originalSize = String(parsedSize);"
-                                   "element.setAttribute('data-browser-original-font-size', originalSize);"
-                               "}"
-                               "var baseSize = parseFloat(originalSize);"
-                               "if (!isFinite(baseSize) || baseSize <= 0) { continue; }"
-                               "sizes[i] = baseSize * multiplier;"
-                           "}"
-                           "for (var i = 0; i < elements.length; i++) {"
-                               "if (sizes[i]) elements[i].style.setProperty('font-size', sizes[i] + 'px', 'important');"
-                           "}"
-                           "return value;"
-                          "})()",
-                          (unsigned long)self.viewModel.textFontSize,
-                          (unsigned long)self.viewModel.textFontSize];
-    [self.webview evaluateJavaScript:jsString completion:^(__unused id result) {}];
+    [self.webview updateTextFontSize:self.viewModel.textFontSize];
 }
 
 - (void)chooseSearchEngine {

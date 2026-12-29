@@ -68,6 +68,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 // Reuse the current tab for videos and creator spaces, including script-opened cards.
 - (BOOL)handleBilibiliSelection:(nullable NSURL *)url;
 - (void)cancelBilibiliSelection;
+- (void)updateTextFontSize:(NSUInteger)percent;
 - (void)updateYouTubeColumns;
 - (void)refreshPageTitle;
 - (void)evaluateYouTubeHoverScript:(NSString *)script completion:(void (^)(BOOL interactive))completion;

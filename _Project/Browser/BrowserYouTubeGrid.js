@@ -210,7 +210,7 @@
         }
     }
 
-    // A sidebar toggle, zoom or column change can resize every old row.
+    // A sidebar toggle, zoom, column or text size change can resize every old row.
     // Appending a batch only changes height and needs no full remeasurement.
     let width;
     const resize = window.ResizeObserver && new ResizeObserver(([entry]) => {
@@ -406,7 +406,7 @@
         return [scrollY / innerWidth, measureTail(), !!activeGrid && waitingForCovers(activeGrid)];
     }
 
-    window[Symbol.for('com.hhq365.tvbro.grid')] = {configure, sample, retry};
+    window[Symbol.for('com.hhq365.tvbro.grid')] = {configure, sample, retry, resetRows};
     addEventListener('DOMContentLoaded', trackGrid);
     addEventListener('yt-navigate-finish', trackGrid);
 })();
