@@ -1,6 +1,22 @@
 // Evaluated in the page by BrowserTVMedia. Only the command and numeric video ID
 // come from the app. Keep the actual media and its playback session in WebKit.
 function tvBroMedia(command, id, hit, x) {
+    const youtubeSelector = '#movie_player.html5-video-player';
+    const youtube = hit?.closest(youtubeSelector);
+    // The watch page keeps its own player for protected movies. Seeking
+    // through that player preserves its playback session and ad boundaries.
+    function seekYouTube() {
+        const bar = hit.closest('.ytp-progress-bar');
+        if (!bar) return false;
+        if (youtube.matches('.ad-showing,.ad-interrupting') || bar.matches('[aria-disabled="true"]')) return true;
+        const duration = youtube.getDuration?.(), rect = bar.getBoundingClientRect();
+        if (rect.width && Number.isFinite(duration) && duration > 0 && typeof youtube.seekTo === 'function') {
+            const fraction = Math.max(0, Math.min(1, (x - rect.left) / rect.width));
+            youtube.seekTo(fraction * duration, true);
+            return true;
+        }
+        return false;
+    }
     // Browser fullscreen can leave tvOS in fullscreen state without showing
     // a fullscreen player. Only intercept controls belonging to this media.
     const fullscreenButton = '.dplayer button.dplayer-full-icon, .dplayer button.dplayer-full-in-icon, .video-js .vjs-fullscreen-control';
@@ -8,6 +24,12 @@ function tvBroMedia(command, id, hit, x) {
         // The site may have replaced the player between the swipe and Select.
         const active = window[Symbol.for('com.hhq365.tvbro.video')]?.presentation;
         if (!active) return 'exit';
+        if (youtube && youtube === active.player) {
+            // YouTube can mark its native fullscreen button unavailable on tvOS.
+            if (hit.closest('.ytp-fullscreen-button')) return 'exit';
+            if (hit.closest(':disabled,[aria-disabled="true"]') || seekYouTube()) return 'ignore';
+            return 'click';
+        }
         if (!hit || hit.closest(':disabled,[aria-disabled="true"]')) return 'ignore';
         const root = hit.closest('.dplayer,.video-js');
         const modern = root ? null : tvBroVideoJS10(hit);
@@ -21,10 +43,10 @@ function tvBroMedia(command, id, hit, x) {
     }
     let controlVideo;
     if (command === 'selectControl') {
-        const youtube = hit?.closest('.ytp-fullscreen-button')?.closest('#movie_player.html5-video-player');
         if (youtube) {
-            // YouTube can disable the browser Fullscreen API on tvOS.
-            controlVideo = youtube.querySelector('video');
+            if (seekYouTube()) return 'inline';
+            if (!hit.closest('.ytp-fullscreen-button')) return '0';
+            controlVideo = youtube.querySelector('video.html5-main-video') || youtube.querySelector('video');
             if (!controlVideo) return '0';
         } else if (hit?.closest('.dplayer,.video-js')) {
             const button = hit.closest(fullscreenButton);
@@ -87,8 +109,8 @@ function tvBroMedia(command, id, hit, x) {
     // Prefer a single-video player with its own captions and controls. Never
     // enlarge a page-wide feed or move the video into another DOM subtree.
     function playerFor(video) {
-        const youtube = video.closest('#movie_player.html5-video-player');
-        if (youtube) return youtube;
+        const watchPlayer = video.closest(youtubeSelector);
+        if (watchPlayer) return watchPlayer;
         const rect = video.getBoundingClientRect();
         let player = video;
         let node = video.parentElement;
@@ -243,6 +265,22 @@ function tvBroMedia(command, id, hit, x) {
             expand();
             session.show = modern.show;
             modern.show();
+            return;
+        }
+        if (player.matches(youtubeSelector)) {
+            const view = player.ownerDocument.defaultView;
+            // CSS expansion does not resize the viewport. Ask YouTube to
+            // measure its pixel-sized seek bar after both layout changes.
+            const resize = () => {
+                if (player.isConnected) view.dispatchEvent(new view.Event('resize'));
+            };
+            cleanup.push(resize);
+            expand();
+            if (state.presentation !== session) return;
+            resize();
+            session.show = () => player.dispatchEvent(new view.MouseEvent('mousemove', {
+                view, bubbles: true, clientX: view.innerWidth / 2, clientY: view.innerHeight / 2
+            }));
             return;
         }
         if (inPage || root) {

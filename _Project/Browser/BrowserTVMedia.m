@@ -65,10 +65,10 @@
         [webView.youTubePlayer checkSettingsVisible:completion];
         return;
     }
-    // Video.js keeps a clicked menu open even when the mouse stops moving.
+    // Keep the pointer available while the player has an open settings menu.
     [webView evaluateJavaScript:
         @"!!window[Symbol.for('com.hhq365.tvbro.video')]?.presentation?.player"
-         "?.querySelector('.vjs-menu.vjs-lock-showing .vjs-menu-item')?.getClientRects().length"
+         "?.querySelector('.vjs-menu.vjs-lock-showing .vjs-menu-item,.ytp-settings-menu .ytp-menuitem')?.getClientRects().length"
         completion:^(id value) { completion([value isEqual:@YES]); }];
 }
 

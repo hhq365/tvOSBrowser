@@ -1566,6 +1566,63 @@
     return page;
 }
 
+- (BrowserWebView *)returnFromProtectedMovieToList {
+    BrowserWebView *page = [self protectedYouTubeFixture];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"state=1;v.autoplay=true;player.pauseVideo=()=>{state=2};v.pause=()=>{state=2}"];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"function go(path){history.pushState({},'',path);dispatchEvent(new Event('yt-navigate-finish'))}"
+         "go('/');[state,v.autoplay].join(',')"], @"2,false");
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"pageURL.path == '/'"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    return page;
+}
+
+- (void)testYouTubeProtectedReopeningWaitsForFormatsAndResumesTheParkedPlayerOnce {
+    BrowserWebView *page = [self returnFromProtectedMovieToList];
+    [page requestYouTubePlaybackForURL:[NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"]];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"response.playerConfig={playbackStartConfig:{startSeconds:137}};response.videoDetails.lengthSeconds='6000';"
+         "delete response.streamingData;afterFirstPoll(()=>{response.streamingData=streams});go('/watch?v=d1cjv4So_Ys')"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"pageURL.path == '/watch'"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const sample=window[Symbol.for('com.hhq365.tvbro.protectedStatus')];"
+         "sample('d1cjv4So_Ys',true,-1);[starts,seeks,v.autoplay].join(',')"], @"1,0,true");
+}
+
+- (void)testYouTubeProtectedReopeningLeavesRestoresAndNewPausesAlone {
+    for (NSString *setup in @[@"", @"v.dispatchEvent(new Event('play'));state=2",
+                              @"player.classList.add('ad-showing')", @"state=1"]) {
+        BrowserWebView *page = [self returnFromProtectedMovieToList];
+        NSString *script = [@"go('/watch?v=d1cjv4So_Ys');" stringByAppendingString:setup];
+        [page stringByEvaluatingJavaScriptFromString:script];
+        [self expectationForPredicate:[NSPredicate predicateWithFormat:@"pageURL.path == '/watch'"] evaluatedWithObject:page handler:nil];
+        [self waitForExpectationsWithTimeout:3 handler:nil];
+        if (setup.length) [page requestYouTubePlaybackForURL:page.pageURL];
+        XCTAssertFalse([self needsYouTubeEmbed:page]);
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"starts"], @"0", @"%@", setup);
+    }
+}
+
+- (void)testYouTubeProtectedReopeningRetriesOnlyOneStalledMovieLoad {
+    BrowserWebView *page = [self returnFromProtectedMovieToList];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"go('/watch?v=d1cjv4So_Ys&t=0');state=3;v.readyState=0;"
+         "const protection=window[Symbol.for('com.hhq365.tvbro.protection')],attempts=[];"
+         "player.loadVideoById=options=>attempts.push(options);"
+         "const sample=i=>protection.check('d1cjv4So_Ys',player,true,i*1000,0);"
+         "player.classList.add('ad-showing');for(let i=0;i<15;i++)sample(i);"
+         "player.classList.remove('ad-showing');for(let i=15;i<21;i++)sample(i);"
+         "attempts.length"], @"0");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"for(let i=21;i<27;i++)sample(i);"
+         "[attempts.length,attempts[0]?.videoId,attempts[0]?.startSeconds,sample(27)].join(',')"],
+        @"1,d1cjv4So_Ys,0,failed");
+}
+
 - (void)testYouTubeProtectedPlaybackRevealsPageAndReportsOnlyContentErrors {
     BrowserWebView *page = [self protectedYouTubeFixture];
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
