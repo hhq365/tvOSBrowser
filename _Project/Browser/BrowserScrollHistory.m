@@ -423,6 +423,10 @@ static char BrowserListSizeContext;
 }
 
 - (void)didNavigateToItem:(id)item {
+    [self didNavigateToItem:item fromTop:NO];
+}
+
+- (void)didNavigateToItem:(id)item fromTop:(BOOL)fromTop {
     NSURL *url = _page.pageURL;
     if (!url) return;
     if (![_listURL isEqual:url] || _recoveryPosition) {
@@ -439,6 +443,15 @@ static char BrowserListSizeContext;
     _recoveryPosition = nil;
     BOOL interrupted = _interruptedBeforeCommit;
     _interruptedBeforeCommit = NO;
+    // A manual refresh can reuse the same history entry. Discard only
+    // its old anchor, and correct WebKit's delayed scroll after layout.
+    if (fromTop) {
+        [self cancelRestoration];
+        _currentItem = item;
+        if (item) [_positions removeObjectForKey:item];
+        if (!interrupted) [self startRestoringPosition:[BrowserHistoryPosition new] recovery:NO];
+        return;
+    }
     if (!recovery && (!item || (item == _currentItem && !_resumeAfterCommit))) return;
     _resumeAfterCommit = NO;
     _currentItem = item;

@@ -116,14 +116,18 @@
     return page;
 }
 
+- (NSURLRequest *)requestForHTML:(NSString *)html {
+    NSString *content = [[html dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    NSString *url = [@"data:text/html;base64," stringByAppendingString:content];
+    return [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+}
+
 - (NSURLRequest *)requestForPage:(NSString *)title {
     NSString *html = [NSString stringWithFormat:
         @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
          "<title>%@</title><body style='height:5000px'>"
          "<script>history.scrollRestoration='manual';addEventListener('pageshow',()=>scrollTo(0,0))</script>", title];
-    NSString *content = [[html dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
-    NSString *url = [@"data:text/html;base64," stringByAppendingString:content];
-    return [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+    return [self requestForHTML:html];
 }
 
 - (void)testRepeatedVisitsUseEntryIdentityAndRestoreThePointer {
@@ -313,6 +317,104 @@
     [self expectationForPredicate:active evaluatedWithObject:app handler:nil];
     [self waitForExpectationsWithTimeout:5 handler:nil];
     return ((UIWindowScene *)app.connectedScenes.anyObject).keyWindow;
+}
+
+- (void)testManualReloadReturnsToTopWithoutReplacingBackAndForwardPositions {
+    BrowserWebView *page = [self newPage];
+    page.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [self.fixtureWindow addSubview:page];
+    [self addTeardownBlock:^{ [page removeFromSuperview]; }];
+    self.loaded = [self expectationWithDescription:@"Previous entry"];
+    [page loadRequest:[self requestForPage:@"Previous"]];
+    [self waitForPage:page offset:0];
+    page.scrollView.contentOffset = CGPointMake(0, 950);
+
+    // Leave WebKit's own scroll restoration enabled for this entry.
+    self.loaded = [self expectationWithDescription:@"Long page"];
+    [page loadRequest:[self requestForHTML:
+        @"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         "<body style='height:5000px;margin:0'>"]];
+    [self waitForPage:page offset:0];
+    page.scrollView.contentOffset = CGPointMake(0, 1800);
+    NSString *entries = [page stringByEvaluatingJavaScriptFromString:@"history.length"];
+    self.loaded = [self expectationWithDescription:@"Manual reload"];
+    [page reloadFromTop];
+    [self waitForExpectationsWithTimeout:8 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"history.length"], entries);
+
+    // The site writes its old position after load. Wait for that write and
+    // the correction, so an initial zero before layout cannot pass the test.
+    [page stringByEvaluatingJavaScriptFromString:@"setTimeout(()=>{scrollTo(0,1800);window.lateY=scrollY},0)"];
+    NSPredicate *atTop = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"window.lateY===1800 && scrollY===0"] boolValue] &&
+            fabs(page.scrollView.contentOffset.y) < 1;
+    }];
+    [self expectationForPredicate:atTop evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertEqualWithAccuracy(page.scrollHistory.sessionOffset.y, 0, 1);
+
+    XCTAssertTrue([page.scrollHistory beginUserInteraction]);
+    page.scrollView.contentOffset = CGPointMake(0, 630);
+    self.loaded = [self expectationWithDescription:@"Back to previous entry"];
+    [page goBack];
+    [self waitForPage:page offset:950];
+    self.loaded = [self expectationWithDescription:@"Forward to new position on refreshed page"];
+    [page goForward];
+    [self waitForPage:page offset:630];
+}
+
+- (BrowserWebView *)feedForManualRefresh:(NSString *)url markup:(NSString *)markup {
+    BrowserWebView *page = [self newPage];
+    page.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [self.fixtureWindow addSubview:page];
+    [self addTeardownBlock:^{ [page removeFromSuperview]; }];
+    self.loaded = [self expectationWithDescription:@"Home feed"];
+    id<BrowserHistoryFixtureLoader> runtime = [page valueForKey:@"runtimeWebView"];
+    NSString *html = [@"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+                       "<body style='height:5000px;margin:0'>" stringByAppendingString:markup];
+    [runtime loadHTMLString:html baseURL:[NSURL URLWithString:url]];
+    [self waitForPage:page offset:0];
+    [page stringByEvaluatingJavaScriptFromString:@"scrollTo(0,1200)"];
+    return page;
+}
+
+- (void)testYouTubeManualRefreshUsesTheHomeFeedOnly {
+    BrowserWebView *page = [self feedForManualRefresh:@"https://www.youtube.com/" markup:
+        @"<ytd-masthead><a id=logo href='/'>Home</a></ytd-masthead>"
+         "<ytd-browse page-subtype=home><ytd-rich-grid-renderer><div id=contents></div></ytd-rich-grid-renderer></ytd-browse>"
+         "<script>let clicks=0;document.querySelector('#logo').onclick=e=>{e.preventDefault();clicks++;scrollTo(0,0)}</script>"];
+    [page reloadFromTop];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[clicks,scrollY].join()"], @"1,0");
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
+    // A topic is reapplied without following the logo back to the default feed.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const bar=document.createElement('ytd-feed-filter-chip-bar-renderer');"
+         "bar.innerHTML='<yt-chip-cloud-chip-renderer><button>All</button></yt-chip-cloud-chip-renderer>"
+                         "<yt-chip-cloud-chip-renderer selected><button>Recent</button></yt-chip-cloud-chip-renderer>';"
+         "document.body.prepend(bar);let topics=[];bar.onclick=e=>topics.push(e.target.textContent)"];
+    [page reloadFromTop];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"topics.join()"], @"All,Recent");
+    // A retained home grid must not navigate a channel page back to Home.
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"history.pushState({},'', '/@example/videos');window[Symbol.for('com.hhq365.tvbro.refresh')]()"], @"0");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"clicks"], @"1");
+}
+
+- (void)testBilibiliManualRefreshWaitsForTheNewRecommendations {
+    BrowserWebView *page = [self feedForManualRefresh:@"https://www.bilibili.com/" markup:
+        @"<div class=recommended-container_floor-aside><div class=feed-roll-btn>"
+         "<button class=roll-btn>Swap</button></div><div class=feed-card>"
+         "<h3 class=bili-video-card__info--tit><a href='/video/first'>First</a></h3></div></div>"
+         "<script>let swaps=0;document.querySelector('button').onclick=()=>swaps++</script>"];
+    [page reloadFromTop];
+    [page reloadFromTop];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[swaps,scrollY].join()"], @"1,1200");
+    [page stringByEvaluatingJavaScriptFromString:@"document.querySelector('a').href='/video/next'"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[swaps,scrollY].join()"], @"1,0");
+    // Scrolling again while the swap is in flight takes priority.
+    [page reloadFromTop];
+    [page stringByEvaluatingJavaScriptFromString:@"scrollTo(0,500);document.querySelector('a').href='/video/third'"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[swaps,scrollY].join()"], @"2,500");
 }
 
 - (BrowserWebView *)gridWithPendingBatch {

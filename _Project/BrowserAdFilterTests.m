@@ -695,6 +695,49 @@
         @"getComputedStyle(document.querySelector('h3 a')).maxHeight"], @"44px");
 }
 
+- (void)testBilibiliTextSizeFollowsNewHomeFeedCards {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:
+        @"<!doctype html><style>.bili-video-card{--title-font-size:15px;--title-line-height:22px;"
+         "--subtitle-font-size:13px;--subtitle-line-height:17px}"
+         ".bili-video-card__info--tit{font-size:var(--title-font-size);line-height:var(--title-line-height);"
+         "height:calc(var(--title-line-height) * 2)}"
+         ".bili-video-card__info--bottom{font-size:var(--subtitle-font-size);line-height:var(--subtitle-line-height)}"
+         "nav{font-size:16px}.cover{width:312px;height:176px}</style><nav>Home</nav>"
+         "<main class=bili-feed4-layout><div class=bili-feed-card><div class=bili-video-card>"
+         "<div class=bili-video-card__wrap><div class=cover></div>"
+         "<div class=bili-video-card__info><div class=bili-video-card__info--right>"
+         "<h3 class=bili-video-card__info--tit><a>Title</a></h3>"
+         "<div class=bili-video-card__info--bottom><a class=bili-video-card__info--owner>"
+         "<span class=bili-video-card__info--author>Author</span><span class=bili-video-card__info--date>Date</span>"
+         "</a></div></div></div></div></div></div></main>"
+         "<script>const feed=document.querySelector('main'),card=feed.innerHTML;"
+         "const layout=()=>[getComputedStyle(document.querySelector('nav')).fontSize,"
+            "feed.querySelector('.cover').offsetWidth,feed.querySelector('.cover').offsetHeight].join(',');"
+         "const metrics=()=>[...feed.children].map(row=>{"
+            "const text=[...row.querySelectorAll('h3 a,span')].map(el=>{"
+                "const s=getComputedStyle(el);return s.fontSize+'/'+s.lineHeight"
+            "});return [...text,row.querySelector('h3').offsetHeight].join(',')"
+         "}).join('|')</script>" inView:page url:@"https://www.bilibili.com/"];
+    [page updateTextFontSize:150];
+    NSString *large = @"22.5px/33px,19.5px/25.5px,19.5px/25.5px,66";
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"metrics()"], large);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"layout()"], @"24px,312,176");
+    // Append the original markup without copying any inline sizes from the first card.
+    [page stringByEvaluatingJavaScriptFromString:@"feed.insertAdjacentHTML('beforeend',card)"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"metrics()"],
+                          ([@[large, large] componentsJoinedByString:@"|"]));
+    [page updateTextFontSize:200];
+    NSString *largest = @"30px/44px,26px/34px,26px/34px,88";
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"metrics()"],
+                          ([@[largest, largest] componentsJoinedByString:@"|"]));
+    [page updateTextFontSize:100];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"layout()"], @"16px,312,176");
+    NSString *original = @"15px/22px,13px/17px,13px/17px,44";
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"metrics()"],
+                          ([@[original, original] componentsJoinedByString:@"|"]));
+}
+
 - (void)testTextSizeSkipsCustomElementsWithShadowedStyle {
     BrowserWebView *page = [self webViewForPlayback:NO];
     [self loadHTML:@"<!doctype html><custom-icon></custom-icon><p style='font-size:20px'>Text</p>"

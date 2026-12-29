@@ -40,19 +40,50 @@
         return;
     }
 
+    // Bilibili defines responsive type sizes on each card. Capture them on
+    // the card and override them one level down to avoid circular references.
+    // The site's two-line clamp and metadata row then resize with the text.
+    const biliFeed = ['https://www.bilibili.com', 'https://bilibili.com'].includes(location.origin) &&
+        location.pathname === '/';
+    const cardSheet = biliFeed && document.createElement('style');
+    function sizeCards(percent) {
+        if (percent === 100) {
+            cardSheet.remove();
+            return;
+        }
+        if (cardSheet.isConnected && cardSheet.dataset.percent === String(percent)) return;
+        cardSheet.dataset.percent = String(percent);
+        const sizes = ['title-font-size', 'title-line-height', 'subtitle-font-size', 'subtitle-line-height',
+            'follow-icon-font-size', 'follow-icon-line-height'];
+        cardSheet.textContent = `
+            .bili-video-card {
+                ${sizes.map(name => `--tvbro-${name}: calc(var(--${name}) * ${percent / 100});`).join('\n')}
+            }
+            .bili-video-card > .bili-video-card__wrap {
+                ${sizes.map(name => `--${name}: var(--tvbro-${name}) !important;`).join('\n')}
+            }`;
+        if (!cardSheet.isConnected) (document.head || document.documentElement)?.append(cardSheet);
+    }
+
     // Custom elements can shadow the native style property with unrelated
     // values. Skip them without interrupting the rest of the page.
     const originals = new WeakMap();
     let adjusted = false;
     window[key] = percent => {
+        if (biliFeed) sizeCards(percent);
         for (const root of [document.documentElement, document.body]) {
             root?.style.setProperty('-webkit-text-size-adjust', percent + '%', 'important');
             root?.style.setProperty('text-size-adjust', percent + '%', 'important');
         }
         if (!document.body || (percent === 100 && !adjusted)) return;
         const updates = [];
+        // Keep inline sizes off cards and their wrappers. A new wrapper
+        // already inherits the adjusted size of the feed.
+        const selector = biliFeed
+            ? 'body, body :not(.bili-feed-card, .bili-video-card, .bili-video-card *)'
+            : 'body, body *';
         // Read all inherited sizes before resizing any parent.
-        for (const element of document.querySelectorAll('body, body *')) {
+        for (const element of document.querySelectorAll(selector)) {
             const style = element.style;
             if (!(style instanceof CSSStyleDeclaration) || element.matches('script,style,noscript')) continue;
             let original = originals.get(element);

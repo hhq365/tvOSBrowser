@@ -430,7 +430,9 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
             [self.webview stopLoading];
             [self browserTabCoordinatorRefreshControls];
         } else {
-            [self.webview reload];
+            [self.remoteInputController stopManualScrollInertia];
+            [self.remoteInputController cancelHover];
+            [self.webview reloadFromTop];
         }
     } else if ([action isEqualToString:@"home"]) {
         [self deactivateTopBarFocusMode];
@@ -1149,6 +1151,13 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     if (webView == self.webview) {
         [self.remoteInputController cancelHover];
         [self.tvBar updateYouTubeColumnsForURL:webView.pageURL];
+        // Bilibili can display and paginate the feed while other resources
+        // are still loading. Install the card styles before the load finishes.
+        if (webView.isLoading && self.viewModel.textFontSize != 100 &&
+            [webView.pageURL.path isEqualToString:@"/"] &&
+            [@[@"www.bilibili.com", @"bilibili.com"] containsObject:webView.pageURL.host.lowercaseString]) {
+            [self updateTextFontSize];
+        }
     }
     BrowserTabViewModel *tab = [self.tabCoordinator tabForWebView:webView];
     if (!tab) return;

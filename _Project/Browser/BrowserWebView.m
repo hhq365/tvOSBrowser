@@ -801,6 +801,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nullable, nonatomic, copy) NSURL *selectedBilibiliVideo;
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
 @property (nonatomic, weak) id activeNavigation;
+@property (nonatomic, weak) id manualReloadNavigation;
 @property (nonatomic) BrowserPageRecovery *pendingRecovery;
 @property (nonatomic) BrowserGridRecovery *gridRecovery;
 @property (nonatomic, copy) NSURL *lastRecoveryURL;
@@ -1145,6 +1146,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)stopLoading {
+    self.manualReloadNavigation = nil;
     [self cancelBilibiliSelection];
     // A normal Stop can still get a provisional cancellation that restores
     // the preceding page URL. A discarded grid must ignore that callback.
@@ -1162,6 +1164,35 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)reload {
+    [self reloadDocumentFromTop:NO];
+}
+
+- (void)reloadFromTop {
+    if (self.embeddedPlayback) return;
+    [self.scrollHistory cancelRestoration];
+    [self.scrollHistory releaseListCaches];
+    NSURL *url = self.pageURL;
+    // Use a site's own feed action only on a known home page. A logo on
+    // another page could navigate away from a search, channel or player.
+    if ((!url.path.length || [url.path isEqual:@"/"]) &&
+        (BrowserYouTubeIsGridURL(url) || BrowserBilibiliPage(url))) {
+        __weak typeof(self) weakSelf = self;
+        [self evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.refresh')]?.()"
+            completion:^(id handled) {
+                BrowserWebView *page = weakSelf;
+                if (page.isLoading || ![page.pageURL isEqual:url]) return;
+                if ([handled isEqual:@YES]) {
+                    [page.scrollHistory resetGridLimit];
+                } else {
+                    [page reloadDocumentFromTop:YES];
+                }
+            }];
+        return;
+    }
+    [self reloadDocumentFromTop:YES];
+}
+
+- (void)reloadDocumentFromTop:(BOOL)fromTop {
     if (!self.gridRecovery.issuingRetry) [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
@@ -1171,7 +1202,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     BOOL retryGET = !self.pageURL && !self.embeddedPlayback && BrowserCanRetryYouTubePage(request.URL, request);
     SEL selector = NSSelectorFromString(@"reload");
     if ((!retryGET || [self.currentURL isEqual:request.URL]) && [self.runtimeWebView respondsToSelector:selector]) {
-        if (((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector)) return;
+        id navigation = ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
+        self.manualReloadNavigation = fromTop ? navigation : nil;
+        if (navigation) return;
     }
     if (retryGET) [self loadRequest:request];
 }
@@ -1877,7 +1910,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (!self.scrollHistory || ![self.runtimeWebView respondsToSelector:NSSelectorFromString(@"backForwardList")]) return;
     id list = [self.runtimeWebView valueForKey:@"backForwardList"];
     if ([list respondsToSelector:NSSelectorFromString(@"currentItem")]) {
-        [self.scrollHistory didNavigateToItem:[list valueForKey:@"currentItem"]];
+        BOOL fromTop = self.manualReloadNavigation && self.manualReloadNavigation == self.activeNavigation;
+        if (fromTop) self.manualReloadNavigation = nil;
+        [self.scrollHistory didNavigateToItem:[list valueForKey:@"currentItem"] fromTop:fromTop];
     }
 }
 
@@ -1970,6 +2005,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    if (navigation != self.manualReloadNavigation) self.manualReloadNavigation = nil;
     self.activeNavigation = navigation;
     self.emptyPageCheck = nil;
     [self cancelYouTubePreview];
@@ -2033,6 +2069,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error {
     if (navigation && navigation != self.activeNavigation) return;
+    self.manualReloadNavigation = nil;
     if ([self dismissFailedPreview]) return;
     if ([self deferFailedListRequest:error navigation:navigation]) return;
     [self cancelGridRecovery];
@@ -2408,7 +2445,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         self.pendingRecovery = nil;
         // A real reload of the same scrolled list can also come from the
         // site. Ordinary continuation requests never enter this path.
-        if (navigationType == 3 && [self.pageURL isEqual:request.URL] &&
+        if (navigationType == 3 && !self.manualReloadNavigation && [self.pageURL isEqual:request.URL] &&
             BrowserYouTubeIsListURL(request.URL) && [request.HTTPMethod isEqual:@"GET"] &&
             self.scrollView.contentOffset.y > 0) {
             [self.scrollHistory preserveListPositionForRecovery];
