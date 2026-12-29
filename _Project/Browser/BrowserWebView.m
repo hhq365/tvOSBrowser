@@ -579,6 +579,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         "}"
         "function pauseWatchMedia(media){"
             "if(!media.closest('#movie_player,ytd-miniplayer') || media.closest(preview))return;"
+            "protection?.stopForList(media);"
             "media.autoplay=false;media.pause();"
         "}"
         "function stopWatch(){"
@@ -591,6 +592,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "if(location.pathname==='/watch' && target.closest('#movie_player')){"
                 // Same-document navigation may start playback before yt-navigate-finish.
                 "update();"
+                "if(type==='play'||type==='playing')protection?.started(target);"
                 "if(current && !expired)silence(target);"
             "}else if(returnedList===location.pathname && (type==='play'||type==='playing'))pauseWatchMedia(target);"
         "}"
@@ -603,8 +605,8 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
                 "if(current && !id && listPath.test(url.pathname)){"
                     "returnedList=url.pathname;document.documentElement?.append(leaving);"
                 "}"
+                "protection?.navigate(current,id,!!returnedList);"
                 "clearTimeout(timeout);current=id;expired=false;attempted=false;"
-                "protection?.reset();"
                 "if(!id){if(returnedList)stopWatch();uncover();return;}"
                 // If no player can take over, leave the original page usable.
                 "timeout=setTimeout(reveal,10000);"
@@ -648,10 +650,12 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "return Number.isSafeInteger(seconds) && seconds>=0 && seconds<Number(details.lengthSeconds) ? seconds : null;"
         "}"
         "function reveal(){clearTimeout(timeout);expired=true;uncover();return 'page'}"
-        "window[Symbol.for('com.hhq365.tvbro.protectedStatus')]=(expected,requested)=>{"
+        "window[Symbol.for('com.hhq365.tvbro.protectedStatus')]=(expected,requested,linkStart)=>{"
             "update();"
             "if(!expired || current!==expected)return 'stop';"
-            "return protection?.check(expected,findPlayer(watchRoot(current)||document),requested);"
+            "const p=findPlayer(watchRoot(current)||document);"
+            "const start=linkStart>=0?linkStart:configuredStart(p?.getPlayerResponse?.())||null;"
+            "return protection?.check(expected,p,requested,performance.now(),start);"
         "};"
         "window[Symbol.for('com.hhq365.tvbro.watchPlayer')]=(expected,restore=false)=>{"
             "update();"
@@ -664,7 +668,10 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
                     "const p=findPlayer(watchRoot(current)||document);"
                     "const r=p?.getPlayerResponse?.(),id=p?.getVideoData?.()?.video_id;"
                     "if((!id || id===expected) && r?.videoDetails?.videoId===expected &&"
-                        "r.playabilityStatus?.status==='OK' && p.getPlayerState?.()!==1)p.playVideo?.();"
+                        "r.playabilityStatus?.status==='OK' && p.getPlayerState?.()!==1){"
+                        "protection?.started(p.querySelector('video.html5-main-video')||p.querySelector('video'));"
+                        "p.playVideo?.();"
+                    "}"
                 "}"
                 "return 'page';"
             "}"
@@ -686,6 +693,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "const status=response?.playabilityStatus?.status;"
             "if(status==='LOGIN_REQUIRED')return reveal();"
             "if(protection?.protectedOnly(response,current))return 'protected';"
+            "if(protection?.waitingForFormats(response,current))return 'wait';"
             "const v=p.querySelector('video.html5-main-video') || p.querySelector('video');"
             "const ad=p.matches('.ad-showing,.ad-interrupting');"
             "const paused=!ad && p.getPlayerState?.()===2;"
@@ -1761,9 +1769,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)tryProtectedYouTubePlayback:(NSString *)videoID requested:(BOOL)requested afterEmbed:(BOOL)afterEmbed {
     if (![self.pageURL.path isEqual:@"/watch"] ||
         ![self restoreWatchPlayerForVideoID:videoID play:requested && afterEmbed]) return;
+    NSInteger linkStart = -1;
+    BrowserYouTubeParseVideo(self.pageURL, -1, &linkStart);
     self.protectedPlaybackProbe = [NSString stringWithFormat:
-        @"window[Symbol.for('com.hhq365.tvbro.protectedStatus')]?.('%@',%@)",
-        videoID, requested ? @"true" : @"false"];
+        @"window[Symbol.for('com.hhq365.tvbro.protectedStatus')]?.('%@',%@,%ld)",
+        videoID, requested ? @"true" : @"false", (long)linkStart];
     [self resumeProtectedYouTubeCheck];
 }
 

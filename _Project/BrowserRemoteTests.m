@@ -835,6 +835,8 @@
         "<div id='movie_player' class='html5-video-player'><video playsinline></video>"
         "<button class='ytp-fullscreen-button' aria-disabled='true'>Inline</button></div>"
         "<script>const v=document.querySelector('video'),b=document.querySelector('button');"
+        "let barWidth=0;window.addEventListener('resize',()=>{barWidth=v.clientWidth});"
+        "v.parentElement.onmousemove=()=>{if(barWidth===innerWidth)b.textContent='Controls visible'};"
         "new ResizeObserver(()=>{b.textContent=v.clientWidth===innerWidth && v.clientHeight===innerHeight"
         "?'Page player expanded':'Inline'}).observe(v)</script>";
     XCUIApplication *app = [self launchWithHTML:html];
@@ -842,8 +844,25 @@
     [self press:XCUIRemoteButtonMenu];
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.buttons[@"Page player expanded"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Controls visible"] waitForExistenceWithTimeout:3]);
     [self press:XCUIRemoteButtonMenu];
     XCTAssertTrue([app.buttons[@"Inline"] waitForExistenceWithTimeout:3]);
+}
+
+- (void)testYouTubeWebProgressBarSeeksTheOriginalPlayerOnlyOnce {
+    NSString *html = @"<!doctype html><div id='movie_player' class='html5-video-player'>"
+        "<video playsinline></video><button>Before seek</button>"
+        "<div class='ytp-progress-bar' style='position:fixed;inset:35% 0'><span style='display:block;height:100%'></span></div>"
+        "</div><script>const p=document.querySelector('#movie_player'),b=p.querySelector('button');"
+        "let seeks=0;p.getDuration=()=>200;"
+        "p.seekTo=(t,allow)=>{b.textContent=++seeks===1&&allow&&Math.abs(t-100)<10?'Seek received':'Wrong seek'};"
+        "p.querySelector('.ytp-progress-bar').onclick=()=>b.textContent='Duplicate click'</script>";
+    XCUIApplication *app = [self launchWithHTML:html];
+    XCTAssertTrue([app.buttons[@"Before seek"] waitForExistenceWithTimeout:10]);
+    [self press:XCUIRemoteButtonMenu];
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Seek received"] waitForExistenceWithTimeout:3]);
 }
 
 - (void)testDPlayerUsesWebFullScreenAndPlayerControls {
