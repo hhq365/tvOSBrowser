@@ -17,6 +17,9 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)webViewDidChangePageURL:(id)webView;
 - (void)webViewDidChangeTitle:(id)webView;
 - (void)webViewDidEncounterYouTubeEmbedRestriction:(id)webView;
+- (void)webViewWillRestoreYouTubePlayer:(BrowserWebView *)webView;
+// Return NO if another panel currently owns the screen.
+- (BOOL)webViewShowProtectedYouTubeFailure:(BrowserWebView *)webView;
 - (void)webViewDidLoseContentProcess:(id)webView;
 - (BOOL)webViewMayRecoverYouTubePage:(BrowserWebView *)webView;
 - (void)webViewDidSuspendYouTubePlayback:(id)webView;
@@ -75,6 +78,8 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)resolveYouTubePlayerForPage:(NSURL *)url completion:(void (^)(NSURLRequest * _Nullable request))completion;
 - (void)checkYouTubeEmbedWithCompletion:(void (^)(BOOL ready, BOOL restricted))completion;
 - (void)restoreYouTubePageForVideoID:(NSString *)videoID;
+- (void)tryProtectedYouTubePlayback:(NSString *)videoID requested:(BOOL)requested afterEmbed:(BOOL)afterEmbed;
+- (void)resumeProtectedYouTubeCheck;
 - (void)stopLoading;
 - (void)reload;
 - (void)recoverYouTubePageIfNeeded;

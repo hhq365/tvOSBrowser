@@ -84,6 +84,7 @@
 @interface BrowserAdFilterTests : XCTestCase <BrowserWebViewDelegate>
 @property (nonatomic) XCTestExpectation *loaded;
 @property (nonatomic) NSUInteger embedRestrictionCount;
+@property (nonatomic) NSUInteger protectedPlaybackFailures;
 @property (nonatomic) NSUInteger processLossCount;
 @property (nonatomic) NSError *recoveryError;
 @property (nonatomic) BOOL inactiveTab;
@@ -120,6 +121,11 @@
 
 - (void)webViewDidEncounterYouTubeEmbedRestriction:(id)webView {
     self.embedRestrictionCount++;
+}
+
+- (BOOL)webViewShowProtectedYouTubeFailure:(BrowserWebView *)page {
+    self.protectedPlaybackFailures++;
+    return YES;
 }
 
 - (void)webViewDidLoseContentProcess:(BrowserWebView *)webView {
@@ -1547,6 +1553,132 @@
     NSURL *url = [self resolvedYouTubeRequest:page].URL;
     XCTAssertEqualObjects(url.path, @"/embed/YE7VzlLtp-4");
     XCTAssertTrue([url.query containsString:@"autoplay=0"]);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"starts"], @"0");
+}
+
+- (BrowserWebView *)protectedYouTubeFixture {
+    BrowserWebView *page = [self youTubePlaybackFixtureWithQuery:@""];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const streams={adaptiveFormats:[{drmFamilies:['WIDEVINE']}],hlsFormats:[{drmTrackType:'DRM_TRACK_TYPE_SD'}]};"
+         "const response={videoDetails:{videoId:'d1cjv4So_Ys'},playabilityStatus:{status:'OK'},streamingData:streams};"
+         "player.getPlayerResponse=()=>response"];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    return page;
+}
+
+- (void)testYouTubeProtectedPlaybackRevealsPageAndReportsOnlyContentErrors {
+    BrowserWebView *page = [self protectedYouTubeFixture];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"state=3;v.readyState=0;seconds=0;player.classList.add('ad-showing','ytp-error');"
+         "v.dispatchEvent(new Event('play'));[getComputedStyle(player).opacity,v.muted].join(',')"], @"0,true");
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"[getComputedStyle(player).opacity,v.muted].join(',')"], @"1,false");
+    NSPredicate *failed = [NSPredicate predicateWithFormat:@"protectedPlaybackFailures > 0"];
+    [self expectationForPredicate:failed evaluatedWithObject:self handler:nil].inverted = YES;
+    [self waitForExpectationsWithTimeout:1.2 handler:nil];
+    [page stringByEvaluatingJavaScriptFromString:@"player.classList.remove('ad-showing')"];
+    [self expectationForPredicate:failed evaluatedWithObject:self handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"protectedPlaybackFailures > 1"]
+              evaluatedWithObject:self handler:nil].inverted = YES;
+    [self waitForExpectationsWithTimeout:1.2 handler:nil];
+    XCTAssertEqual(self.protectedPlaybackFailures, 1u);
+    XCTAssertEqual(self.embedRestrictionCount, 0u);
+}
+
+- (void)testYouTubeProtectedPlaybackRequiresMatchingVideoAndNoClearTracks {
+    BrowserWebView *page = [self protectedYouTubeFixture];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"response.videoDetails.videoId='YE7VzlLtp-4';"
+         "afterFirstPoll(()=>{response.videoDetails.videoId='d1cjv4So_Ys';"
+             "response.streamingData={licenseInfos:[{drmFamily:'FAIRPLAY'}]}})"];
+    XCTAssertTrue([self needsYouTubeEmbed:page]);
+    for (NSString *group in @[@"formats", @"adaptiveFormats", @"hlsFormats"]) {
+        [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:
+            @"response.streamingData={...streams,%@:[{mimeType:'video/mp4'}]}", group]];
+        XCTAssertTrue([self needsYouTubeEmbed:page], @"%@", group);
+    }
+    [page stringByEvaluatingJavaScriptFromString:
+        @"response.streamingData=streams;response.playabilityStatus.status='LOGIN_REQUIRED';player.classList.add('ytp-error')"];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertEqual(self.protectedPlaybackFailures, 0u);
+}
+
+- (void)testYouTubeProtectedPlaybackCheckEndsOnSameDocumentNavigation {
+    BrowserWebView *page = [self protectedYouTubeFixture];
+    [page stringByEvaluatingJavaScriptFromString:@"state=3;v.readyState=0;seconds=0"];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    [page stringByEvaluatingJavaScriptFromString:
+        @"history.pushState({},'', '/watch?v=YE7VzlLtp-4');dispatchEvent(new Event('yt-navigate-finish'));"
+         "response.videoDetails.videoId='YE7VzlLtp-4';response.streamingData={formats:[{mimeType:'video/mp4'}]};"
+         "player.classList.add('ytp-error')"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"pageURL.query == 'v=YE7VzlLtp-4'"]
+              evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertTrue([self needsYouTubeEmbed:page]);
+    XCTAssertEqual(self.protectedPlaybackFailures, 0u);
+}
+
+- (void)testYouTubeProtectedPlaybackDefersThePromptInAnInactiveTab {
+    BrowserWebView *page = [self protectedYouTubeFixture];
+    self.inactiveTab = YES;
+    [page stringByEvaluatingJavaScriptFromString:@"player.classList.add('ytp-error')"];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    [page stringByEvaluatingJavaScriptFromString:@"document.readyState"];
+    XCTAssertEqual(self.protectedPlaybackFailures, 0u);
+    self.inactiveTab = NO;
+    [page resumeProtectedYouTubeCheck];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"protectedPlaybackFailures == 1"]
+              evaluatedWithObject:self handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testYouTubeProtectedStartupCountsOnlyTimeWaitingForTheFeature {
+    BrowserWebView *page = [self protectedYouTubeFixture];
+    NSString *result = [page stringByEvaluatingJavaScriptFromString:
+        @"const protection=window[Symbol.for('com.hhq365.tvbro.protection')];"
+         "let clock=0;const sample=()=>protection.check('d1cjv4So_Ys',player,true,clock+=1000);"
+         "const wait=n=>Array.from({length:n},sample).every(value=>value==='wait');"
+         "Object.defineProperty(v,'videoWidth',{value:0,writable:true});"
+         "state=3;player.classList.add('ad-interrupting');"
+         "const ad=wait(20);player.classList.remove('ad-interrupting');"
+         "const start=wait(10);state=2;const paused=wait(20);state=3;"
+         "const retry=wait(10);clock+=30000;const foreground=wait(12);"
+         "[ad,start,paused,retry,foreground,sample()].join(',')"];
+    XCTAssertEqualObjects(result, @"true,true,true,true,true,failed");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"protection.reset();state=1;v.videoWidth=1280;const first=sample();seconds++;"
+         "[first,sample()].join(',')"], @"wait,playing");
+}
+
+- (void)testYouTubeProtectedFormatsCanArriveAfterManualPlayInTheEmbed {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadPlayerFixture:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?autoplay=0"];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"const id='d1cjv4So_Ys',position=window[Symbol.for('com.hhq365.tvbro.position')];"
+         "const response={playabilityStatus:{status:'OK'},videoDetails:{videoId:id}};"
+         "player.getPlayerResponse=()=>response;"
+         "const before=position(id,false,0);"
+         "response.streamingData={adaptiveFormats:[{drmFamilies:['FAIRPLAY']}]};"
+         "[before,position(id,false,0),position(id,true,0),position('YE7VzlLtp-4',false,0)].join(',')"],
+         @",protected,,");
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"player.querySelector('video').remove();player.classList.add('ytp-error');"
+         "const missing=position(id,false,0);player.getPlayerState=()=>2;"
+         "[missing,position(id,false,0)].join(',')"], @"protected,");
+}
+
+- (void)testYouTubeProtectedLateHandoffForwardsPlayOnlyOnce {
+    BrowserWebView *page = [self protectedYouTubeFixture];
+    [page stringByEvaluatingJavaScriptFromString:@"state=2"];
+    for (int i=0; i<2; i++) {
+        [page tryProtectedYouTubePlayback:@"d1cjv4So_Ys" requested:YES afterEmbed:YES];
+    }
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"starts"], @"1");
+    page = [self protectedYouTubeFixture];
+    [page tryProtectedYouTubePlayback:@"d1cjv4So_Ys" requested:NO afterEmbed:YES];
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"starts"], @"0");
 }
 
