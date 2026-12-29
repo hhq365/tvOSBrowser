@@ -656,6 +656,58 @@
     XCTAssertEqual(tab.reloadCount, 0u);
 }
 
+- (void)testYouTubeTextSizeFollowsNewTitlesAndCommentsWithoutScalingMedia {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:
+        @"<!doctype html><style>html{font-size:10px}h3,#video-title,h3 span{font:16px/22px sans-serif}"
+         ".ytLockupMetadataViewModelTitle{max-height:44px}"
+         "#content-text,#content-text span{font:14px/20px sans-serif}#thumbnail{width:24em}#movie_player{height:36rem}</style>"
+         "<yt-attributed-string></yt-attributed-string>"
+         "<ytd-browse page-subtype=home><ytd-rich-grid-renderer><div id=contents>"
+         "<ytd-rich-item-renderer><div id=thumbnail></div><yt-lockup-view-model>"
+         "<h3><a class=ytLockupMetadataViewModelTitle href='/watch?v=d1cjv4So_Ys'><span>First</span></a></h3>"
+         "</yt-lockup-view-model></ytd-rich-item-renderer></div></ytd-rich-grid-renderer></ytd-browse>"
+         "<div id=movie_player></div>"
+         "<script>Object.defineProperty(document.querySelector('yt-attributed-string'),'style',{value:Symbol()});"
+         "const metrics=()=>[...document.querySelectorAll('h3 span,#video-title,#content-text span')].map(el=>{"
+            "const s=getComputedStyle(el);return s.fontSize+'/'+s.lineHeight"
+         "}).join(',');"
+         "const media=()=>[document.querySelector('#thumbnail').offsetWidth,document.querySelector('#movie_player').offsetHeight].join();"
+         "const before=media()</script>" inView:page url:@"https://www.youtube.com/"];
+    [page updateTextFontSize:150];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"metrics()"], @"24px/33px");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"getComputedStyle(document.querySelector('h3 a')).maxHeight"], @"66px");
+    // YouTube appends cards and comments after the initial navigation finishes.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"document.querySelector('#contents').insertAdjacentHTML('beforeend',"
+         "'<ytd-rich-item-renderer><yt-formatted-string id=video-title>Later</yt-formatted-string></ytd-rich-item-renderer>');"
+         "history.pushState({},'', '/watch?v=d1cjv4So_Ys');"
+         "document.body.insertAdjacentHTML('beforeend','<ytd-comments><ytd-comment-view-model>"
+         "<yt-attributed-string id=content-text><span>Reply</span></yt-attributed-string></ytd-comment-view-model></ytd-comments>')"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"metrics()"], @"24px/33px,24px/33px,21px/30px");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"media()===before"], @"1");
+    [page updateTextFontSize:50];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"metrics()"], @"8px/11px,8px/11px,7px/10px");
+    [page updateTextFontSize:100];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"metrics()"], @"16px/22px,16px/22px,14px/20px");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"getComputedStyle(document.querySelector('h3 a')).maxHeight"], @"44px");
+}
+
+- (void)testTextSizeSkipsCustomElementsWithShadowedStyle {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:@"<!doctype html><custom-icon></custom-icon><p style='font-size:20px'>Text</p>"
+                    "<script>Object.defineProperty(document.querySelector('custom-icon'),'style',{value:Symbol()})</script>"
+             inView:page url:@"https://example.org/"];
+    [page updateTextFontSize:150];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"getComputedStyle(document.querySelector('p')).fontSize"], @"30px");
+    [page updateTextFontSize:100];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"document.querySelector('p').style.fontSize"], @"20px");
+}
+
 - (NSString *)videoGridFixture {
     return @"<!doctype html><style>"
         "#contents{display:flex;flex-wrap:wrap;width:1200px;--ytd-rich-grid-items-per-row:3}"

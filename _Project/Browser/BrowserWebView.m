@@ -912,7 +912,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
     } else {
         BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
-        for (NSString *name in @[@"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview", @"BrowserBilibili"]) {
+        for (NSString *name in @[@"BrowserTextSize", @"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview", @"BrowserBilibili"]) {
             NSString *script = BrowserScriptResource(name);
             if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
         }
@@ -1522,6 +1522,13 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     // Some cards call window.open from a click handler without an anchor.
     if (!url) self.bilibiliWindowDeadline = CACurrentMediaTime() + 1;
     return NO;
+}
+
+- (void)updateTextFontSize:(NSUInteger)percent {
+    if (self.embeddedPlayback) return;
+    NSString *script = [NSString stringWithFormat:
+        @"window[Symbol.for('com.hhq365.tvbro.textSize')]?.(%lu)", (unsigned long)percent];
+    [self evaluateJavaScript:script completion:^(__unused id value) {}];
 }
 
 - (void)updateYouTubeColumns {
