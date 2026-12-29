@@ -5,6 +5,39 @@
     let active = null;
     let account = null;
 
+    // The home feed's swap button refreshes the recommendation block in
+    // place. Wait for new links so a failed swap leaves the reader in place.
+    let swapping = false;
+    window[Symbol.for('com.hhq365.tvbro.refresh')] = () => {
+        if (location.pathname !== '/' || !['www.bilibili.com', 'bilibili.com'].includes(location.hostname)) return false;
+        const feed = document.querySelector('.recommended-container_floor-aside');
+        const button = feed?.querySelector('.feed-roll-btn button.roll-btn');
+        if (!button) return false;
+        if (swapping || button.disabled) return true;
+        const links = () => Array.from(feed.querySelectorAll('.feed-card .bili-video-card__info--tit a[href]'),
+            a => a.pathname);
+        const old = links();
+        if (!old.length) return false;
+        const y = scrollY;
+        const observer = new MutationObserver(() => {
+            if (!links().some(link => !old.includes(link))) return;
+            finish();
+            if (location.pathname === '/' && Math.abs(scrollY - y) < 2) scrollTo(0, 0);
+        });
+        function finish() {
+            observer.disconnect();
+            clearTimeout(timeout);
+            removeEventListener('pagehide', finish);
+            swapping = false;
+        }
+        const timeout = setTimeout(finish, 10000);
+        addEventListener('pagehide', finish);
+        swapping = true;
+        observer.observe(feed, {childList:true, subtree:true, attributes:true, attributeFilter:['href']});
+        button.click();
+        return true;
+    };
+
     // The signed-in header avatar links to the user's space. Keep that URL
     // available for a long press, without treating the panel's links as triggers.
     function accountTrigger(hit) {

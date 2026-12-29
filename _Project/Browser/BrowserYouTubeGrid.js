@@ -13,6 +13,31 @@
     // Only the home grid uses shelf placement and parks distant cards.
     let columns, enabled, activeGrid, contents, batch;
 
+    // Reloading the HTML can return exactly the previous recommendations.
+    // YouTube's own navigation requests a fresh feed and scrolls it to the
+    // top when it arrives. Do not use the home logo on other lists.
+    window[Symbol.for('com.hhq365.tvbro.refresh')] = () => {
+        if (location.pathname !== '/' || !document.querySelector(home)) return false;
+        const chips = [...document.querySelectorAll('ytd-feed-filter-chip-bar-renderer yt-chip-cloud-chip-renderer')];
+        const selected = chips.find(chip => chip.hasAttribute('selected') ||
+            chip.querySelector('button[aria-selected=true]'));
+        if (selected && selected !== chips[0]) {
+            // Reapply the current topic in one turn. The logo alone would
+            // leave "Recently uploaded" and other topics on "All".
+            const all = chips[0].querySelector('button');
+            const topic = selected.querySelector('button');
+            if (!all || !topic || all.disabled || topic.disabled) return false;
+            all.click();
+            topic.click();
+            return true;
+        }
+        const logo = document.querySelector('ytd-masthead a#logo[href]');
+        if (!logo || logo.origin !== location.origin || logo.pathname !== '/' ||
+            (logo.target && logo.target !== '_self') || logo.hasAttribute('download')) return false;
+        logo.click();
+        return true;
+    };
+
     // Only a continuation POST belongs to the trailing loader. In particular,
     // the same browse endpoint also serves navigation and changes of filter.
     const send = window.fetch.bind(window);

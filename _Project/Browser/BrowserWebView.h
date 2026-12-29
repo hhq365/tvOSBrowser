@@ -82,6 +82,8 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)tryProtectedYouTubePlayback:(NSString *)videoID requested:(BOOL)requested afterEmbed:(BOOL)afterEmbed;
 - (void)resumeProtectedYouTubeCheck;
 - (void)stopLoading;
+// The toolbar refresh is distinct from reloading after recovery or a settings change.
+- (void)reloadFromTop;
 - (void)reload;
 - (void)recoverYouTubePageIfNeeded;
 - (void)checkForEmptyYouTubePageWhileActive:(BOOL (^)(void))stillActive;
