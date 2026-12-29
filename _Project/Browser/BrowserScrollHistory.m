@@ -3,6 +3,7 @@
 #import "BrowserYouTubePlayer.h"
 
 static char BrowserListOffsetContext;
+static char BrowserListSizeContext;
 
 @interface BrowserHistoryPosition : NSObject
 @property (nonatomic) CGPoint offset;
@@ -39,6 +40,7 @@ static char BrowserListOffsetContext;
     CGFloat _lastLayoutHeight;
     CGFloat _targetY;
     BOOL _grid;
+    BOOL _gridResizePending;
     NSObject *_gridProbe;
     CFTimeInterval _nextProbe;
     CGFloat _gridEnd;
@@ -53,6 +55,7 @@ static char BrowserListOffsetContext;
         _page = page;
         _scroll = page.scrollView;
         [_scroll addObserver:self forKeyPath:@"contentOffset" options:0 context:&BrowserListOffsetContext];
+        [_scroll addObserver:self forKeyPath:@"contentSize" options:NSKeyValueObservingOptionOld context:&BrowserListSizeContext];
         // Two visits to the same URL can have different positions. Let WebKit
         // discard the corresponding record when it prunes a history entry.
         _positions = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
@@ -63,6 +66,7 @@ static char BrowserListOffsetContext;
 
 - (void)dealloc {
     [_scroll removeObserver:self forKeyPath:@"contentOffset" context:&BrowserListOffsetContext];
+    [_scroll removeObserver:self forKeyPath:@"contentSize" context:&BrowserListSizeContext];
 }
 
 // WebKit resets the offset, then the document size, *before* reporting a
@@ -70,6 +74,23 @@ static char BrowserListOffsetContext;
 // deliberate return to the top. Never wait for JavaScript on this path.
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
+    if (context == &BrowserListSizeContext) {
+        if (!_grid || _gridResizePending) return;
+        CGFloat oldHeight = [change[NSKeyValueChangeOldKey] CGSizeValue].height;
+        if (_scroll.contentSize.height <= oldHeight ||
+            ![self atGridEndAtY:_scroll.contentOffset.y contentHeight:oldHeight]) return;
+        // A batch arrived while resting at the limit. Refresh the bound
+        // before the next short swipe, without replaying any blocked input.
+        _gridResizePending = YES;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            typeof(self) history = weakSelf;
+            if (!history) return;
+            history->_gridResizePending = NO;
+            if (history->_grid) [history sampleGridAtTime:CACurrentMediaTime()];
+        });
+        return;
+    }
     if (context != &BrowserListOffsetContext) {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
         return;
@@ -168,12 +189,16 @@ static char BrowserListOffsetContext;
 
 // A grid can end at the last real row, before WebKit's trailing placeholders.
 // Do not depend on the throttled layout probe to catch a single short press.
-- (BOOL)reachedGridEndAtY:(CGFloat)y {
+- (BOOL)atGridEndAtY:(CGFloat)y contentHeight:(CGFloat)contentHeight {
     if (!_grid) return NO;
     CGFloat height = CGRectGetHeight(_scroll.bounds);
-    CGFloat end = MAX(0, _scroll.contentSize.height - height);
+    CGFloat end = MAX(0, contentHeight - height);
     if (_gridEnd != 0) end = MIN(end, _gridEnd);
-    if (height <= 0 || y < end - 1) return NO;
+    return height > 0 && y >= end - 1;
+}
+
+- (BOOL)reachedGridEndAtY:(CGFloat)y {
+    if (![self atGridEndAtY:y contentHeight:_scroll.contentSize.height]) return NO;
     [_page evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.grid')]?.retry?.()"
                     completion:^(__unused id result) {}];
     return YES;

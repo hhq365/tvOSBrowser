@@ -188,10 +188,9 @@ static UIImage *BrowserPointerCursor(void) {
     if (nextOffset.y > contentOffset.y) {
         nextOffset.y = [self.host browserRemoteInputControllerLimitScrollY:nextOffset.y];
     }
-    // Even a swipe with zero remaining scroll range can ask for the next
-    // batch. Consume it once at the edge, including while still loading.
-    if (self.canRetryAtEnd && delta.y > 0 && contentOffset.y >= 0 &&
-        contentOffset.y <= MAX(0, size.height - viewport.height) &&
+    // A shrinking list can leave the offset past its new end. Keep the
+    // position, but let a fresh downward gesture ask for the next batch.
+    if (self.canRetryAtEnd && delta.y > 0 && contentOffset.y >= 0 && isfinite(nextOffset.y) &&
         [self.host browserRemoteInputControllerReachedEndAtY:nextOffset.y]) {
         self.canRetryAtEnd = NO;
     }

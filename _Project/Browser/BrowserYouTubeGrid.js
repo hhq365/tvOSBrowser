@@ -10,11 +10,19 @@
     const loadingBlock = ':is(' + ghost + ',div:has(> :is(' + tile + '):first-child))';
     const loader = 'ytd-continuation-item-renderer,' + loadingBlock + ',' + tile;
     const sheet = document.createElement('style');
-    let columns, enabled, contents, batch;
+    // Only the home grid uses shelf placement and parks distant cards.
+    let columns, enabled, activeGrid, contents, batch;
 
     // Only a continuation POST belongs to the trailing loader. In particular,
     // the same browse endpoint also serves navigation and changes of filter.
     const send = window.fetch.bind(window);
+    function trailingMarker(list) {
+        let item = list?.lastElementChild;
+        for (let n = 0; item && n < 48; n++, item = item.previousElementSibling) {
+            if (item.localName === 'ytd-continuation-item-renderer') return item;
+            if (!item.hidden && !item.matches('style,script,template,' + loader)) break;
+        }
+    }
     function continuation(marker) {
         return marker?.data?.continuationEndpoint?.continuationCommand?.token;
     }
@@ -32,7 +40,23 @@
     }
 
     function cancelBatch() { batch?.cancel(); }
-    function retry() { batch?.resume?.(); }
+    const answered = new WeakMap();
+    function retry() {
+        if (batch) return batch.resume?.();
+        if (!enabled || document.hidden) return;
+        trackGrid();
+        measureTail();
+        const marker = early;
+        if (!marker || answered.get(marker) === continuation(marker) ||
+            marker.hasAttribute('data-tvbro-recheck')) return;
+        const rect = marker.getBoundingClientRect();
+        if (rect.top >= innerHeight || rect.bottom <= 0) return;
+        // A fresh Down at the limit cannot scroll the marker back into view.
+        // Give YouTube a new intersection without moving the list or issuing
+        // a second request for a continuation it has already sent.
+        marker.setAttribute('data-tvbro-recheck', '');
+        requestAnimationFrame(() => requestAnimationFrame(() => marker.removeAttribute('data-tvbro-recheck')));
+    }
     addEventListener('yt-navigate-start', cancelBatch);
     addEventListener('pagehide', cancelBatch);
 
@@ -42,7 +66,7 @@
     async function loadBatch(request, marker, token) {
         const url = location.href, list = marker.parentNode;
         const current = () => enabled && location.href === url && list.isConnected &&
-            marker === list.lastElementChild && continuation(marker) === token &&
+            marker === trailingMarker(list) && continuation(marker) === token &&
             list.matches(grid + ' > #contents');
         if (!await isContinuation(request, token)) return send(request);
         const abort = () => new DOMException('Grid changed', 'AbortError');
@@ -65,7 +89,10 @@
                 if (error) {
                     attempt?.abort();
                     reject(error);
-                } else resolve(response);
+                } else {
+                    answered.set(marker, token);
+                    resolve(response);
+                }
             }
 
             function failed() {
@@ -119,7 +146,7 @@
         if (!raw.includes(path)) return send(input, init);
         const url = new URL(raw, document.baseURI);
         if (url.origin !== location.origin || url.pathname !== path) return send(input, init);
-        const marker = document.querySelector(grid + ' > #contents > ytd-continuation-item-renderer:last-child');
+        const marker = trailingMarker(document.querySelector(grid + ' > #contents'));
         const token = continuation(marker);
         if (typeof token !== 'string' || !token || !marker.previousElementSibling) return send(input, init);
         return loadBatch(new Request(input, init), marker, token);
@@ -187,11 +214,14 @@
     // Appending a batch only changes height and needs no full remeasurement.
     let width;
     const resize = window.ResizeObserver && new ResizeObserver(([entry]) => {
-        if (entry?.target !== contents || !entry.contentRect.width) return;
-        if (width && width !== entry.contentRect.width) resetRows();
+        if (entry?.target !== activeGrid || !entry.contentRect.width) return;
+        if (contents && width && width !== entry.contentRect.width) resetRows();
         width = entry.contentRect.width;
+        measureTail();
     });
     const changes = new MutationObserver(records => {
+        scheduleTail();
+        if (!contents) return;
         for (const {addedNodes, removedNodes} of records) {
             for (const card of removedNodes) {
                 if (card.nodeType !== 1) continue;
@@ -203,18 +233,23 @@
         }
         placeShelves();
     });
-    function trackHome() {
-        const next = enabled && location.pathname === '/' ? document.querySelector(grid + ' > #contents') : null;
-        if (next === contents) return;
+    function trackGrid() {
+        const next = enabled ? document.querySelector(grid + ' > #contents') : null;
+        const nextHome = location.pathname === '/' ? next : null;
+        if (next === activeGrid && contents === nextHome) return;
         changes.disconnect();
+        filling.disconnect();
         resize?.disconnect();
+        alignMarker(null);
         width = 0;
-        contents = next;
+        activeGrid = next;
+        contents = nextHome;
         resetRows();
-        if (contents) {
-            changes.observe(contents, {childList: true});
-            resize?.observe(contents);
-            placeShelves();
+        if (next) {
+            changes.observe(next, {childList: true});
+            resize?.observe(next);
+            if (contents) placeShelves();
+            scheduleTail();
         }
     }
 
@@ -224,7 +259,7 @@
         enabled = isGrid;
         if (batch && !batch.current()) cancelBatch();
         columns = count;
-        trackHome();
+        trackGrid();
         if (changed && contents && previous === contents) {
             resetRows();
             placeShelves();
@@ -235,11 +270,15 @@
         }
         if (sheet.isConnected && sheet.dataset.columns === String(count)) return;
         sheet.dataset.columns = String(count);
-        // Trim only trailing loading blocks, never the first loading screen,
-        // the continuation trigger itself, or a real row of cards.
+        // Trim only trailing loading blocks, keeping the first screen intact.
+        const marker = grid + ' > #contents > ytd-continuation-item-renderer';
         let css = grid + ' > #contents > ' + loadingBlock + ':not(:first-child)' +
             '{max-height:8vh!important;overflow:hidden!important}' +
-            grid + ' > #contents > ytd-continuation-item-renderer[data-tvbro-paused]{visibility:hidden!important}';
+            marker + '[data-tvbro-paused]{visibility:hidden!important}' +
+            marker + '[data-tvbro-recheck]{translate:0 calc(-100% - 110vh)!important}' +
+            marker + '[data-tvbro-early]{margin-top:calc(-1 * var(--tvbro-lead))!important;' +
+                'padding-top:var(--tvbro-lead)!important;pointer-events:none!important}' +
+            marker + '[data-tvbro-early] > #button{pointer-events:auto!important}';
         const parked = home + ' > ' + video + '[data-tvbro-parked]:not(:focus-within)';
         css += parked + '{box-sizing:border-box!important;height:var(--tvbro-card-height)!important}' +
             parked + ' > yt-lockup-view-model:only-child{display:none!important}';
@@ -281,20 +320,46 @@
         return waiting >= 2 && waiting > ready;
     }
 
-    // A page can swap skeletons for cards without changing scrollHeight.
-    // The tail bounds the scroll range. Covers only affect its speed.
-    function sample() {
-        if (!enabled || !innerWidth) return null;
-        if (!contents?.isConnected || !contents.matches(grid + ' > #contents')) trackHome();
-        const list = contents || document.querySelector(grid + ' > #contents');
+    // Extend YouTube's own intersection target to the top of the last row.
+    // Equal padding keeps its spinner and placeholders below the videos.
+    let early, frame;
+    function alignMarker(marker, distance) {
+        if (early && early !== marker) {
+            early.removeAttribute('data-tvbro-early');
+            early.style.removeProperty('--tvbro-lead');
+        }
+        early = marker;
+        if (!marker || marker.hasAttribute('data-tvbro-recheck')) return;
+        const old = parseFloat(marker.style.getPropertyValue('--tvbro-lead')) || 0;
+        const lead = Math.max(0, Math.ceil(distance + old));
+        if (lead === old) return;
+        marker.style.setProperty('--tvbro-lead', lead + 'px');
+        marker.setAttribute('data-tvbro-early', '');
+    }
+
+    function scheduleTail() {
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+            frame = null;
+            measureTail();
+        });
+    }
+
+    // A card can receive its link after scrolling stops, without resizing
+    // the grid. Watch only the unfinished tail, never the entire feed.
+    const filling = new MutationObserver(scheduleTail);
+    function measureTail() {
+        filling.disconnect();
         let edge = -1, pending = false, trigger = 0;
-        if (list) {
-            let item = list.lastElementChild;
+        let marker, distance;
+        if (activeGrid) {
+            let item = activeGrid.lastElementChild;
             for (let n = 0; item && n < 48; n++, item = item.previousElementSibling) {
                 if (item.hidden || item.matches('style,script,template')) continue;
                 if (item.localName === 'ytd-continuation-item-renderer') {
                     trigger = item.getBoundingClientRect().top + scrollY;
                     pending = true;
+                    marker = item;
                     continue;
                 }
                 if (item.matches(loadingBlock + ',' + tile)) {
@@ -310,6 +375,9 @@
                 if (!pending && linked) break;
                 const rect = item.getBoundingClientRect();
                 if (!rect.width || !rect.height) continue;
+                if (!linked && trigger) {
+                    filling.observe(item, {childList: true, subtree: true, attributeFilter: ['href']});
+                }
                 if (!linked && !item.textContent.trim()) {
                     // These cards are already being populated. The marker
                     // after them belongs to the following batch.
@@ -318,17 +386,27 @@
                     continue;
                 }
                 if (pending) {
-                    // Include the continuation marker even with extra spacing
-                    // below the last row. It needs to enter the viewport.
+                    if (linked && trigger && marker.data?.trigger === 'CONTINUATION_TRIGGER_ON_ITEM_SHOWN' &&
+                        continuation(marker)) {
+                        distance = trigger - scrollY - rect.top;
+                        trigger = 0;
+                    }
                     edge = Math.max(rect.bottom + scrollY, trigger - 0.1 * innerHeight) / innerWidth;
                 }
                 break;
             }
         }
-        return [scrollY / innerWidth, edge, !!list && waitingForCovers(list)];
+        alignMarker(distance == null ? null : marker, distance);
+        return edge;
+    }
+
+    function sample() {
+        if (!enabled || !innerWidth) return null;
+        if (!activeGrid?.isConnected || !activeGrid.matches(grid + ' > #contents')) trackGrid();
+        return [scrollY / innerWidth, measureTail(), !!activeGrid && waitingForCovers(activeGrid)];
     }
 
     window[Symbol.for('com.hhq365.tvbro.grid')] = {configure, sample, retry};
-    addEventListener('DOMContentLoaded', trackHome);
-    addEventListener('yt-navigate-finish', trackHome);
+    addEventListener('DOMContentLoaded', trackGrid);
+    addEventListener('yt-navigate-finish', trackGrid);
 })();
