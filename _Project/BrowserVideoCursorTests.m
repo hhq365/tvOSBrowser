@@ -21,6 +21,7 @@
     UIView *_root;
     UIScrollView *_page;
     BrowserRemoteInputController *_input;
+    BOOL _listActive;
     BOOL _supportsCursor;
     void (^_menuCheck)(BOOL);
     NSMutableArray *_actions;
@@ -46,16 +47,21 @@
     [super tearDown];
 }
 
-// The host has an active video and no other native controls in focus.
-- (BOOL)browserRemoteInputControllerVideoActive { return YES; }
-- (BOOL)browserRemoteInputControllerSupportsVideoCursor { return _supportsCursor; }
+// The host starts with an active video and no other native controls in focus.
+- (BOOL)browserRemoteInputControllerVideoActive { return !_listActive; }
+- (BOOL)browserRemoteInputControllerSupportsVideoCursor { return !_listActive && _supportsCursor; }
 - (BOOL)browserRemoteInputControllerHomeActive { return NO; }
 - (BOOL)browserRemoteInputControllerTopBarFocusActive { return NO; }
 - (BOOL)browserRemoteInputControllerTabOverviewVisible { return NO; }
 - (UIViewController *)browserRemoteInputControllerPresentedViewController { return nil; }
 - (UIScrollView *)browserRemoteInputControllerActiveScrollView { return _page; }
 - (CGFloat)browserRemoteInputControllerLimitScrollY:(CGFloat)target { return target; }
-- (BOOL)browserRemoteInputControllerReachedEndAtY:(CGFloat)y { return NO; }
+- (void)browserRemoteInputControllerWillMove {}
+- (BOOL)browserRemoteInputControllerReachedEndAtY:(CGFloat)y {
+    if (!_listActive || y < _page.contentSize.height - _page.bounds.size.height) return NO;
+    [_actions addObject:@(y)];
+    return YES;
+}
 - (void)browserRemoteInputControllerSetWebInteractionEnabled:(BOOL)enabled {}
 - (void)browserRemoteInputControllerCancelHover {}
 - (void)browserRemoteInputControllerHoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion { completion(YES); }
@@ -100,6 +106,29 @@
     XCTAssertTrue([_input applyManualScrollDelta:CGPointMake(0, 90)]);
     XCTAssertEqualWithAccuracy(_page.contentOffset.y, 1080, 0.1);
     XCTAssertFalse([_input applyManualScrollDelta:CGPointMake(0, 90)]);
+}
+
+- (void)testEachNewCursorSwipeCanRetryPastAShrunkenListEndWithoutJumping {
+    _listActive = YES;
+    [_input refreshInteractionState];
+    _input.cursorView.frame = CGRectMake(960, 1072, 64, 64);
+    for (NSNumber *height in @[@2159.5, @1080]) {
+        NSUInteger before = _actions.count;
+        _page.contentSize = CGSizeMake(3840, height.doubleValue);
+        _page.contentOffset = CGPointMake(0, 1080);
+        BrowserRemoteEventFixture *touch = [BrowserRemoteEventFixture new];
+        NSSet *touches = [NSSet setWithObject:touch];
+        [_input handleTouchesBegan:touches withEvent:(id)touch];
+        for (int i = 0; i < 3; i++) {
+            touch.location = CGPointMake(0, 30 * i);
+            [_input handleTouchesMoved:touches withEvent:(id)touch];
+        }
+        [_input handleTouchesEnded];
+        XCTAssertFalse([_input applyManualScrollDelta:CGPointMake(0, 50)]);
+        XCTAssertEqualWithAccuracy(_page.contentOffset.y, 1080, 0.1);
+        XCTAssertEqual(_actions.count, before + 1);
+        XCTAssertEqualObjects(_actions.lastObject, @1080);
+    }
 }
 
 - (void)testSelectOnlyTargetsVideoControlsAfterDeliberateMovement {

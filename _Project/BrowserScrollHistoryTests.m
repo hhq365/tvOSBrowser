@@ -346,6 +346,83 @@
     return page;
 }
 
+- (void)testPartialLastRowTriggersTheNextBatchAsSoonAsItAppears {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"grid.style.paddingTop='40px';grid.children[11].remove();"
+         "const marker=grid.lastElementChild,height=grid.offsetHeight;"
+         "marker.data={trigger:'CONTINUATION_TRIGGER_ON_ITEM_SHOWN',"
+             "continuationEndpoint:{continuationCommand:{token:'next'}}};"
+         "grid.append(document.createElement('style'))"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"requested"], @"0");
+    // Reveal just four pixels of row four, then leave the remote alone.
+    [page stringByEvaluatingJavaScriptFromString:@"scrollTo(0,44)"];
+    NSPredicate *visible = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"requested"] boolValue];
+    }];
+    [self expectationForPredicate:visible evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"scrollY===44 && grid.offsetHeight===height && "
+         "document.elementFromPoint(100,718).closest('ytd-rich-item-renderer')===grid.children[9]"], @"1");
+    // Never advance across empty rows still being filled by the current batch.
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"grid.children[11].insertAdjacentHTML('beforebegin',empty.repeat(18));"
+         "window[Symbol.for('com.hhq365.tvbro.grid')].sample();"
+         "marker.getBoundingClientRect().top>innerHeight*2"], @"1");
+}
+
+- (void)testDownAtAFullLastRowRechecksAMissedIntersectionWithoutScrolling {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const marker=grid.lastElementChild;let shown=0;"
+         "marker.data={trigger:'CONTINUATION_TRIGGER_ON_ITEM_SHOWN',"
+             "continuationEndpoint:{continuationCommand:{token:'next'}}};"
+         "new IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting)shown++}).observe(marker);"
+         "scrollTo(0,document.scrollingElement.scrollHeight)"];
+    NSPredicate *first = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"shown===1"] boolValue];
+    }];
+    [self expectationForPredicate:first evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    CGFloat bottom = page.scrollView.contentOffset.y;
+    XCTAssertGreaterThan(bottom, 240);
+    XCTAssertTrue([page.scrollHistory reachedGridEndAtY:bottom]);
+    NSPredicate *again = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"shown===2"] boolValue];
+    }];
+    [self expectationForPredicate:again evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, bottom, 1);
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
+
+    // Appending while stationary should unlock the very next short swipe.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"document.getElementById('loading').insertAdjacentHTML('beforebegin',card.repeat(12))"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, bottom, 1);
+    XCTAssertEqualWithAccuracy([page.scrollHistory limitScrollY:bottom+90], bottom+90, 1);
+}
+
+- (void)testGridRechecksAnUnchangedRowWhenItsLastLinkArrives {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const marker=grid.lastElementChild,link=grid.children[11].firstElementChild;"
+         "marker.data={trigger:'CONTINUATION_TRIGGER_ON_ITEM_SHOWN',"
+             "continuationEndpoint:{continuationCommand:{token:'next'}}};"
+         "link.removeAttribute('href');window[Symbol.for('com.hhq365.tvbro.grid')].sample();"
+         "scrollTo(0,10)"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"requested"], @"0");
+    [page stringByEvaluatingJavaScriptFromString:@"link.href='/watch?v=d1cjv4So_Ys'"];
+    NSPredicate *ready = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        return [[page stringByEvaluatingJavaScriptFromString:@"requested && scrollY===10"] boolValue];
+    }];
+    [self expectationForPredicate:ready evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
 // Install the bundled script over an offline transport. Construct a Request
 // on every send so a second attempt cannot reuse an already consumed body.
 - (void)startGridRequests:(NSString *)commands inPage:(BrowserWebView *)page {
@@ -388,8 +465,10 @@
          "statuses.push((await fetch('https://www.youtube.com.example.org'+endpoint,post)).status);"
          "statuses.push((await fetch('/youtubei/v1/player',post)).status);"
          "api.configure(false,0);statuses.push((await fetch(endpoint,post)).status);api.configure(true,3);"
+         "marker.data.trigger='CONTINUATION_TRIGGER_ON_ITEM_SHOWN';grid.append(document.createElement('style'));"
          "reply=async()=>new Response(null,{status:429});"
          "statuses.push((await fetch(endpoint,post)).status);api.retry();"
+         "if(marker.hasAttribute('data-tvbro-recheck'))return 'retried rate limit';"
          "return [...statuses,requests.length,paused()].join(',')" inPage:page];
     XCTAssertEqualObjects(result, @"503,503,503,503,429,5,false");
 }
