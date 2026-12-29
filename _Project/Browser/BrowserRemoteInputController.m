@@ -165,11 +165,10 @@ static UIImage *BrowserPointerCursor(void) {
 
 - (void)showVideoCursor {
     if (!self.videoCursor) {
-        self.videoCursor = [[UIImageView alloc] initWithFrame:self.cursorView.bounds];
+        CGRect frame = self.cursorView.bounds;
+        frame.origin = CGPointMake(CGRectGetMidX(self.rootView.bounds), CGRectGetMidY(self.rootView.bounds));
+        self.videoCursor = [[UIImageView alloc] initWithFrame:frame];
         self.videoCursor.image = BrowserDefaultCursor();
-        // The layer position is always the arrow tip, even when it points down.
-        self.videoCursor.layer.anchorPoint = CGPointZero;
-        self.videoCursor.layer.position = CGPointMake(CGRectGetMidX(self.rootView.bounds), CGRectGetMidY(self.rootView.bounds));
         [self.rootView addSubview:self.videoCursor];
     }
     [self resetVideoCursorTimeout];
@@ -265,7 +264,7 @@ static UIImage *BrowserPointerCursor(void) {
         // A Select that starts with the cursor hidden is always a playback
         // command, even if the finger shifts slightly before release.
         self.videoSelectPoint = self.videoOwnsSelect && self.videoCursor ?
-            [NSValue valueWithCGPoint:self.videoCursor.layer.position] : nil;
+            [NSValue valueWithCGPoint:self.videoCursor.frame.origin] : nil;
         if (self.videoSelectPoint) [self resetVideoCursorTimeout];
         self.pageOwnsSelect = !self.hasNativeFocus && ![self.host browserRemoteInputControllerTabOverviewVisible];
         self.contextTriggered = NO;
@@ -407,8 +406,8 @@ static UIImage *BrowserPointerCursor(void) {
     NSObject *token = [NSObject new];
     self.hoverToken = token;
     __weak typeof(self) weakSelf = self;
-    CGPoint tip = self.videoCursor ? self.videoCursor.layer.position : self.cursorView.frame.origin;
-    [self.host browserRemoteInputControllerHoverAtPoint:tip completion:^(BOOL link) {
+    UIImageView *pointer = self.videoCursor ?: self.cursorView;
+    [self.host browserRemoteInputControllerHoverAtPoint:pointer.frame.origin completion:^(BOOL link) {
         typeof(self) self = weakSelf;
         if (self.hoverToken != token) return;
         self.hoverToken = nil;
@@ -436,25 +435,17 @@ static UIImage *BrowserPointerCursor(void) {
 
 - (void)moveCursorByX:(CGFloat)dx y:(CGFloat)dy {
     if (!isfinite(dx) || !isfinite(dy) || (dx == 0 && dy == 0)) return;
-    UIImageView *video = self.videoCursor;
-    CGSize size = self.rootView.bounds.size;
-    if (video) {
-        CGPoint tip = video.layer.position;
-        tip.x = MIN(MAX(tip.x + dx, 0), size.width - 1);
-        tip.y = MIN(MAX(tip.y + dy, 0), size.height - 1);
-        // Mirror the arrow around its tip instead of clipping it at the controls.
-        video.transform = CGAffineTransformMakeScale(tip.x + video.bounds.size.width > size.width ? -1 : 1,
-                                                    tip.y + video.bounds.size.height > size.height ? -1 : 1);
-        video.layer.position = tip;
+    if (!self.videoCursor) [self.host browserRemoteInputControllerWillMove];
+    UIImageView *pointer = self.videoCursor ?: self.cursorView;
+    CGRect frame = pointer.frame;
+    CGFloat x = frame.origin.x + dx, y = frame.origin.y + dy;
+    frame.origin.x = MIN(MAX(x, 0), CGRectGetWidth(self.rootView.bounds) - 8);
+    frame.origin.y = MIN(MAX(y, 0), CGRectGetHeight(self.rootView.bounds) - 8);
+    pointer.frame = frame;
+    if (self.videoCursor) {
         [self scheduleHoverWhileScrolling:NO];
         return;
     }
-    [self.host browserRemoteInputControllerWillMove];
-    CGRect frame = self.cursorView.frame;
-    CGFloat x = frame.origin.x + dx, y = frame.origin.y + dy;
-    frame.origin.x = MIN(MAX(x, 0), size.width - 8);
-    frame.origin.y = MIN(MAX(y, 0), size.height - 8);
-    self.cursorView.frame = frame;
     CGPoint overflow = CGPointMake(x - frame.origin.x, y - frame.origin.y);
     [self applyManualScrollDelta:overflow];
     [self scheduleHoverWhileScrolling:!CGPointEqualToPoint(overflow, CGPointZero)];
