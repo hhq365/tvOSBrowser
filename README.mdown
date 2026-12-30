@@ -120,7 +120,7 @@ Move the pointer over the video to show controls. Select the player's full-scree
 
 In full screen, swipe on the remote to show the pointer and player controls. Press **Select** to click a control or seek on the progress bar. The pointer hides after three seconds of inactivity and stays visible while settings are open. With the pointer hidden, **Select** toggles playback. **Play/Pause**, **Left** and **Right** (seek ten seconds), and **Down** (mute) work with or without the pointer.
 
-With **Block ads** enabled, TV Bro tries to press the YouTube player's **Skip ad** button as soon as it becomes available. Ads without a skip button may still play.
+With **Block ads** enabled, TV Bro filters known ad placements in on-demand YouTube player responses and hides companion ads next to the video. If an ad still plays, TV Bro tries to press YouTube’s **Skip ad** button once it becomes available, even while paused. Ads served without a separate placement or a usable skip button may still play. The watch page and embedded player share the same site setting.
 
 TV Bro recognizes watch, Shorts, live and youtu.be links and keeps a start time supplied through `t` or `start`. The player opens one video at a time. YouTube determines playback availability and quality. Choose **Reload Page** to retry the original player or **Page videos → Reload YouTube player** to retry the embedded player.
 

@@ -40,6 +40,7 @@
 		D9B065532D67F2C3001D58A1 /* BrowserYouTubeVP9.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B065522D67F2C3001D58A1 /* BrowserYouTubeVP9.js */; };
 		D9B0AA532D67F2C3001D58A1 /* BrowserYouTubeProtection.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B0AA522D67F2C3001D58A1 /* BrowserYouTubeProtection.js */; };
 		DA7148532D67F2C3001D58A1 /* BrowserYouTubeWatch.js in Resources */ = {isa = PBXBuildFile; fileRef = DA7148522D67F2C3001D58A1 /* BrowserYouTubeWatch.js */; };
+		DA7149532D67F2C3001D58A1 /* BrowserYouTubeAds.js in Resources */ = {isa = PBXBuildFile; fileRef = DA7149522D67F2C3001D58A1 /* BrowserYouTubeAds.js */; };
 		D9B055532D67F2C3001D58A1 /* BrowserYouTubeControls.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B055522D67F2C3001D58A1 /* BrowserYouTubeControls.js */; };
 		D9B005542D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B005522D67F2C3001D58A1 /* BrowserYouTubeThumbnails.js */; };
 		D9B095542D67F2C3001D58A1 /* BrowserTextSize.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B095522D67F2C3001D58A1 /* BrowserTextSize.js */; };
@@ -50,6 +51,7 @@
 		D9B065542D67F2C3001D58A1 /* BrowserYouTubeVP9.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B065522D67F2C3001D58A1 /* BrowserYouTubeVP9.js */; };
 		D9B0AA542D67F2C3001D58A1 /* BrowserYouTubeProtection.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B0AA522D67F2C3001D58A1 /* BrowserYouTubeProtection.js */; };
 		DA7148542D67F2C3001D58A1 /* BrowserYouTubeWatch.js in Resources */ = {isa = PBXBuildFile; fileRef = DA7148522D67F2C3001D58A1 /* BrowserYouTubeWatch.js */; };
+		DA7149542D67F2C3001D58A1 /* BrowserYouTubeAds.js in Resources */ = {isa = PBXBuildFile; fileRef = DA7149522D67F2C3001D58A1 /* BrowserYouTubeAds.js */; };
 		D9B055542D67F2C3001D58A1 /* BrowserYouTubeControls.js in Resources */ = {isa = PBXBuildFile; fileRef = D9B055522D67F2C3001D58A1 /* BrowserYouTubeControls.js */; };
 		9AD1020E5FC3D22376005004 /* BrowserYouTubePlayerView.m in Sources */ = {isa = PBXBuildFile; fileRef = 9AD1020E5FC3D22376005003 /* BrowserYouTubePlayerView.m */; };
 		A1B49A4E2D680900001D58A1 /* BrowserNavigationService.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A4D2D680900001D58A1 /* BrowserNavigationService.m */; };
@@ -139,6 +141,7 @@
 		D9B065522D67F2C3001D58A1 /* BrowserYouTubeVP9.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubeVP9.js; sourceTree = "<group>"; };
 		D9B0AA522D67F2C3001D58A1 /* BrowserYouTubeProtection.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubeProtection.js; sourceTree = "<group>"; };
 		DA7148522D67F2C3001D58A1 /* BrowserYouTubeWatch.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubeWatch.js; sourceTree = "<group>"; };
+		DA7149522D67F2C3001D58A1 /* BrowserYouTubeAds.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubeAds.js; sourceTree = "<group>"; };
 		D9B055522D67F2C3001D58A1 /* BrowserYouTubeControls.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = BrowserYouTubeControls.js; sourceTree = "<group>"; };
 		9AD1020E5FC3D22376005001 /* BrowserYouTubePlayer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserYouTubePlayer.h; sourceTree = "<group>"; };
 		9AD1020E5FC3D22376005002 /* BrowserYouTubePlayerView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserYouTubePlayerView.h; sourceTree = "<group>"; };
@@ -367,6 +370,7 @@
 				D9B065522D67F2C3001D58A1 /* BrowserYouTubeVP9.js */,
 				D9B0AA522D67F2C3001D58A1 /* BrowserYouTubeProtection.js */,
 				DA7148522D67F2C3001D58A1 /* BrowserYouTubeWatch.js */,
+				DA7149522D67F2C3001D58A1 /* BrowserYouTubeAds.js */,
 				D9B055522D67F2C3001D58A1 /* BrowserYouTubeControls.js */,
 				9AD1020E5FC3D22376005001 /* BrowserYouTubePlayer.h */,
 				9AD1020E5FC3D22376005002 /* BrowserYouTubePlayerView.h */,
@@ -555,6 +559,7 @@
 				D9B065532D67F2C3001D58A1 /* BrowserYouTubeVP9.js in Resources */,
 				D9B0AA532D67F2C3001D58A1 /* BrowserYouTubeProtection.js in Resources */,
 				DA7148532D67F2C3001D58A1 /* BrowserYouTubeWatch.js in Resources */,
+				DA7149532D67F2C3001D58A1 /* BrowserYouTubeAds.js in Resources */,
 				D9B055532D67F2C3001D58A1 /* BrowserYouTubeControls.js in Resources */,
 				B002B8701BAE420500C744AF /* Main.storyboard in Resources */,
 				3A2A7C1821E7805D0083CB13 /* right-arrow-forward.png in Resources */,
@@ -579,6 +584,7 @@
 				D9B065542D67F2C3001D58A1 /* BrowserYouTubeVP9.js in Resources */,
 				D9B0AA542D67F2C3001D58A1 /* BrowserYouTubeProtection.js in Resources */,
 				DA7148542D67F2C3001D58A1 /* BrowserYouTubeWatch.js in Resources */,
+				DA7149542D67F2C3001D58A1 /* BrowserYouTubeAds.js in Resources */,
 				D9B055542D67F2C3001D58A1 /* BrowserYouTubeControls.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

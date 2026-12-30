@@ -25,7 +25,7 @@ static NSString * const kBrowserWebsiteDataStoreClassName = @"WKWebsiteDataStore
 static NSString * const kBrowserUserContentControllerClassName = @"WKUserContentController";
 static NSString * const kBrowserUserScriptClassName = @"WKUserScript";
 static NSString * const kBrowserAdFilterOverrides = @"TVBlockAdsByHost";
-static NSString * const kBrowserAdRuleList = @"TVBrowserAdsV2";
+static NSString * const kBrowserAdRuleList = @"TVBrowserAdsV3";
 static const CFTimeInterval BrowserGridResourceCooldown = 60;
 static char BrowserPageURLContext;
 static char BrowserPageTitleContext;
@@ -507,9 +507,13 @@ static NSString *BrowserAdFilterHost(NSURL *url) {
     NSString *host = url.host.lowercaseString;
     if ([host hasSuffix:@"."]) host = [host substringToIndex:host.length - 1];
     if (!host.length) return nil;
-    // All supported YouTube links open the same www.youtube.com embed.
+    // The watch page and fallback player share one site setting.
     if ([@[@"www.youtube.com", @"m.youtube.com", @"youtu.be"] containsObject:host]) return @"youtube.com";
     return host;
+}
+
+static BOOL BrowserYouTubeAdBlockingEnabled(void) {
+    return [BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://www.youtube.com/"]];
 }
 
 static id BrowserContentController(id configuration) {
@@ -745,31 +749,6 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     "})()";
 }
 
-// Only activate YouTube's own skip button once it can be clicked.
-// Media events also cover later ad breaks.
-static NSString *BrowserYouTubeSkipAdScript(void) {
-    return @"(() => {"
-        "if (location.origin !== 'https://www.youtube.com') return;"
-        "let previous;"
-        "document.addEventListener('timeupdate', event => {"
-            "if (!(event.target instanceof HTMLVideoElement)) return;"
-            "if (!location.pathname.startsWith('/embed/') && location.pathname!=='/watch') return;"
-            "const player = event.target.closest('#movie_player.ad-showing');"
-            "if (!player) { previous = null; return; }"
-            "const buttons = player.querySelectorAll('button.ytp-skip-ad-button, button.ytp-ad-skip-button-modern, button.ytp-ad-skip-button');"
-            "for (const button of buttons) {"
-                "if (button.matches(':disabled') || button.closest('[hidden],[aria-hidden=true],[aria-disabled=true]')) continue;"
-                "if (button.checkVisibility ? !button.checkVisibility({checkOpacity:true}) : getComputedStyle(button).opacity === '0') continue;"
-                "const r = button.getBoundingClientRect();"
-                "if (!r.width || !r.height || !button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2))) continue;"
-                "if (button !== previous) { previous = button; button.click(); }"
-                "return;"
-            "}"
-            "previous = null;"
-        "}, true);"
-    "})();";
-}
-
 // Each failure has its own identity, even if a later visit uses the same URL.
 @interface BrowserPageRecovery : NSObject
 @property (nonatomic, copy) NSURLRequest *request;
@@ -800,6 +779,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nonatomic) BrowserHLSBridge *hlsBridge;
 @property (nonatomic) id adRules;
 @property (nonatomic) BOOL adRulesInstalled;
+@property (nonatomic) NSNumber *youTubeAdBlocking; // nil for preview-only views
 @property (nonatomic, readwrite) NSUInteger blockedAdCount;
 @property (nonatomic) BOOL compilingRules;
 @property (nonatomic) NSURLRequest *pendingRequest;
@@ -878,6 +858,43 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     return self;
 }
 
+- (NSString *)youTubeAdSettingScript {
+    return [NSString stringWithFormat:@"window[Symbol.for('com.hhq365.tvbro.youtubeAds')]?.setEnabled(%@)",
+            self.youTubeAdBlocking.boolValue ? @"true" : @"false"];
+}
+
+- (void)installPlayerScriptsWithAdBlocking:(BOOL)enabled {
+    self.youTubeAdBlocking = @(enabled);
+    NSString *protection = BrowserScriptResource(@"BrowserYouTubeProtection");
+    if (protection.length) BrowserInstallUserScript(self.contentController, protection, YES);
+    NSString *ads = BrowserScriptResource(@"BrowserYouTubeAds");
+    if (ads.length) {
+        BrowserInstallUserScript(self.contentController, ads, YES);
+        BrowserInstallUserScript(self.contentController, self.youTubeAdSettingScript, YES);
+    }
+    NSString *adapter = BrowserScriptResource(@"BrowserYouTubeMediaSource");
+    NSString *vp9 = BrowserScriptResource(@"BrowserYouTubeVP9");
+    if (adapter.length) {
+        NSString *script = [NSString stringWithFormat:@"(()=>{const tvBroWatch=%@;\n%@\n%@\n})();",
+                            self.embeddedPlayback ? @"false" : @"true", vp9 ?: @"", adapter];
+        BrowserInstallUserScript(self.contentController, script, YES);
+    }
+    if (self.embeddedPlayback) {
+        NSString *controls = BrowserScriptResource(@"BrowserYouTubeControls");
+        if (controls.length) BrowserInstallUserScript(self.contentController, controls, YES);
+    } else {
+        BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
+        for (NSString *name in @[@"BrowserYouTubeWatch", @"BrowserTextSize", @"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview", @"BrowserBilibili"]) {
+            NSString *script = BrowserScriptResource(name);
+            if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
+        }
+        // The official embedded player doesn't need to wrap page fetch/XHR.
+        if (kBrowserYouTubeNativeExtractionEnabled) {
+            BrowserInstallUserScript(self.contentController, BrowserYouTubeRequestCaptureScript(), NO);
+        }
+    }
+}
+
 - (void)commonInitWithUserAgent:(NSString *)userAgent allowsInlineMediaPlayback:(BOOL)allowsInlineMediaPlayback preview:(BOOL)preview {
     BrowserEnsureWebKitRuntimeLoaded();
 
@@ -909,20 +926,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     }
     BrowserConfigurePrivateMediaPreferences(configuration);
     self.contentController = BrowserContentController(configuration);
-    if (!preview) {
-        NSString *protection = BrowserScriptResource(@"BrowserYouTubeProtection");
-        if (protection.length) BrowserInstallUserScript(self.contentController, protection, YES);
-        NSString *adapter = BrowserScriptResource(@"BrowserYouTubeMediaSource");
-        NSString *vp9 = BrowserScriptResource(@"BrowserYouTubeVP9");
-        if (adapter.length) {
-            NSString *script = [NSString stringWithFormat:@"(()=>{const tvBroWatch=%@;\n%@\n%@\n})();",
-                                self.embeddedPlayback ? @"false" : @"true", vp9 ?: @"", adapter];
-            BrowserInstallUserScript(self.contentController, script, YES);
-        }
-        if ([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://www.youtube.com/"]]) {
-            BrowserInstallUserScript(self.contentController, BrowserYouTubeSkipAdScript(), YES);
-        }
-    }
+    if (!preview) [self installPlayerScriptsWithAdBlocking:BrowserYouTubeAdBlockingEnabled()];
     if (self.embeddedPlayback) {
         if (preview) {
             BrowserInstallUserScript(self.contentController,
@@ -932,23 +936,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                  "},true);", YES);
         } else {
             self.hlsBridge = [BrowserHLSBridge installOnContentController:self.contentController];
-            NSString *controls = BrowserScriptResource(@"BrowserYouTubeControls");
-            if (controls.length) BrowserInstallUserScript(self.contentController, controls, YES);
         }
         // The user's selection happened in a different web view.
         SEL policy = NSSelectorFromString(@"setMediaTypesRequiringUserActionForPlayback:");
         if ([configuration respondsToSelector:policy]) {
             ((void (*)(id, SEL, NSUInteger))objc_msgSend)(configuration, policy, 0);
-        }
-    } else {
-        BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
-        for (NSString *name in @[@"BrowserYouTubeWatch", @"BrowserTextSize", @"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview", @"BrowserBilibili"]) {
-            NSString *script = BrowserScriptResource(name);
-            if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
-        }
-        // The official embedded player doesn't need to wrap page fetch/XHR.
-        if (kBrowserYouTubeNativeExtractionEnabled) {
-            BrowserInstallUserScript(self.contentController, BrowserYouTubeRequestCaptureScript(), NO);
         }
     }
 
@@ -1088,11 +1080,29 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     [defaults setObject:overrides forKey:kBrowserAdFilterOverrides];
 }
 
+- (void)applyYouTubeAdSetting {
+    if (self.youTubeAdBlocking && [self.currentURL.host isEqualToString:@"www.youtube.com"]) {
+        [self evaluateJavaScript:self.youTubeAdSettingScript completion:^(__unused id result) {}];
+    }
+}
+
 - (void)updateContentFiltering {
+    [self.youTubePlayer updateContentFiltering];
     [self updateContentFilteringForURL:self.pendingRequest.URL ?: self.request.URL];
 }
 
 - (void)updateContentFilteringForURL:(NSURL *)url {
+    BOOL blockYouTubeAds = self.youTubeAdBlocking && BrowserYouTubeAdBlockingEnabled();
+    if (blockYouTubeAds != self.youTubeAdBlocking.boolValue) {
+        // Reload reuses this controller. Replace our document-start scripts
+        // for future pages, and also notify the already loaded document.
+        SEL remove = NSSelectorFromString(@"removeAllUserScripts");
+        if ([self.contentController respondsToSelector:remove]) {
+            ((void (*)(id, SEL))objc_msgSend)(self.contentController, remove);
+            [self installPlayerScriptsWithAdBlocking:blockYouTubeAds];
+            [self applyYouTubeAdSetting];
+        }
+    }
     if (!self.adRules) return;
     BOOL enabled = [BrowserWebView adBlockingEnabledForURL:url];
     if (enabled == self.adRulesInstalled) return;
@@ -1159,7 +1169,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                        @"action": @{@"type": @"css-display-none",
                                     @"selector": @"ytd-ad-slot-renderer, ytm-ad-slot-renderer, ytd-display-ad-renderer, "
                                                  "ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, "
-                                                 "ytd-promoted-video-renderer, ytd-companion-slot-renderer"}}];
+                                                 "ytd-promoted-video-renderer, ytd-companion-slot-renderer, "
+                                                 "#player-ads, ytd-action-companion-ad-renderer, "
+                                                 "ytd-player-legacy-desktop-watch-ads-renderer, "
+                                                 "ytd-compact-promoted-video-renderer, ytd-carousel-ad-renderer, "
+                                                 "ytd-promoted-sparkles-text-search-renderer"}}];
     NSData *json = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
     NSString *source = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     self.compilingRules = YES;
@@ -2172,6 +2186,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     self.gridRecovery = nil;
     [self.hlsBridge reset];
     [self updateContentFilteringForURL:self.currentURL];
+    // Back/Forward may restore a document created under the previous setting.
+    [self applyYouTubeAdSetting];
     [self publishPageURL];
     [self updateHistoryItem];
 }

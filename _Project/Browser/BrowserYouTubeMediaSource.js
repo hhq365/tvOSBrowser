@@ -10,15 +10,46 @@
         const url = new URL(location.href), ids = url.searchParams.getAll('v');
         if (!url.username && !url.password && ids.length === 1 && /^[\w-]{11}$/.test(ids[0])) return ids[0];
     }
-    if (
-        window.MediaSource ||
-        window.ManagedMediaSource ||
-        window.WebKitMediaSource ||
-        location.origin !== 'https://www.youtube.com' ||
-        (watch ? !videoID() && !listPath.test(location.pathname)
-               : location.hash === '#tvbro-standard' || !/^\/embed\/[\w-]{11}$/.test(location.pathname))
-    )
+    if (location.origin !== 'https://www.youtube.com' ||
+        (watch ? !videoID() && !listPath.test(location.pathname) : !/^\/embed\/[\w-]{11}$/.test(location.pathname)))
         return;
+
+    // Inspect player metadata once, even on systems with native MediaSource.
+    // A prefetch on a list can become the next watch page without a reload.
+    const ads = window[Symbol.for('com.hhq365.tvbro.youtubeAds')];
+    let rankTracks;
+    function inspect(value) {
+        const player = value?.streamingData ? value : value?.playerResponse ??
+            value?.endpoint?.watchEndpoint?.unserializedPrefetchData?.playerResponse;
+        if (player?.streamingData) {
+            try {
+                ads?.filter(player);
+                rankTracks?.(player);
+            } catch {
+                // Never prevent playback on unexpected page data or a failed capability probe.
+            }
+        }
+        return value;
+    }
+    const parse = JSON.parse;
+    JSON.parse = function (text, reviver) {
+        const value = parse.apply(this, arguments);
+        return typeof reviver === 'function' ? value : inspect(value);
+    };
+    // Direct desktop loads can assign the first response as an inline literal.
+    if (watch && videoID() && !('ytInitialPlayerResponse' in window)) {
+        Object.defineProperty(window, 'ytInitialPlayerResponse', {
+            configurable: true,
+            set(value) {
+                Object.defineProperty(window, 'ytInitialPlayerResponse', {
+                    configurable: true, enumerable: true, writable: true, value
+                });
+                inspect(value);
+            }
+        });
+    }
+    if (window.MediaSource || window.ManagedMediaSource || window.WebKitMediaSource ||
+        (!watch && location.hash === '#tvbro-standard')) return;
 
     // Parse one unencrypted audio or video track. Accept partial and concatenated
     // ISO BMFF boxes. Emit owned bytes so later appends cannot overwrite them.
@@ -413,36 +444,7 @@
         }
         if (formats.length !== data.adaptiveFormats.length) data.adaptiveFormats = formats;
     }
-    if (!avcOnly) {
-        function inspect(player) {
-            if (!player?.streamingData) return;
-            try {
-                preferTracks(player);
-            } catch {
-                // A failed capability probe must not break the site's player.
-            }
-        }
-        const parse = JSON.parse;
-        JSON.parse = function (text, reviver) {
-            const value = parse.apply(this, arguments);
-            if (typeof reviver === 'function') return value;
-            inspect(value?.streamingData ? value : value?.endpoint?.watchEndpoint?.unserializedPrefetchData?.playerResponse);
-            return value;
-        };
-        // Direct desktop loads can assign the first response as an inline
-        // object literal. Give it the same policy as SPA player responses.
-        if (watch && videoID() && !('ytInitialPlayerResponse' in window)) {
-            Object.defineProperty(window, 'ytInitialPlayerResponse', {
-                configurable: true,
-                set(value) {
-                    Object.defineProperty(window, 'ytInitialPlayerResponse', {
-                        configurable: true, enumerable: true, writable: true, value
-                    });
-                    inspect(value);
-                }
-            });
-        }
-    }
+    if (!avcOnly) rankTracks = preferTracks;
 
     // A single local HLS URL follows the two clear tracks already fetched by
     // YouTube. Keep the page's MediaSource, timeline and quality controls.
@@ -838,7 +840,7 @@
     }
     function remember(v, source) {
         const id = document.querySelector('#movie_player')?.getVideoData?.()?.video_id;
-        if (id && (!watch || (source.videoID === id && id === videoID())) && !v.ended && !v.closest('.ad-showing'))
+        if (id && (!watch || (source.videoID === id && id === videoID())) && !v.ended && !v.closest('.ad-showing,.ad-interrupting'))
             previous.set(v, { id, time: v.currentTime, playing: !v.paused, pausedAt: source.pausedAt, when: performance.now() });
         else previous.delete(v);
     }
@@ -1750,7 +1752,7 @@
         if (
             last &&
             performance.now() - last.when < 1500 &&
-            !v.closest('.ad-showing') &&
+            !v.closest('.ad-showing,.ad-interrupting') &&
             (!watch || last.id === x.videoID) && last.id === document.querySelector('#movie_player')?.getVideoData?.()?.video_id
         ) {
             x.pending = last.time;

@@ -2125,14 +2125,19 @@
     [self waitForTitle:@"新标题 - YouTube" inPage:page];
 }
 
-- (void)testYouTubeQualityMenuFitsHighestAndAutoWithoutScrolling {
+// WebKit only delivers animation frames and resize observations to visible views.
+- (BrowserWebView *)visibleWatchTab {
     BrowserWebView *page = [self webViewForPlayback:NO];
     UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
-    // WebKit delivers animation frames and resize observations in a visible window.
     [self expectationForPredicate:[NSPredicate predicateWithFormat:@"keyWindow != nil"] evaluatedWithObject:scene handler:nil];
     [self waitForExpectationsWithTimeout:5 handler:nil];
     [scene.keyWindow addSubview:page];
     [self addTeardownBlock:^{ [page removeFromSuperview]; }];
+    return page;
+}
+
+- (void)testYouTubeQualityMenuFitsHighestAndAutoWithoutScrolling {
+    BrowserWebView *page = [self visibleWatchTab];
     NSString *html = @"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>"
         "body{margin:0}#movie_player{position:relative;width:920px;height:520px;overflow:hidden}"
         ".ytp-settings-menu{position:absolute;right:12px;bottom:62px;overflow:hidden}"
@@ -3712,6 +3717,102 @@
         @"getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display"], @"none");
     [self loadPlayerFixture:tab url:@"https://example.org/"];
     XCTAssertFalse([[tab valueForKey:@"adRulesInstalled"] boolValue]);
+}
+
+- (void)testWatchSkipFollowsSiteChangesInTheSameTab {
+    NSString *url = @"https://www.youtube.com/watch?v=d1cjv4So_Ys";
+    NSURL *site = [NSURL URLWithString:url];
+    [BrowserWebView setAdBlockingEnabled:NO forURL:site];
+    BrowserWebView *tab = [self visibleWatchTab];
+    for (NSNumber *enabled in @[@NO, @YES, @NO]) {
+        [BrowserWebView setAdBlockingEnabled:enabled.boolValue forURL:site];
+        [tab updateContentFiltering];
+        [self loadPlayerFixture:tab url:url];
+        XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+            @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]('d1cjv4So_Ys',true);"
+             "player.className='ad-showing';tick();const first=tick();player.className='';tick();"
+             "player.className='ad-interrupting';tick();tick();"
+             "[getComputedStyle(document.querySelector('ytd-ad-slot-renderer')).display==='none',first,clicks].join()"],
+            enabled.boolValue ? @"true,1,2" : @"false,0,0");
+    }
+}
+
+- (void)testWatchSkipBecomesAvailableWhileAdIsPaused {
+    BrowserWebView *tab = [self visibleWatchTab];
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]('d1cjv4So_Ys',true);"
+         "let visits=0;const visit=document.createElement('button');visit.textContent='Visit site';"
+         "visit.className='ytp-ad-button';visit.onclick=()=>visits++;btn.before(visit);"
+         "btn.hidden=btn.disabled=true;player.className='ad-interrupting';tick()"], @"0");
+    // No more media events arrive while paused. Only the button changes.
+    [tab stringByEvaluatingJavaScriptFromString:@"btn.hidden=btn.disabled=false"];
+    [self expectationForPredicate:[NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        return [[tab stringByEvaluatingJavaScriptFromString:@"clicks===1"] boolValue];
+    }] evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+        @"btn.classList.add('active');tick();tick();[clicks,visits].join()"], @"1,0");
+}
+
+- (void)testWatchCompanionAdsLeaveRecommendationsVisible {
+    NSString *url = @"https://www.youtube.com/watch?v=d1cjv4So_Ys";
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    NSString *html = @"<!doctype html><div id=secondary><div id=player-ads>Ad</div>"
+        "<ytd-action-companion-ad-renderer>Visit site</ytd-action-companion-ad-renderer>"
+        "<div id=related><ytd-compact-video-renderer>Related</ytd-compact-video-renderer></div></div>";
+    for (NSNumber *enabled in @[@YES, @NO]) {
+        [BrowserWebView setAdBlockingEnabled:enabled.boolValue forURL:[NSURL URLWithString:url]];
+        [tab updateContentFiltering];
+        [self loadHTML:html inView:tab url:url];
+        XCTAssertEqualObjects([tab stringByEvaluatingJavaScriptFromString:
+            @"['#player-ads','ytd-action-companion-ad-renderer','ytd-compact-video-renderer']"
+             ".map(s=>document.querySelector(s).getClientRects().length>0).join()"],
+            enabled.boolValue ? @"false,false,true" : @"true,true,true");
+    }
+}
+
+
+- (void)testYouTubePlayerAdSchedulesAreFilteredWithoutTouchingTheContent {
+    NSString *html = @"<!doctype html><script>"
+        "const content={videoDetails:{videoId:'d1cjv4So_Ys'},playabilityStatus:{status:'OK'},"
+        " streamingData:{formats:[{itag:18}],adaptiveFormats:[{itag:137},{itag:140}]},"
+        " playerConfig:{playbackStartConfig:{startSeconds:38}},"
+        " playbackTracking:{videostatsWatchtimeUrl:{baseUrl:'/api/stats/watchtime'}}};"
+        "const source={...content,playerAds:[{}],adSlots:[{}],adPlacements:[{kind:'START'},{kind:'MILLISECONDS'},{kind:'END'}]};"
+        "const read=value=>JSON.parse(JSON.stringify(value));"
+        "const clean=value=>JSON.stringify(value)===JSON.stringify(content);"
+        "var ytInitialPlayerResponse={...source};"
+        "</script>";
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:html inView:page url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"clean(ytInitialPlayerResponse)&&clean(read(source))&&clean(read({playerResponse:source}).playerResponse)"], @"1");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"[{videoDetails:{...content.videoDetails,isLiveContent:true}},{playabilityStatus:{status:'LOGIN_REQUIRED'}},"
+         "{streamingData:{licenseInfos:[{}]}},{streamingData:{adaptiveFormats:[{drmFamilies:['FAIRPLAY']}]}}]"
+         ".every(change=>read({...source,...change}).adPlacements.length===3) &&"
+         "JSON.parse(JSON.stringify(source),(k,v)=>v).adSlots.length===1"], @"1");
+
+    [self loadHTML:html inView:page url:@"https://www.youtube.com/results?search_query=test"];
+    NSString *prefetch = @"clean(read({endpoint:{watchEndpoint:{unserializedPrefetchData:{playerResponse:source}}}})"
+        ".endpoint.watchEndpoint.unserializedPrefetchData.playerResponse)";
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:prefetch], @"1");
+    // The current list can navigate to a watch page without loading a new document.
+    [BrowserWebView setAdBlockingEnabled:NO forURL:[NSURL URLWithString:@"https://youtu.be/d1cjv4So_Ys"]];
+    [page updateContentFiltering];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:prefetch], @"0");
+    [BrowserWebView setAdBlockingEnabled:YES forURL:[NSURL URLWithString:@"https://www.youtube.com/"]];
+    [page updateContentFiltering];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:prefetch], @"1");
+    [self loadHTML:html inView:page url:@"https://www.youtube.com.example.org/watch?v=d1cjv4So_Ys"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"read(source).adPlacements.length"], @"3");
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:html inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys#tvbro-standard"];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:@"clean(read(source))"], @"1");
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"TVBlockAds"];
+    [embed updateContentFiltering];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:@"read(source).playerAds.length"], @"1");
 }
 
 - (void)testPlayerOnlySkipsWhenButtonBecomesAvailable {

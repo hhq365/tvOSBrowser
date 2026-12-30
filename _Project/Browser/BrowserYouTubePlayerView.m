@@ -352,6 +352,10 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [self.player loadRequest:request];
 }
 
+- (void)updateContentFiltering {
+    [self.player updateContentFiltering];
+}
+
 - (void)reloadPlayer {
     self.retriedLoad = NO;
     if (BrowserYouTubeResumeSeconds(self.page.youTubeResume, self.page.pageURL)) [self retryPlayer];

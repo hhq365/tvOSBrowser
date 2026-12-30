@@ -144,7 +144,7 @@
         const slider = hit?.closest('.ytp-progress-bar,.ytPlayerProgressBarDragContainer');
         if (slider) {
             const r = slider.getBoundingClientRect(), duration = player.getDuration?.();
-            if (r.width && Number.isFinite(duration) && duration > 0 && !player.classList.contains('ad-showing')) {
+            if (r.width && Number.isFinite(duration) && duration > 0 && !player.matches('.ad-showing,.ad-interrupting')) {
                 const time = Math.max(0, Math.min(1, (x - r.x) / r.width)) * duration;
                 suspendedAt = 0;
                 soughtToStart = time < 1;
