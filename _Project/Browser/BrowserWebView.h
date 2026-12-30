@@ -44,6 +44,8 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 @property (nullable, nonatomic, readonly, strong) UIScrollView *scrollView;
 @property (nullable, nonatomic, readonly) BrowserScrollHistory *scrollHistory;
 @property (nonatomic, readonly) BOOL waitingForListRecovery;
+@property (nonatomic, readonly) BOOL canReloadYouTubeGrid;
+@property (nonatomic, readonly) BOOL conservingGridResources;
 @property (nullable, nonatomic, readonly, copy) NSString *title;
 @property (nonatomic, readonly, getter=canGoBack) BOOL canGoBack;
 @property (nonatomic, readonly, getter=canGoForward) BOOL canGoForward;
@@ -73,6 +75,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)refreshPageTitle;
 - (void)evaluateYouTubeHoverScript:(NSString *)script completion:(void (^)(BOOL interactive))completion;
 - (void)cancelYouTubePreview;
+- (void)handleMemoryWarning;
 // Only a deliberate link selection may start a watch page automatically.
 - (void)requestYouTubePlaybackForURL:(NSURL *)url;
 - (void)cancelYouTubePlaybackRequest;

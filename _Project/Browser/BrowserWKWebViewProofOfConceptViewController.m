@@ -2,6 +2,10 @@
 #import <dlfcn.h>
 #import <objc/message.h>
 
+@protocol BrowserProofWebViewInitializer
+- (instancetype)initWithFrame:(CGRect)frame configuration:(id)configuration;
+@end
+
 static NSString * const kWKProofOfConceptURLString = @"https://youtube.com";
 
 @interface BrowserWKWebViewProofOfConceptViewController : UIViewController
@@ -82,7 +86,7 @@ static NSString * const kWKProofOfConceptURLString = @"https://youtube.com";
         return;
     }
 
-    id configuration = ((id (*)(id, SEL))objc_msgSend)((id)configurationClass, @selector(new));
+    id configuration = [configurationClass new];
     if (configuration == nil) {
         [self.activityIndicatorView stopAnimating];
         self.detailLabel.text = @"WKWebViewConfiguration exists but could not be instantiated.";
@@ -94,9 +98,8 @@ static NSString * const kWKProofOfConceptURLString = @"https://youtube.com";
         ((void (*)(id, SEL, BOOL))objc_msgSend)(configuration, inlineMediaPlaybackSelector, YES);
     }
 
-    id webViewObject = ((id (*)(id, SEL))objc_msgSend)((id)webViewClass, @selector(alloc));
-    SEL initializer = NSSelectorFromString(@"initWithFrame:configuration:");
-    webViewObject = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(webViewObject, initializer, self.view.bounds, configuration);
+    id webViewObject = [(id<BrowserProofWebViewInitializer>)[webViewClass alloc]
+        initWithFrame:self.view.bounds configuration:configuration];
     if (webViewObject == nil) {
         [self.activityIndicatorView stopAnimating];
         self.detailLabel.text = @"WKWebView class resolved, but initWithFrame:configuration: failed.";

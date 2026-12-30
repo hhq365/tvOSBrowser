@@ -1,5 +1,8 @@
 #import <XCTest/XCTest.h>
+#import "Browser/BrowserTabCoordinator.h"
 #import "Browser/BrowserTabViewModel.h"
+#import "Browser/BrowserViewModel.h"
+#import "Browser/BrowserWebView.h"
 #import "Browser/BrowserYouTubePlayer.h"
 
 @interface BrowserYouTubePlayerTests : XCTestCase
@@ -229,6 +232,137 @@
         XCTAssertEqualObjects(BrowserYouTubeWatchURL(url), url, @"%@", link);
     }
     XCTAssertNil(BrowserYouTubePlayerRequest([NSURL URLWithString:@"https://youtu.be/d1cjv4So_Ys"], nil));
+}
+
+@end
+
+@protocol BrowserOfflineTabLoader
+- (id)loadHTMLString:(NSString *)html baseURL:(NSURL *)url;
+@end
+
+// Exercise the real tab coordinator and WebKit, without reading preferences,
+// writing a session or issuing a network request for a restored tab.
+@interface BrowserGridTabTests : XCTestCase <BrowserTabCoordinatorHost, BrowserWebViewDelegate>
+@property (nonatomic) UIView *root;
+@property (nonatomic) XCTestExpectation *loaded;
+@property (nonatomic) NSString *requestedURL;
+@property (nonatomic, weak) BrowserTabCoordinator *owner;
+@end
+
+@implementation BrowserGridTabTests
+
+- (void)browserTabCoordinatorRefreshControls {}
+- (void)browserTabCoordinatorUpdateTextFontSize {}
+- (BOOL)browserTabCoordinatorIsCursorModeEnabled { return NO; }
+- (BOOL)browserTabCoordinatorIsTabOverviewVisible { return NO; }
+- (void)ensureUserAgentConsistency {}
+- (NSString *)userAgent { return nil; }
+- (BOOL)scalePagesToFit { return NO; }
+- (void)saveSessionForViewModel:(BrowserViewModel *)model {}
+- (void)updateTab:(BrowserTabViewModel *)tab withPageTitle:(NSString *)title currentURLString:(NSString *)url {
+    tab.URLString = url;
+}
+- (NSURLRequest *)requestForURLString:(NSString *)url {
+    self.requestedURL = url;
+    return nil;
+}
+- (NSURLRequest *)homePageRequest { return nil; }
+
+- (void)webViewDidFinishLoad:(BrowserWebView *)page {
+    [self.owner webViewDidFinishLoad:page];
+    [self.loaded fulfill];
+}
+
+- (BrowserTabCoordinator *)coordinatorForModel:(BrowserViewModel *)model {
+    self.continueAfterFailure = NO;
+    self.root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1280, 720)];
+    UIView *container = [[UIView alloc] initWithFrame:self.root.bounds];
+    [self.root addSubview:container];
+    BrowserTabCoordinator *owner = [[BrowserTabCoordinator alloc] initWithHost:self viewModel:model
+        preferencesStore:(id)self navigationService:(id)self sessionStore:(id)self
+        browserContainerView:container rootView:self.root cursorView:[UIImageView new]
+        manualScrollPanRecognizer:[UIPanGestureRecognizer new] webViewDelegate:self scrollViewAllowBounces:NO];
+    self.owner = owner;
+    return owner;
+}
+
+- (BrowserWebView *)loadGridInActiveTab {
+    BrowserWebView *page = self.owner.activeWebView;
+    self.loaded = [self expectationWithDescription:@"Offline grid loaded"];
+    id<BrowserOfflineTabLoader> runtime = [page valueForKey:@"runtimeWebView"];
+    [runtime loadHTMLString:@"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+         "<style>body{margin:0;height:5000px}</style><input type=search>"
+         "<ytd-browse page-subtype=home><ytd-rich-grid-renderer><div id=contents></div></ytd-rich-grid-renderer></ytd-browse>"
+         baseURL:[NSURL URLWithString:@"https://www.youtube.com/"]];
+    [self waitForExpectationsWithTimeout:8 handler:nil];
+    [self expectationForPredicate:[NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        return page.scrollView.contentSize.height >= 4900;
+    }] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertTrue(page.canReloadYouTubeGrid);
+    return page;
+}
+
+- (void)testOnlyRecentIdleGridStaysLoadedAndDiscardedTabRestoresOnSelection {
+    BrowserViewModel *model = [BrowserViewModel new];
+    BrowserTabCoordinator *owner = [self coordinatorForModel:model];
+    [owner createNewTabLoadingHomePage:NO];
+    BrowserWebView *oldest = [self loadGridInActiveTab];
+    BrowserTabViewModel *first = owner.activeTab;
+    oldest.scrollView.contentOffset = CGPointMake(0, 840);
+    [owner createNewTabLoadingHomePage:NO];
+    BrowserWebView *recent = [self loadGridInActiveTab];
+    [owner createNewTabLoadingHomePage:NO];
+    BrowserWebView *active = owner.activeWebView;
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"superview == nil"] evaluatedWithObject:oldest handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertNil([owner tabForWebView:oldest]);
+    XCTAssertEqual([owner tabForWebView:recent], model.tabs[1]);
+    XCTAssertEqual(owner.activeWebView, active);
+    XCTAssertEqual(model.tabs.count, 3u);
+    XCTAssertEqualObjects(first.URLString, @"https://www.youtube.com/");
+    XCTAssertTrue(first.needsScrollRestore);
+    XCTAssertEqualWithAccuracy(first.savedScrollOffset.y, 840, 1);
+    XCTAssertEqual(first.snapshotImage.size.width, 640);
+    first.snapshotImage = nil;
+    [owner prepareTabOverviewThumbnails];
+    [owner preparePreviewForTab:first];
+    XCTAssertNil(self.requestedURL);
+    [owner switchToTabAtIndex:0];
+    XCTAssertEqualObjects(self.requestedURL, first.URLString);
+    BrowserWebView *replacement = [self loadGridInActiveTab];
+    XCTAssertNotEqual(oldest, replacement);
+    [self expectationForPredicate:[NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        return fabs(replacement.scrollView.contentOffset.y - 840) <= 1;
+    }] evaluatedWithObject:replacement handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertFalse(first.needsScrollRestore);
+}
+
+- (void)testPressureTrimProtectsDraftsAndIgnoresAReplyAfterSwitchingBack {
+    BrowserViewModel *model = [BrowserViewModel new];
+    BrowserTabCoordinator *owner = [self coordinatorForModel:model];
+    [owner createNewTabLoadingHomePage:NO];
+    BrowserWebView *page = [self loadGridInActiveTab];
+    BrowserTabViewModel *first = owner.activeTab;
+    [page stringByEvaluatingJavaScriptFromString:@"document.querySelector('input').value='draft'"];
+    [owner createNewTabLoadingHomePage:NO];
+    [owner trimInactiveYouTubeGrids];
+    // Read in the same document after WebKit has processed the safety check.
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"document.querySelector('input').value"], @"draft");
+    XCTAssertEqual([owner tabForWebView:page], first);
+    [page stringByEvaluatingJavaScriptFromString:@"document.querySelector('input').value=''"];
+    [owner trimInactiveYouTubeGrids];
+    [owner switchToTabAtIndex:0];
+    [page stringByEvaluatingJavaScriptFromString:@"document.title"];
+    XCTAssertEqual(owner.activeWebView, page);
+    XCTAssertEqual([owner tabForWebView:page], first);
+    [owner switchToTabAtIndex:1];
+    [owner trimInactiveYouTubeGrids];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"superview == nil"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertEqual(model.tabs.count, 2u);
+    XCTAssertTrue(first.needsScrollRestore);
 }
 
 @end

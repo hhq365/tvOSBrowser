@@ -11,6 +11,7 @@
 - (void)webViewWebContentProcessDidTerminate:(id)webView;
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation;
 - (void)webView:(id)webView didCommitNavigation:(id)navigation;
+- (void)webView:(id)webView didFinishNavigation:(id)navigation;
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error;
 - (void)webView:(id)webView decidePolicyForNavigationAction:(id)action decisionHandler:(void (^)(NSInteger))handler;
 @end
@@ -23,16 +24,30 @@
 @implementation BrowserListNavigationAction
 @end
 
-// No network. Record a fresh GET but never deliver its navigation callbacks.
+// Keep both kinds of recovery offline. Tests supply the navigation callbacks.
 @interface BrowserStalledGrid : BrowserWebView
 @property (nonatomic) NSUInteger requests;
 @property (nonatomic) NSURLRequest *freshRequest;
+@property (nonatomic) XCTestExpectation *reloadExpected;
+@property (nonatomic) NSMutableArray<void (^)(id)> *pendingSamples;
 @end
 
 @implementation BrowserStalledGrid
+- (void)reload {
+    [self.reloadExpected fulfill];
+}
+
 - (void)loadRequest:(NSURLRequest *)request {
     self.requests++;
     self.freshRequest = request;
+}
+
+- (void)evaluateJavaScript:(NSString *)script completion:(void (^)(id))completion {
+    if (self.pendingSamples && [script containsString:@"com.hhq365.tvbro.grid"] && [script containsString:@".sample()"]) {
+        [self.pendingSamples addObject:[completion copy]];
+        return;
+    }
+    [super evaluateJavaScript:script completion:completion];
 }
 @end
 
@@ -569,10 +584,37 @@
          "api.configure(false,0);statuses.push((await fetch(endpoint,post)).status);api.configure(true,3);"
          "marker.data.trigger='CONTINUATION_TRIGGER_ON_ITEM_SHOWN';grid.append(document.createElement('style'));"
          "reply=async()=>new Response(null,{status:429});"
-         "statuses.push((await fetch(endpoint,post)).status);api.retry();"
+         "statuses.push((await fetch(endpoint,post)).status);"
+         "await new Promise(r=>setTimeout(r,1600));api.retry();"
          "if(marker.hasAttribute('data-tvbro-recheck'))return 'retried rate limit';"
          "return [...statuses,requests.length,paused()].join(',')" inPage:page];
     XCTAssertEqualObjects(result, @"503,503,503,503,429,5,false");
+}
+
+- (void)testGridRechecksACompletedBatchOnlyOnceAndOnlyWithoutNewRows {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    NSString *result = [self runGridRequests:
+        @"marker.data.trigger='CONTINUATION_TRIGGER_ON_ITEM_SHOWN';"
+         "marker.scrollIntoView({block:'end'});api.sample();"
+         "const recheck=()=>{api.retry();return marker.hasAttribute('data-tvbro-recheck')};"
+         "const settle=()=>new Promise(r=>setTimeout(r,1600));"
+         "reply=async()=>new Response('{}');"
+         "await fetch(endpoint,post);"
+         "if(recheck())return 'interrupted rendering';"
+         "await settle();"
+         "if(!recheck())return 'missed unchanged tail';"
+         "await until(()=>!marker.hasAttribute('data-tvbro-recheck'));"
+         "if(recheck())return 'repeated recheck';"
+         // Retain the marker and token while YouTube appends the next card.
+         "marker.data.continuationEndpoint.continuationCommand.token='another';"
+         "await fetch(endpoint,{...post,body:JSON.stringify({continuation:'another'})});"
+         "marker.insertAdjacentHTML('beforebegin',card.replace('d1cjv4So_Ys','abcd1234567'));"
+         "marker.scrollIntoView({block:'end'});api.sample();"
+         "await settle();"
+         "if(recheck())return 'rechecked new rows';"
+         "return requests.length" inPage:page];
+    // The site decides whether to request another batch after an intersection.
+    XCTAssertEqualObjects(result, @"2");
 }
 
 - (void)testGridDiscardsLateResponsesAfterAbortOrLeavingTheList {
@@ -709,6 +751,25 @@
     [self expectationForPredicate:sampled evaluatedWithObject:page handler:nil];
     [self waitForExpectationsWithTimeout:3 handler:nil];
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[started,far].join(',')"], @"true,false");
+}
+
+- (void)testGridResamplesOnInputAfterAMissingReplyAndIgnoresTheLateLimit {
+    BrowserStalledGrid *page = (id)[self newPageOfClass:BrowserStalledGrid.class];
+    [self gridWithPendingBatchInPage:page];
+    BrowserScrollHistory *history = page.scrollHistory;
+    page.pendingSamples = [NSMutableArray array];
+    [history resetGridLimit];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    [history limitScrollY:90];
+    XCTAssertEqual(page.pendingSamples.count, 1u);
+
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+    [history limitScrollY:90];
+    XCTAssertEqual(page.pendingSamples.count, 2u);
+    // The fresh reply permits scrolling. A stale empty grid would pin it at zero.
+    page.pendingSamples[1](@[@0, @(-1), @NO]);
+    page.pendingSamples[0](@[@0, @0, @NO]);
+    XCTAssertEqualWithAccuracy([history limitScrollY:90], 90, 1);
 }
 
 - (void)testGridWithTitlesAndNoCoversSlowsWithoutLocking {
@@ -979,6 +1040,65 @@
     XCTAssertFalse(page.waitingForListRecovery);
 }
 
+- (void)checkTemporaryGridFrameSuppression:(BrowserStalledGrid *)page {
+    XCTAssertTrue(page.conservingGridResources);
+    CFTimeInterval remaining = [[page valueForKey:@"conserveGridUntil"] doubleValue] - CACurrentMediaTime();
+    XCTAssertGreaterThan(remaining, 55);
+    XCTAssertLessThanOrEqual(remaining, 60);
+    BrowserScrollHistory *history = page.scrollHistory;
+    // Deliver the same near-end measurement on both sides of the cooldown.
+    // Bypass the independent one-second throttle on consecutive snapshots.
+    void (^measure)(void) = ^{
+        [history setValue:@0 forKey:@"lastFrameTime"];
+        page.pendingSamples = [NSMutableArray array];
+        [history resetGridLimit];
+        [history limitScrollY:300];
+        XCTAssertEqual(page.pendingSamples.count, 1u);
+        page.pendingSamples.firstObject(@[@(280.0 / 1280), @(960.0 / 1280), @YES]);
+        page.pendingSamples = nil;
+    };
+    measure();
+    XCTAssertNil([history valueForKey:@"gridFrame"]);
+    [page setValue:@0 forKey:@"conserveGridUntil"];
+    XCTAssertFalse(page.conservingGridResources);
+    measure();
+    XCTAssertNotNil([history valueForKey:@"gridFrame"]);
+}
+
+- (void)testRepeatedGridProcessLossLeavesTimeToRestoreTheCurrentRow {
+    BrowserStalledGrid *page = (id)[self newPageOfClass:BrowserStalledGrid.class];
+    [self gridWithPendingBatchInPage:page];
+    self.loaded = nil;
+    id runtime = [page valueForKey:@"runtimeWebView"];
+    // The fifth loss used to wait the full eight-second recovery deadline.
+    // Also cover counts that previously hit the longest backoff.
+    for (NSNumber *previous in @[@4, @8]) {
+        [self scrollGridBeforeLoss:page];
+        [page setValue:page.pageURL forKey:@"lastRecoveryURL"];
+        [page setValue:@(NSProcessInfo.processInfo.systemUptime) forKey:@"lastRecoveryTime"];
+        [page setValue:previous forKey:@"recoveryAttempts"];
+        page.reloadExpected = [self expectationWithDescription:@"Reload the grid at its saved row"];
+        [page webViewWebContentProcessDidTerminate:runtime];
+        [page recoverYouTubePageIfNeeded];
+        [self waitForExpectationsWithTimeout:1.6 handler:nil];
+        XCTAssertEqual(page.requests, 0u);
+        XCTAssertEqualObjects([page valueForKeyPath:@"gridRecovery.fromTop"], @NO);
+
+        id navigation = [NSObject new];
+        [page webView:runtime didStartProvisionalNavigation:navigation];
+        page.scrollView.contentOffset = CGPointZero;
+        [page webView:runtime didCommitNavigation:navigation];
+        [page webView:runtime didFinishNavigation:navigation];
+        XCTAssertFalse(page.waitingForListRecovery);
+        XCTAssertEqualWithAccuracy(page.scrollHistory.sessionOffset.y, 280, 1);
+        // Another swipe starts a separate visit, after the replacement committed.
+        [page.scrollHistory beginUserInteraction];
+    }
+    XCTAssertNil(self.loadError);
+    [self scrollGridBeforeLoss:page];
+    [self checkTemporaryGridFrameSuppression:page];
+}
+
 - (void)testStalledGridRecoveryCannotKeepTheSnapshotOrRetryForever {
     BrowserStalledGrid *page = (id)[self newPageOfClass:BrowserStalledGrid.class];
     [self gridWithPendingBatchInPage:page];
@@ -1031,19 +1151,21 @@
 }
 
 - (void)testGridMemoryWarningDropsOnlyTheSpareFrame {
-    BrowserWebView *page = [self gridWithPendingBatch];
+    BrowserStalledGrid *page = (id)[self newPageOfClass:BrowserStalledGrid.class];
+    [self gridWithPendingBatchInPage:page];
     BrowserScrollHistory *history = page.scrollHistory;
     [self scrollGridBeforeLoss:page];
     [history limitScrollY:300];
     [self expectationForPredicate:[NSPredicate predicateWithFormat:@"gridFrame != nil"] evaluatedWithObject:history handler:nil];
     [self waitForExpectationsWithTimeout:2 handler:nil];
-    [history releaseListCaches];
+    [page handleMemoryWarning];
     XCTAssertNil([history valueForKey:@"gridFrame"]);
     XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 280, 1);
     XCTAssertFalse(page.waitingForListRecovery);
+    [self checkTemporaryGridFrameSuppression:page];
     [page webViewWebContentProcessDidTerminate:[page valueForKey:@"runtimeWebView"]];
     XCTAssertTrue(history.coveringGridRecovery);
-    [history releaseListCaches];
+    [page handleMemoryWarning];
     XCTAssertTrue(history.coveringGridRecovery);
 }
 

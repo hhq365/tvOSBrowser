@@ -140,7 +140,8 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 - (void)didReceiveMemoryWarning {
     [super didReceiveMemoryWarning];
-    [self.webview.scrollHistory releaseListCaches];
+    NSLog(@"[TVBro] Memory warning, open tabs: %lu", (unsigned long)self.viewModel.tabs.count);
+    [self.webview handleMemoryWarning];
     [self.tabCoordinator releaseInactiveTabResources];
 }
 
@@ -1067,6 +1068,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     if (webView == self.videoWebView) [self exitVideoMode];
     [webView.youTubePlayer removeFromSuperview];
     if (webView != self.webview) return;
+    if (BrowserYouTubeIsGridURL(webView.request.URL)) [self.tabCoordinator trimInactiveYouTubeGrids];
     // The held key or inertia that was scrolling the old document must
     // not cancel restoration as soon as the replacement page commits.
     [self.remoteInputController cancelHeldPress];

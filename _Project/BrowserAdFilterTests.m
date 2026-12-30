@@ -930,6 +930,34 @@
          "dispatchEvent(new Event('yt-navigate-finish'));setter()===original"], @"1");
 }
 
+- (void)testHomeMemoryWarningDefersNewCoversBeforeScrollingAndReleasesSetterOnNavigation {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:@"<meta name=viewport content='width=device-width,initial-scale=1'>"
+          "<meta http-equiv='Content-Security-Policy' content=\"img-src 'none'\">"
+          "<style>img{width:120px;height:80px;position:absolute;top:10px}#far{top:9000px}</style>"
+          "<ytd-rich-item-renderer><img><img id=far></ytd-rich-item-renderer>"
+         inView:page url:@"https://www.youtube.com/"];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const setter=()=>Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src').set;"
+         "const original=setter(),[near,far]=document.images,url='https://i.ytimg.com/vi/d1cjv4So_Ys/hq720.jpg'"];
+    [page handleMemoryWarning];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"near.src=url;far.src=url;setter()!==original && !far.src"], @"1");
+    NSPredicate *loaded = [NSPredicate predicateWithBlock:^BOOL(NSString *name, NSDictionary *bindings) {
+        NSString *script = [name stringByAppendingString:@".src===url"];
+        return [[page stringByEvaluatingJavaScriptFromString:script] boolValue];
+    }];
+    [self expectationForPredicate:loaded evaluatedWithObject:@"near" handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"far.style.top='100px';!far.src && scrollY===0"], @"1");
+    [self expectationForPredicate:loaded evaluatedWithObject:@"far" handler:nil];
+    [self waitForExpectationsWithTimeout:4 handler:nil];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"history.pushState({},'', '/watch?v=d1cjv4So_Ys');"
+         "dispatchEvent(new Event('yt-navigate-finish'));setter()===original"], @"1");
+}
+
 - (void)testYouTubeHomeRestoresDistantVideoCardsWithoutMovingLaterRows {
     BrowserWebView *page = [self webViewForPlayback:NO];
     [self loadHTML:@"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -3162,12 +3190,49 @@
     XCTAssertNil(preview.superview);
 }
 
+// A detached wrapper can still leave its dynamically created WKWebView alive.
+// Let pending WebKit callbacks finish without retaining the objects under test.
+- (void)waitForWebKitObjectsToRelease:(NSHashTable *)objects {
+    // Describing a weak table for XCTest can retain its members until the
+    // test ends. Pass a label and drain each temporary array inside the poll.
+    NSPredicate *released = [NSPredicate predicateWithBlock:^BOOL(id label, NSDictionary *bindings) {
+        @autoreleasepool {
+            return objects.allObjects.count == 0;
+        }
+    }];
+    [self expectationForPredicate:released evaluatedWithObject:@"WebKit objects released" handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+}
+
+- (void)testClosingTabAndPlayerReleasesTheirWebKitViews {
+    NSHashTable *objects = [NSHashTable weakObjectsHashTable];
+    @autoreleasepool {
+        BrowserWebView *tab = [[BrowserWebView alloc] initWithFrame:CGRectZero];
+        BrowserWebView *player = [[BrowserWebView alloc] initForEmbeddedPlaybackWithUserAgent:@"TVBroTest"];
+        for (BrowserWebView *page in @[tab, player]) {
+            [objects addObject:page];
+            [objects addObject:[page valueForKey:@"runtimeWebView"]];
+            [objects addObject:[page valueForKey:@"contentController"]];
+        }
+        XCTAssertEqual(objects.allObjects.count, 6u);
+    }
+    [self waitForWebKitObjectsToRelease:objects];
+}
+
 - (void)testYouTubeScrollImmediatelyReleasesThePreview {
     BrowserWebView *tab = [self hoverFixture];
-    BrowserWebView *preview = [self waitForPreviewInTab:tab];
-    tab.scrollView.contentOffset = CGPointMake(0, 80);
-    XCTAssertNil([tab valueForKey:@"youTubePreview"]);
-    XCTAssertNil(preview.superview);
+    NSHashTable *objects = [NSHashTable weakObjectsHashTable];
+    @autoreleasepool {
+        BrowserWebView *preview = [self waitForPreviewInTab:tab];
+        [objects addObject:preview];
+        [objects addObject:[preview valueForKey:@"runtimeWebView"]];
+        [objects addObject:[preview valueForKey:@"contentController"]];
+        XCTAssertEqual(objects.allObjects.count, 3u);
+        tab.scrollView.contentOffset = CGPointMake(0, 80);
+        XCTAssertNil([tab valueForKey:@"youTubePreview"]);
+        XCTAssertNil(preview.superview);
+    }
+    [self waitForWebKitObjectsToRelease:objects];
 }
 
 - (void)assertListStillActive:(BrowserWebView *)tab {
@@ -3184,9 +3249,15 @@
     BrowserWebView *tab = [self hoverFixture];
     [tab stringByEvaluatingJavaScriptFromString:@"window.listMarker='unchanged'"];
     BrowserWebView *preview = [self waitForPreviewInTab:tab];
-    [tab.scrollHistory releaseListCaches];
+    [tab handleMemoryWarning];
     XCTAssertNil(preview.superview);
+    // Links remain interactive while the extra video process is suppressed.
+    [self hoverInTab:tab overThumbnail:YES];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.65]];
     [self assertListStillActive:tab];
+    [tab setValue:@0 forKey:@"conserveGridUntil"];
+    XCTAssertNotNil([self waitForPreviewInTab:tab]);
+    [tab cancelYouTubePreview];
 }
 
 - (void)testYouTubePreviewFailureAndProcessLossOnlyRemoveThatPreview {
