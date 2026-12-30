@@ -55,6 +55,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)preparePreviewForTab:(BrowserTabViewModel *)tab;
 - (void)persistSession;
 - (void)releaseInactiveTabResources;
+// When the foreground grid loses its process, also drop the last idle grid.
+- (void)trimInactiveYouTubeGrids;
 - (void)updateContentFiltering;
 - (void)updateYouTubeColumns;
 - (void)handleWebViewPanGesture:(UIPanGestureRecognizer *)gestureRecognizer;

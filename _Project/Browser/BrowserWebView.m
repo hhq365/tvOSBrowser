@@ -7,6 +7,16 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
+// Keep WebKit dynamically loaded, but use Objective-C calls for construction.
+// A raw objc_msgSend function pointer hides alloc/new/init ownership from ARC.
+@protocol BrowserWebViewInitializer
+- (instancetype)initWithFrame:(CGRect)frame configuration:(id)configuration;
+@end
+
+@protocol BrowserUserScriptInitializer
+- (instancetype)initWithSource:(NSString *)source injectionTime:(NSInteger)time forMainFrameOnly:(BOOL)mainFrameOnly;
+@end
+
 NSErrorDomain const BrowserContentProcessErrorDomain = @"BrowserContentProcess";
 
 static NSString * const kBrowserWebViewClassName = @"WKWebView";
@@ -16,6 +26,7 @@ static NSString * const kBrowserUserContentControllerClassName = @"WKUserContent
 static NSString * const kBrowserUserScriptClassName = @"WKUserScript";
 static NSString * const kBrowserAdFilterOverrides = @"TVBlockAdsByHost";
 static NSString * const kBrowserAdRuleList = @"TVBrowserAdsV2";
+static const CFTimeInterval BrowserGridResourceCooldown = 60;
 static char BrowserPageURLContext;
 static char BrowserPageTitleContext;
 
@@ -511,7 +522,7 @@ static id BrowserContentController(id configuration) {
     }
 
     if (!userContentController && userContentControllerClass && [configuration respondsToSelector:setUserContentControllerSelector]) {
-        userContentController = ((id (*)(id, SEL))objc_msgSend)((id)userContentControllerClass, @selector(new));
+        userContentController = [userContentControllerClass new];
         ((void (*)(id, SEL, id))objc_msgSend)(configuration, setUserContentControllerSelector, userContentController);
     }
     return userContentController;
@@ -525,15 +536,15 @@ static NSString *BrowserScriptResource(NSString *name) {
 static void BrowserInstallUserScript(id userContentController, NSString *source, BOOL mainFrameOnly) {
     Class userScriptClass = NSClassFromString(kBrowserUserScriptClassName);
     SEL addUserScriptSelector = NSSelectorFromString(@"addUserScript:");
-    SEL userScriptInitializer = NSSelectorFromString(@"initWithSource:injectionTime:forMainFrameOnly:");
+    SEL userScriptInitializer = @selector(initWithSource:injectionTime:forMainFrameOnly:);
     if (userContentController == nil ||
         ![userContentController respondsToSelector:addUserScriptSelector] ||
         ![userScriptClass instancesRespondToSelector:userScriptInitializer]) {
         return;
     }
 
-    id userScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
-    userScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(userScript, userScriptInitializer, source, 0, mainFrameOnly);
+    id userScript = [(id<BrowserUserScriptInitializer>)[userScriptClass alloc]
+        initWithSource:source injectionTime:0 forMainFrameOnly:mainFrameOnly];
     if (userScript != nil) {
         ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, userScript);
     }
@@ -807,6 +818,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nonatomic, copy) NSURL *lastRecoveryURL;
 @property (nonatomic) NSTimeInterval lastRecoveryTime;
 @property (nonatomic) NSUInteger recoveryAttempts;
+@property (nonatomic) CFTimeInterval conserveGridUntil;
 @property (nonatomic) NSObject *emptyPageCheck;
 @property (nonatomic) NSObject *youTubePlayerCheck;
 @property (nonatomic, copy) NSString *requestedYouTubeVideoID;
@@ -867,7 +879,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         return;
     }
 
-    id configuration = ((id (*)(id, SEL))objc_msgSend)((id)configurationClass, @selector(new));
+    id configuration = [configurationClass new];
     // Browsing tabs and playback share WebKit's default persistent store.
     if (preview) {
         // Never fall back to the tab's signed-in store, even on older WebKit.
@@ -923,9 +935,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
     }
 
-    id webViewObject = ((id (*)(id, SEL))objc_msgSend)((id)webViewClass, @selector(alloc));
-    SEL initializer = NSSelectorFromString(@"initWithFrame:configuration:");
-    webViewObject = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(webViewObject, initializer, self.bounds, configuration);
+    id webViewObject = [(id<BrowserWebViewInitializer>)[webViewClass alloc]
+        initWithFrame:self.bounds configuration:configuration];
     if (webViewObject == nil) {
         return;
     }
@@ -1005,6 +1016,32 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         return [NSURLRequest requestWithURL:currentURL];
     }
     return self.lastRequest;
+}
+
+- (BOOL)canReloadYouTubeGrid {
+    // request may synthesize a GET from the visible URL even after a POST.
+    return BrowserYouTubeIsGridURL(self.pageURL) && [self.lastRequest.URL isEqual:self.pageURL] &&
+        [self.lastRequest.HTTPMethod isEqual:@"GET"];
+}
+
+- (BOOL)conservingGridResources {
+    return self.conserveGridUntil > CACurrentMediaTime() && BrowserYouTubeIsGridURL(self.pageURL);
+}
+
+- (void)limitGridImagesIfNeeded {
+    if (!self.conservingGridResources) return;
+    NSInteger milliseconds = (NSInteger)((self.conserveGridUntil - CACurrentMediaTime()) * 1000);
+    NSString *script = [NSString stringWithFormat:
+        @"window[Symbol.for('com.hhq365.tvbro.deferCovers')]?.(%ld)", (long)milliseconds];
+    [self evaluateJavaScript:script completion:^(__unused id result) {}];
+}
+
+- (void)handleMemoryWarning {
+    [self.scrollHistory releaseListCaches];
+    if (BrowserYouTubeIsGridURL(self.pageURL ?: self.lastRequest.URL)) {
+        self.conserveGridUntil = CACurrentMediaTime() + BrowserGridResourceCooldown;
+        [self limitGridImagesIfNeeded];
+    }
 }
 
 - (BOOL)canGoBack {
@@ -1571,6 +1608,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         @"window[Symbol.for('com.hhq365.tvbro.grid')]?.configure(%d,%ld)",
         grid, (long)(grid ? BrowserYouTubeColumnCount() : 0)];
     [self evaluateJavaScript:script completion:^(__unused id value) {}];
+    [self limitGridImagesIfNeeded];
     [self.scrollHistory resetGridLimit];
 }
 
@@ -1582,7 +1620,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
             NSString *href = [hit.lastObject isKindOfClass:NSString.class] ? hit.lastObject : nil;
             if (self.previewHref && ![self.previewHref isEqual:href]) [self cancelYouTubePreview];
             if (![self.failedPreviewHref isEqual:href]) self.failedPreviewHref = nil;
-            if (href.length && !self.failedPreviewHref) {
+            if (href.length && !self.failedPreviewHref && !self.conservingGridResources) {
                 self.previewHref = href;
                 [self scheduleYouTubePreviewCheck];
             }
@@ -2045,6 +2083,20 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     NSMutableURLRequest *committed = self.request.mutableCopy;
     if (self.lastRequest.HTTPMethod) committed.HTTPMethod = self.lastRequest.HTTPMethod;
     self.lastRequest = committed;
+    // A finished grid can still be restoring its rows. Clear its failure
+    // streak only if the replacement stays usable for a little while.
+    if (self.recoveryAttempts && BrowserYouTubeIsGridURL(self.pageURL) &&
+        [self.lastRecoveryURL isEqual:self.pageURL]) {
+        NSTimeInterval retry = self.lastRecoveryTime;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            BrowserWebView *page = weakSelf;
+            if (page.lastRecoveryTime == retry && !page.loading && !page.waitingForListRecovery &&
+                [page.lastRecoveryURL isEqual:page.pageURL]) {
+                page.recoveryAttempts = 0;
+            }
+        });
+    }
     [self applyPageScalingIfNeeded];
     // At commit a new document may not yet have a root to hold the style.
     [self updateYouTubeColumns];
@@ -2102,6 +2154,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         if (BrowserYouTubeIsListURL(url)) [self.scrollHistory preserveListPositionForRecoveryFromProcessLoss:YES];
         else [self.scrollHistory cancelRestoration];
         if (BrowserYouTubeIsGridURL(url)) {
+            // Leave the recovery overlay intact. Avoid allocating more spare
+            // frames and separate preview processes while the grid recovers.
+            self.conserveGridUntil = CACurrentMediaTime() + BrowserGridResourceCooldown;
             NSLog(@"[TVBro] YouTube grid web content process terminated, recent retries: %lu",
                   (unsigned long)[self recentAttemptsForURL:url]);
         }
@@ -2174,6 +2229,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         [self cancelGridRecovery];
         return;
     }
+    NSLog(@"[TVBro] YouTube grid document timeout, retry from top: %@", grid.fromTop ? @"exhausted" : @"starting");
     [self stopLoading];
     if (!grid.fromTop) {
         // A failed restore can repeatedly pull in the same long feed. Make
@@ -2221,6 +2277,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     // A stopped or superseded navigation can still fail after another visit
     // to exactly the same URL. It must not interrupt the newer load.
     if (navigation != self.activeNavigation) return YES;
+    if (BrowserYouTubeIsGridURL(url)) NSLog(@"[TVBro] YouTube grid main request failed: %ld", (long)error.code);
     [self.scrollHistory preserveListPositionForRecovery];
     self.emptyPageCheck = nil;
     self.loading = NO;
@@ -2247,7 +2304,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     // A lost process must rebuild the document. Leave the first recovery
     // immediate, then back off instead of repeatedly restarting WebKit.
     NSUInteger step = networkFailure ? attempts : attempts - 1;
-    NSTimeInterval delay = step < 5 ? (1 << step) : 30;
+    // The grid's eight-second watchdog starts at the loss, not the retry.
+    // Never let backoff consume the entire time available to restore a row.
+    NSTimeInterval delay = BrowserYouTubeIsGridURL(request.URL) ? 1 : (step < 5 ? (1 << step) : 30);
     recovery.waiting = YES;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -2448,6 +2507,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         if (navigationType == 3 && !self.manualReloadNavigation && [self.pageURL isEqual:request.URL] &&
             BrowserYouTubeIsListURL(request.URL) && [request.HTTPMethod isEqual:@"GET"] &&
             self.scrollView.contentOffset.y > 0) {
+            if (BrowserYouTubeIsGridURL(request.URL)) NSLog(@"[TVBro] YouTube grid same-page reload");
             [self.scrollHistory preserveListPositionForRecovery];
             [self watchGridRecoveryForRequest:request fromTop:NO];
         }

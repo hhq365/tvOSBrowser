@@ -42,7 +42,7 @@ static char BrowserListSizeContext;
     BOOL _grid;
     BOOL _gridResizePending;
     NSObject *_gridProbe;
-    CFTimeInterval _nextProbe;
+    CFTimeInterval _lastProbe;
     CGFloat _gridEnd;
     CGFloat _confirmedY;
     CFTimeInterval _lastScroll;
@@ -124,7 +124,7 @@ static char BrowserListSizeContext;
 - (void)resetGridLimit {
     _gridProbe = nil;
     _gridFrame = nil;
-    _nextProbe = 0;
+    _lastProbe = 0;
     _gridEnd = 0;
     _confirmedY = _scroll.contentOffset.y;
     _lastScroll = 0;
@@ -133,11 +133,11 @@ static char BrowserListSizeContext;
 }
 
 // The native scroll view may already include several rows of placeholders.
-// Keep at most one WebKit measurement in flight. Its reply can change the
-// limit for future input but must never move the page after a swipe ends.
+// A missing WebKit reply must not freeze the last measured limit forever.
+// Replace a stale probe only on demand, never replay a blocked swipe.
 - (void)sampleGridAtTime:(CFTimeInterval)now {
-    if (_gridProbe || now < _nextProbe) return;
-    _nextProbe = now + 0.1;
+    if (_lastProbe && now - _lastProbe < (_gridProbe ? 1.25 : 0.1)) return;
+    _lastProbe = now;
     NSObject *token = _gridProbe = [NSObject new];
     __weak typeof(self) weakSelf = self;
     [_page evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.grid')]?.sample()"
@@ -278,7 +278,8 @@ static char BrowserListSizeContext;
     // The compositor may have cleared its layers by the time WebKit reports
     // termination. Retain one recent frame only when the grid falls behind.
     CFTimeInterval now = CACurrentMediaTime();
-    if (_listSnapshot || _restoreToken || now - _lastFrameTime < 1 || ![self canCaptureList]) return;
+    if (_listSnapshot || _restoreToken || now - _lastFrameTime < 1 || _page.conservingGridResources ||
+        ![self canCaptureList]) return;
     _lastFrameTime = now;
     _gridFrameY = _scroll.contentOffset.y;
     _gridFrame = [_page snapshotViewAfterScreenUpdates:NO];

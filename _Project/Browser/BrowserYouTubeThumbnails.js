@@ -13,7 +13,7 @@
     const waiting = new WeakMap();
     const visible = new Map();
     const thumbnailURL = /^https:\/\/i[0-9]?\.ytimg\.com\/vi(?:_webp)?\//;
-    let active = 0, idleTimer = 0, dwellTimer = 0, releaseTimer = 0;
+    let active = 0, idleTimer = 0, dwellTimer = 0, releaseTimer = 0, conserveUntil = 0;
 
     // The signed-in home feed keeps old cards in the DOM. Let WebKit drop
     // decoded covers and channel icons. Leave the account avatar alone.
@@ -40,7 +40,7 @@
             parked.set(img, img.src);
             img.removeAttribute('src');
         }
-    }, {rootMargin: '1000px 0px'});
+    }, {rootMargin: '500px 0px'});
     document.addEventListener('load', ({target: img}) => {
         if (!(img instanceof HTMLImageElement) || location.pathname !== '/' || !homeImage(img)) return;
         parked.delete(img);
@@ -69,8 +69,9 @@
     function drain() {
         clearTimeout(dwellTimer);
         if (!listPath.test(location.pathname)) return;
+        const limit = idleTimer ? 2 : (performance.now() < conserveUntil ? 3 : 6);
         for (const [img, entered] of visible) {
-            if (active >= (idleTimer ? 2 : 6)) break;
+            if (active >= limit) break;
             // At three screens per second a whole row can leave the screen
             // in under 500ms. Start visible grid covers before that happens.
             if (idleTimer) {
@@ -117,17 +118,39 @@
     // Load visible cards promptly, but keep late offscreen images deferred.
     function restore() {
         releaseTimer = 0;
+        conserveUntil = 0;
         if (Object.getOwnPropertyDescriptor(proto, 'src')?.set === setThumbnail) {
             Object.defineProperty(proto, 'src', src);
         }
     }
     function settled() {
         idleTimer = 0;
-        releaseTimer = setTimeout(restore, 2200);
+        releaseTimer = setTimeout(restore, Math.max(2200, conserveUntil - performance.now()));
         drain();
     }
+    function intercept() {
+        const current = Object.getOwnPropertyDescriptor(proto, 'src');
+        if (current?.set === setThumbnail) return true;
+        if (!current?.configurable || current.set !== src.set) return false;
+        Object.defineProperty(proto, 'src', {...src, set: setThumbnail});
+        return true;
+    }
+
+    // A replacement home page may start a whole batch of image decodes
+    // before the first scroll. Use the visible-only queue from the outset.
+    window[Symbol.for('com.hhq365.tvbro.deferCovers')] = milliseconds => {
+        if (location.pathname !== '/' || !Number.isFinite(milliseconds) || milliseconds <= 0 || !intercept()) return;
+        conserveUntil = performance.now() + Math.min(60000, milliseconds);
+        clearTimeout(releaseTimer);
+        if (!idleTimer) releaseTimer = setTimeout(restore, conserveUntil - performance.now());
+    };
     // A same-document Back can reveal the previous grid without a scroll.
     addEventListener('yt-navigate-finish', () => {
+        if (location.pathname !== '/' && conserveUntil) {
+            conserveUntil = 0;
+            clearTimeout(releaseTimer);
+            if (!idleTimer) restore();
+        }
         if (listPath.test(location.pathname)) return drain();
         clearTimeout(idleTimer);
         clearTimeout(releaseTimer);
@@ -136,11 +159,7 @@
     });
     addEventListener('scroll', () => {
         if (!listPath.test(location.pathname)) return;
-        if (!idleTimer && !releaseTimer) {
-            const current = Object.getOwnPropertyDescriptor(proto, 'src');
-            if (!current?.configurable || current.set !== src.set) return;
-            Object.defineProperty(proto, 'src', {...src, set: setThumbnail});
-        }
+        if (!idleTimer && !releaseTimer && !intercept()) return;
         clearTimeout(releaseTimer);
         releaseTimer = 0;
         clearTimeout(idleTimer);

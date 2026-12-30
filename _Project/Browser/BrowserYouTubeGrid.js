@@ -66,16 +66,31 @@
 
     function cancelBatch() { batch?.cancel(); }
     const answered = new WeakMap();
+    function lastCardLink(marker) {
+        let item = marker.previousElementSibling;
+        for (let n = 0; item && n < 48; n++, item = item.previousElementSibling) {
+            if (item.hidden || item.matches('style,script,template,' + loader)) continue;
+            return item.matches(video) ? item.querySelector('a[href]') : null;
+        }
+    }
     function retry() {
         if (batch) return batch.resume?.();
         if (!enabled || document.hidden) return;
         trackGrid();
         measureTail();
         const marker = early;
-        if (!marker || answered.get(marker) === continuation(marker) ||
-            marker.hasAttribute('data-tvbro-recheck')) return;
+        if (!marker || marker.hasAttribute('data-tvbro-recheck')) return;
         const rect = marker.getBoundingClientRect();
         if (rect.top >= innerHeight || rect.bottom <= 0) return;
+        const prior = answered.get(marker);
+        if (prior && prior.token === continuation(marker)) {
+            // HTTP success doesn't guarantee that YouTube applied the batch.
+            // Give it time to render, then allow one deliberate Down to
+            // recheck an unchanged tail. Never replay a failed/rate-limited POST.
+            if (!prior.link || performance.now() < prior.after ||
+                lastCardLink(marker) !== prior.link || prior.link.href !== prior.href) return;
+            prior.link = null;
+        }
         // A fresh Down at the limit cannot scroll the marker back into view.
         // Give YouTube a new intersection without moving the list or issuing
         // a second request for a continuation it has already sent.
@@ -97,6 +112,8 @@
         const abort = () => new DOMException('Grid changed', 'AbortError');
         if (!current() || request.signal.aborted || batch?.current()) throw abort();
         cancelBatch();
+        const link = lastCardLink(marker);
+        const href = link?.href;
         return new Promise((resolve, reject) => {
             let timer, attempt, retried = false;
             const job = batch = {current, cancel: () => finish(null, abort())};
@@ -115,7 +132,9 @@
                     attempt?.abort();
                     reject(error);
                 } else {
-                    answered.set(marker, token);
+                    const canRecheck = response.ok && !response.headers.has('retry-after') &&
+                        answered.get(marker)?.token !== token;
+                    answered.set(marker, canRecheck ? {token, link, href, after: performance.now() + 1500} : {token});
                     resolve(response);
                 }
             }
@@ -148,7 +167,17 @@
                     const response = await send(request.clone(), {signal: controller.signal});
                     // A connection may stall after headers arrive. Check the
                     // body before giving the still-readable response to YouTube.
-                    if (response.ok) await response.clone().arrayBuffer();
+                    if (response.ok && response.body) {
+                        // Drain incrementally. The original stream already
+                        // buffers a copy for YouTube, avoid a second full buffer.
+                        const reader = response.clone().body.getReader();
+                        while (!(await reader.read()).done) {
+                            if (controller.signal.aborted) {
+                                reader.cancel().catch(() => {});
+                                return;
+                            }
+                        }
+                    }
                     if (batch !== job || attempt !== controller) return;
                     if (!current()) return job.cancel();
                     if ([408, 500, 502, 503, 504].includes(response.status) &&
@@ -219,7 +248,7 @@
                 card.setAttribute('data-tvbro-parked', '');
             }
         }
-    }, {rootMargin: '1500px 0px'});
+    }, {rootMargin: '900px 0px'});
 
     function watchCard(card) {
         if (card.localName === 'ytd-rich-item-renderer') rows?.observe(card);

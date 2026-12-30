@@ -88,6 +88,8 @@
 		FCFA00000000000000000017 /* BrowserVideoCursorTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000018 /* BrowserVideoCursorTests.m */; };
 		FCFA00000000000000000019 /* BrowserRemoteInputController.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A942D700040001D58A1 /* BrowserRemoteInputController.m */; };
 		F11F10000000000000000005 /* BrowserScrollHistoryTests.m in Sources */ = {isa = PBXBuildFile; fileRef = F11F10000000000000000006 /* BrowserScrollHistoryTests.m */; };
+		F11F20000000000000000001 /* BrowserTabCoordinator.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A8B2D700010001D58A1 /* BrowserTabCoordinator.m */; };
+		F11F20000000000000000002 /* BrowserViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A4A2D67F2C3001D58A1 /* BrowserViewModel.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -647,6 +649,8 @@
 				FCFA00000000000000000017 /* BrowserVideoCursorTests.m in Sources */,
 				FCFA00000000000000000019 /* BrowserRemoteInputController.m in Sources */,
 				F11F10000000000000000005 /* BrowserScrollHistoryTests.m in Sources */,
+				F11F20000000000000000001 /* BrowserTabCoordinator.m in Sources */,
+				F11F20000000000000000002 /* BrowserViewModel.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
