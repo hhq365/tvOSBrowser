@@ -56,7 +56,7 @@ The browser uses private APIs to load WebKit on tvOS. Use it for local developme
 - **Full screen** in the bottom toolbar or **More** expands the current YouTube player. Elsewhere it expands the selected video, or chooses a playing video and then the largest visible one. The video stays in its original page with its current playback position and aspect ratio. On pages without a video this closes the toolbars.
 - For several videos, use **Page videos → select a video → Full screen on page**. This also works with `blob:` and Media Source Extensions when the video already plays in WebKit. TV Bro keeps the original player controls and subtitles where it can identify their container. Cross-origin frames and some custom players remain inaccessible.
 - In **More → Video controls**, **Up** requests the website's full-screen mode. If WebKit rejects or ignores the request, TV Bro expands the video with CSS. Press **Up** again to return to the inline layout, or **Back** to also leave video controls. Select toggles playback, Left and Right seek ten seconds and Down toggles mute.
-- For direct HTTP or HTTPS sources, **Open in native player** remains available separately.
+- For compatible direct HTTP or HTTPS videos, choose **Open in native player**. TV Bro pauses the page and starts the native player at the current position. On exit, it seeks the paused page to the actual playback time if the same video, source and duration still match.
 
 ## YouTube
 
@@ -82,27 +82,27 @@ Other YouTube lists keep the previous view for up to three seconds and retry wit
 
 TV Bro also checks for pages that stay empty after loading. If a YouTube watch page fails again within a minute, choose **Reload Page** to try again. If only the embedded player stops responding, it gets one separate retry. Press **Select** on the player to retry after an error.
 
-Selecting a video closes the preview and opens its watch page with the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). TV Bro silences the hidden watch player and shows one loading indicator while it checks the start position and prepares playback. The indicator clears for playback, manual controls, sign-in prompts and errors. When resuming a video, TV Bro can show the picture as soon as the video is ready and playback advances, even if YouTube still reports buffering. If the video cannot play in an embed, TV Bro can restore the original watch page and its audio.
+Selecting a video closes the preview. On desktop YouTube, TV Bro first tries the original watch player with adaptive video and its own quality menu. YouTube handles watch history and recommendations through the current account. TV Bro does not submit separate viewing reports.
 
 When YouTube offers only DRM-protected streams, TV Bro leaves playback to the original watch page so YouTube can use the system’s protected playback support. If the video fails or cannot start within 12 seconds of active loading, TV Bro offers **Open in YouTube App** or **Stay on webpage**. Ads and pauses do not count toward that timeout. Opening the app requires your selection.
 
 When you return to the list and select the same protected movie again, TV Bro can resume the player it paused on Back. If the movie stays in buffering without a playable frame for six seconds, TV Bro asks YouTube to load it once more within the same startup window. In full screen, swipe on the clickpad to reveal the pointer and select the watch player’s controls or seek bar.
 
-On desktop YouTube, TV Bro can read the resume position from the temporary player while the page loads. It waits for the watch layout before showing the embedded player. When you return to Home or a video list, the previous watch player stays hidden while YouTube replaces the page.
+If the original player cannot start adaptive playback or the decoder fails, TV Bro can switch to the [YouTube embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality). It pauses the original player and carries over the last confirmed position. On exit it seeks the paused page to the actual time reached, including the end of a completed video. The page and video must still match. When you return to a list, the previous player stays hidden while YouTube replaces the page.
 
-When you open a video, a time in the link takes priority, including an explicit start at zero. Otherwise, TV Bro uses the start position YouTube provides for that video. If YouTube repeatedly returns a complete response without a resume point and there is no pending seek, the embedded player can start before the hidden video loads its metadata. When the position is unclear, TV Bro checks the watch player's clock for up to three seconds. It ignores the first two seconds of automatic playback on the hidden page. Playback can start at the beginning if YouTube hasn't supplied a position in time.
+When you open a video, a time in the link takes priority, including an explicit start at zero. Otherwise, YouTube can supply a starting position. If the embedded player is needed and the position is unclear, TV Bro checks the original player for up to three seconds before starting.
 
 When you switch apps or tabs, TV Bro keeps the last known position for the current YouTube watch page in that tab’s saved session. It stores the video ID, the link’s start time if present and the playback position in whole seconds. If the player needs to reload, press **Play** to continue from that position. Leaving the video, selecting a new video or closing the tab clears its position. Live streams, ads and previews do not supply resume times.
 
-Select **Settings → Quality** in the player. To dismiss settings or a submenu, press **Back**, select **×** in the top right, or select the dimmed area around the menu. Playback and full screen stay as they were. Press **Back** again to leave full screen.
+Select **Settings → Quality** to pick a resolution or return to **Auto**. Press **Back** to dismiss settings and **Back** again to leave full screen. The embedded player also has a close button in the top right.
 
-The foreground player uses the mobile Safari profile so YouTube can keep supplying media beyond the first minute. This leaves the browser tab and list previews unchanged. YouTube controls automatic quality, the available tracks and all media downloads.
+The fallback player uses the mobile Safari profile. YouTube controls automatic quality, the available tracks and all media downloads in both players.
 
 On tvOS versions without Media Source Extensions, TV Bro ranks compatible on-demand video tracks by their highest available resolution and frame rate. With equal resolution and frame rate, it prefers AV1, then VP9, then H.264. If AV1 fails and the video offers compatible VP9, the player retries without AV1. The adapter limits quality probes to 3840 × 2160 pixels (including portrait), 60 fps and 50 Mbps. Your selection in **Settings → Quality** still controls playback.
 
 VP9 requires the local HLS bridge. TV Bro accepts single-track, unencrypted VP9 Profile 0 (8-bit SDR) in WebM or fragmented MP4 with separate AAC audio. It repackages WebM frames as fragmented MP4 without transcoding, splitting large clusters at frame boundaries. Unsupported streams and VP9 decoder failures trigger a retry with H.264 when available. Protected playback stays with YouTube.
 
-The foreground embed gets a private playback address on the device. The progress bar shows the media YouTube has downloaded. TV Bro feeds the system player from that data in smaller batches. When its local cache fills, TV Bro frees already played segments or waits for space while playback continues. Once both tracks reach the end, their playlists stay in place until the player releases the stream. Previews do not use this mechanism.
+The HLS bridge provides a private playback address on the device for the watch page or the embedded player. The progress bar shows the media YouTube has downloaded. TV Bro feeds the system player from that data in smaller batches. When its local cache fills, TV Bro frees already played segments or waits for space while playback continues. Once both tracks reach the end, their playlists stay in place until the player releases the stream. Previews do not use this mechanism.
 
 If YouTube starts sending fragments at a resume point, TV Bro uses the requested time to keep those fragments in memory while the decoder loads metadata. After a seek or quality change, TV Bro checks both tracks before starting HLS. For codecs that support direct MP4 playback, a small first batch can play while HLS prepares. At normal speed a muted standby decoder can take over when its position agrees within 25 milliseconds for HLS or 50 milliseconds for local MP4.
 
@@ -120,9 +120,9 @@ Move the pointer over the video to show controls. Select the player's full-scree
 
 In full screen, swipe on the remote to show the pointer and player controls. Press **Select** to click a control or seek on the progress bar. The pointer hides after three seconds of inactivity and stays visible while settings are open. With the pointer hidden, **Select** toggles playback. **Play/Pause**, **Left** and **Right** (seek ten seconds), and **Down** (mute) work with or without the pointer.
 
-With **Block ads** enabled, TV Bro tries to press the embedded player's **Skip ad** button as soon as it becomes available. Ads without a skip button may still play.
+With **Block ads** enabled, TV Bro tries to press the YouTube player's **Skip ad** button as soon as it becomes available. Ads without a skip button may still play.
 
-TV Bro recognizes watch, Shorts, live and youtu.be links and keeps a start time supplied through `t` or `start`. The player opens one video at a time. YouTube determines playback availability and quality. Choose **Page videos → Reload YouTube player** to retry.
+TV Bro recognizes watch, Shorts, live and youtu.be links and keeps a start time supplied through `t` or `start`. The player opens one video at a time. YouTube determines playback availability and quality. Choose **Reload Page** to retry the original player or **Page videos → Reload YouTube player** to retry the embedded player.
 
 ## Simulator tests
 

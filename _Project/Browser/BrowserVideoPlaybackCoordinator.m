@@ -40,9 +40,8 @@ static NSString * const kUserAgentDefaultsKey = @"UserAgent";
 }
 
 - (void)playVideoUnderCursorIfAvailable {
-    if (![self isFullscreenVideoPlaybackEnabled]) {
-        return;
-    }
+    if (![self isFullscreenVideoPlaybackEnabled] ||
+        [BrowserNativeVideoPlayerViewController requiresWebPlayerInWebView:self.host.browserWebView]) return;
 
     UIViewController *presentedViewController = self.host.browserPresentedViewController;
     if (!self.host.browserIsCursorModeEnabled ||
@@ -82,9 +81,8 @@ static NSString * const kUserAgentDefaultsKey = @"UserAgent";
 }
 
 - (BOOL)handleSelectPressForVideoAtCursor {
-    if (![self isFullscreenVideoPlaybackEnabled]) {
-        return NO;
-    }
+    if (![self isFullscreenVideoPlaybackEnabled] ||
+        [BrowserNativeVideoPlayerViewController requiresWebPlayerInWebView:self.host.browserWebView]) return NO;
 
     CGPoint point = self.host.browserDOMCursorPoint;
     if ([self.domInteractionService shouldBypassVideoSelectionAtDOMPoint:point webView:self.host.browserWebView]) {
@@ -168,8 +166,7 @@ static NSString * const kUserAgentDefaultsKey = @"UserAgent";
         return NO;
     }
 
-    NSString *scheme = URL.scheme.lowercaseString;
-    return [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+    return [BrowserNativeVideoPlayerViewController canOpenPageVideoURL:URL inWebView:self.host.browserWebView];
 }
 
 - (void)presentNativeVideoPlayerForURL:(NSURL *)URL title:(NSString *)title {
@@ -188,12 +185,11 @@ static NSString * const kUserAgentDefaultsKey = @"UserAgent";
         return;
     }
 
-    [self.host.browserWebView pauseAllMediaPlayback];
-
     BrowserNativeVideoPlayerViewController *playerViewController = [[BrowserNativeVideoPlayerViewController alloc] initWithURL:URL
                                                                                                                           title:title
                                                                                                                   requestHeaders:requestHeaders
                                                                                                                          cookies:cookies];
+    [playerViewController takeOverVideoInWebView:self.host.browserWebView];
     [self.host browserPresentViewController:playerViewController];
 }
 

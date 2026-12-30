@@ -3,8 +3,7 @@
 function tvBroMedia(command, id, hit, x) {
     const youtubeSelector = '#movie_player.html5-video-player';
     const youtube = hit?.closest(youtubeSelector);
-    // The watch page keeps its own player for protected movies. Seeking
-    // through that player preserves its playback session and ad boundaries.
+    // Seek through YouTube to preserve its playback session and ad boundaries.
     function seekYouTube() {
         const bar = hit.closest('.ytp-progress-bar');
         if (!bar) return false;
@@ -341,25 +340,31 @@ function tvBroMedia(command, id, hit, x) {
     if (!id && active) video = active.video;
     if (!video) video = bestVideo();
     const adapter = active?.adapter;
+    const player = video.closest(youtubeSelector);
+    const watch = player?.playVideo && player.pauseVideo && window[Symbol.for('com.hhq365.tvbro.watchPage')];
+    function play() {
+        if (watch) {
+            watch.userPlay();
+            player.playVideo();
+        } else {
+            tvBroPrepareVideoJSHLS(video);
+            video.play().catch(() => {});
+        }
+    }
     try {
         if (command === 'select' || (command === 'expand' && id)) {
             if (active) active.close();
             state.selected = uid(video);
             for (const v of videos) if (v !== video && playing(v)) v.pause();
-            if (!playing(video)) {
-                tvBroPrepareVideoJSHLS(video);
-                video.play().catch(() => {});
-            }
+            if (!playing(video)) play();
         }
         if (command !== 'expand') active?.show?.();
         switch (command) {
             case 'toggle':
                 if (adapter?.control(command)) break;
-                if (playing(video)) video.pause();
-                else {
-                    tvBroPrepareVideoJSHLS(video);
-                    video.play().catch(() => {});
-                }
+                if (!playing(video)) play();
+                else if (watch) player.pauseVideo();
+                else video.pause();
                 break;
             case 'back': case 'forward': {
                 const ranges = video.seekable;

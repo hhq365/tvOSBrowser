@@ -113,8 +113,7 @@
         inWebView:(BrowserWebView *)webView from:(UIViewController *)host {
     NSString *source = [video[@"url"] isKindOfClass:NSString.class] ? video[@"url"] : nil;
     NSURL *url = source.length ? [NSURL URLWithString:source] : nil;
-    BOOL direct = url.host.length && !url.user && !url.password &&
-        [@[@"https", @"http"] containsObject:url.scheme.lowercaseString];
+    BOOL direct = url && [BrowserNativeVideoPlayerViewController canOpenPageVideoURL:url inWebView:webView];
     UIAlertController *options = [UIAlertController alertControllerWithTitle:title
         message:direct ? url.host : @"This video is available on the page only."
         preferredStyle:UIAlertControllerStyleAlert];
@@ -133,11 +132,14 @@
     addPageAction(@"Play on page", @"select");
     addPageAction(@"Full screen on page", @"expand");
     if (direct) {
+        NSURL *document = webView.pageURL;
         [options addAction:[UIAlertAction actionWithTitle:@"Open in native player" style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *action) {
+                if (![webView.pageURL isEqual:document] ||
+                    ![BrowserNativeVideoPlayerViewController canOpenPageVideoURL:url inWebView:webView]) return;
                 BrowserNativeVideoPlayerViewController *player =
                     [[BrowserNativeVideoPlayerViewController alloc] initWithURL:url title:title];
-                [webView pauseAllMediaPlayback];
+                [player takeOverVideoInWebView:webView];
                 [presenter presentViewController:player animated:YES completion:nil];
             }]];
         if (self.onDownload) {

@@ -616,6 +616,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
                 "if(current && !id && listPath.test(url.pathname)){"
                     "returnedList=url.pathname;document.documentElement?.append(leaving);"
                 "}"
+                "window[Symbol.for('com.hhq365.tvbro.watchPage')]?.leave();"
                 "protection?.navigate(current,id,!!returnedList);"
                 "clearTimeout(timeout);current=id;expired=false;attempted=false;"
                 "if(!id){if(returnedList)stopWatch();uncover();return;}"
@@ -623,7 +624,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
                 "timeout=setTimeout(reveal,10000);"
             "}"
             "if(!id)return;"
-            "if(attached){clearTimeout(timeout);expired=false;}"
+            "if(attached){clearTimeout(timeout);expired=false;if(attached==='retry')timeout=setTimeout(reveal,10000);}"
             "if(!expired && !style.isConnected && document.documentElement){"
                 "document.documentElement.append(style);"
                 "document.querySelectorAll('#movie_player video,#movie_player audio').forEach(silence);"
@@ -668,7 +669,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "const start=linkStart>=0?linkStart:configuredStart(p?.getPlayerResponse?.())||null;"
             "return protection?.check(expected,p,requested,performance.now(),start);"
         "};"
-        "window[Symbol.for('com.hhq365.tvbro.watchPlayer')]=(expected,restore=false)=>{"
+        "window[Symbol.for('com.hhq365.tvbro.watchPlayer')]=(expected,restore=false,requested=false,resume=0,linkStart=-1)=>{"
             "update();"
             "if(current!==expected)return 'wait';"
             "if(restore){"
@@ -709,6 +710,14 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "const ad=p.matches('.ad-showing,.ad-interrupting');"
             "const paused=!ad && p.getPlayerState?.()===2;"
             "if(details?.isLive || data?.isLive || (!ad && (v?.duration===Infinity || v?.ended)))return {seconds:0,paused,ignoreResume:true};"
+            "const page=window[Symbol.for('com.hhq365.tvbro.watchPage')];"
+            "const decision=page?.candidate(p,current);"
+            "if(decision==='original'){"
+                "reveal();"
+                "page.begin(p,current,requested,resume,linkStart);"
+                "return 'original';"
+            "}"
+            "if(decision==='wait')return 'wait';"
             "const start=configuredStart(response);"
             "if(start)return {seconds:start,paused};"
             // Never copy a clock from an ad or a failed decoder. A matching
@@ -740,10 +749,11 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 // Media events also cover later ad breaks.
 static NSString *BrowserYouTubeSkipAdScript(void) {
     return @"(() => {"
-        "if (location.origin !== 'https://www.youtube.com' || !location.pathname.startsWith('/embed/')) return;"
+        "if (location.origin !== 'https://www.youtube.com') return;"
         "let previous;"
         "document.addEventListener('timeupdate', event => {"
             "if (!(event.target instanceof HTMLVideoElement)) return;"
+            "if (!location.pathname.startsWith('/embed/') && location.pathname!=='/watch') return;"
             "const player = event.target.closest('#movie_player.ad-showing');"
             "if (!player) { previous = null; return; }"
             "const buttons = player.querySelectorAll('button.ytp-skip-ad-button, button.ytp-ad-skip-button-modern, button.ytp-ad-skip-button');"
@@ -824,6 +834,8 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 @property (nonatomic, copy) NSString *requestedYouTubeVideoID;
 @property (nonatomic) CFTimeInterval youTubePlaybackRequestDeadline;
 @property (nonatomic, copy) NSString *pagePlayerVideoID;
+@property (nonatomic) NSURLRequest *watchFallback;
+@property (nonatomic) NSObject *pendingPlayerExit;
 @property (nonatomic, copy) NSString *protectedPlaybackProbe;
 @property (nonatomic) NSObject *protectedPlaybackCheck;
 
@@ -900,6 +912,16 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     if (!preview) {
         NSString *protection = BrowserScriptResource(@"BrowserYouTubeProtection");
         if (protection.length) BrowserInstallUserScript(self.contentController, protection, YES);
+        NSString *adapter = BrowserScriptResource(@"BrowserYouTubeMediaSource");
+        NSString *vp9 = BrowserScriptResource(@"BrowserYouTubeVP9");
+        if (adapter.length) {
+            NSString *script = [NSString stringWithFormat:@"(()=>{const tvBroWatch=%@;\n%@\n%@\n})();",
+                                self.embeddedPlayback ? @"false" : @"true", vp9 ?: @"", adapter];
+            BrowserInstallUserScript(self.contentController, script, YES);
+        }
+        if ([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://www.youtube.com/"]]) {
+            BrowserInstallUserScript(self.contentController, BrowserYouTubeSkipAdScript(), YES);
+        }
     }
     if (self.embeddedPlayback) {
         if (preview) {
@@ -910,13 +932,6 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                  "},true);", YES);
         } else {
             self.hlsBridge = [BrowserHLSBridge installOnContentController:self.contentController];
-            NSString *adapter = BrowserScriptResource(@"BrowserYouTubeMediaSource");
-            NSString *vp9 = BrowserScriptResource(@"BrowserYouTubeVP9");
-            if (adapter.length) {
-                // Keep the WebM parser private to the foreground media adapter.
-                NSString *script = [NSString stringWithFormat:@"(()=>{\n%@\n%@\n})();", vp9 ?: @"", adapter];
-                BrowserInstallUserScript(self.contentController, script, YES);
-            }
             NSString *controls = BrowserScriptResource(@"BrowserYouTubeControls");
             if (controls.length) BrowserInstallUserScript(self.contentController, controls, YES);
         }
@@ -925,12 +940,9 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         if ([configuration respondsToSelector:policy]) {
             ((void (*)(id, SEL, NSUInteger))objc_msgSend)(configuration, policy, 0);
         }
-        if ([BrowserWebView adBlockingEnabledForURL:[NSURL URLWithString:@"https://www.youtube.com/"]]) {
-            BrowserInstallUserScript(self.contentController, BrowserYouTubeSkipAdScript(), YES);
-        }
     } else {
         BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
-        for (NSString *name in @[@"BrowserTextSize", @"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview", @"BrowserBilibili"]) {
+        for (NSString *name in @[@"BrowserYouTubeWatch", @"BrowserTextSize", @"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview", @"BrowserBilibili"]) {
             NSString *script = BrowserScriptResource(name);
             if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
         }
@@ -1165,7 +1177,31 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     });
 }
 
+// Finish the seek on the old watch document while it is still reachable.
+// Coalesce concurrent navigation requests. The overlay bounds the wait even
+// if its WebKit process has already gone away.
+- (void)afterPlayerExit:(dispatch_block_t)action {
+    self.pendingPlayerExit = nil;
+    BrowserYouTubePlayerView *player = self.youTubePlayer;
+    if (!player) {
+        action();
+        return;
+    }
+    NSURL *url = self.pageURL;
+    NSObject *pending = self.pendingPlayerExit = [NSObject new];
+    [player syncPositionToPageWithCompletion:^{
+        if (self.pendingPlayerExit != pending) return;
+        self.pendingPlayerExit = nil;
+        if ((self.pageURL == url || [self.pageURL isEqual:url]) &&
+            (!self.youTubePlayer || self.youTubePlayer == player)) action();
+    }];
+}
+
 - (void)loadRequest:(NSURLRequest *)request {
+    [self afterPlayerExit:^{ [self loadAfterPlayerExit:request]; }];
+}
+
+- (void)loadAfterPlayerExit:(NSURLRequest *)request {
     if (request == nil || self.runtimeWebView == nil) {
         return;
     }
@@ -1235,6 +1271,10 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)reloadDocumentFromTop:(BOOL)fromTop {
+    [self afterPlayerExit:^{ [self reloadAfterPlayerExitFromTop:fromTop]; }];
+}
+
+- (void)reloadAfterPlayerExitFromTop:(BOOL)fromTop {
     if (!self.gridRecovery.issuingRetry) [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
@@ -1252,22 +1292,18 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 }
 
 - (void)goBack {
-    [self cancelGridRecovery];
-    self.pendingRecovery = nil;
-    [self cancelYouTubePlaybackRequest];
-    SEL selector = NSSelectorFromString(@"goBack");
-    if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
-        [self.scrollHistory savePosition];
-        ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
-    }
+    [self afterPlayerExit:^{ [self navigateHistory:NSSelectorFromString(@"goBack")]; }];
 }
 
 - (void)goForward {
+    [self afterPlayerExit:^{ [self navigateHistory:NSSelectorFromString(@"goForward")]; }];
+}
+
+- (void)navigateHistory:(SEL)selector {
     [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
-    SEL selector = NSSelectorFromString(@"goForward");
-    if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
+    if ([self.runtimeWebView respondsToSelector:selector]) {
         [self.scrollHistory savePosition];
         ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
     }
@@ -1365,6 +1401,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     NSString *pauseScript =
         @"(function(){"
             "function safe(fn){ try { fn(); } catch (error) {} }"
+            "safe(function(){ window[Symbol.for('com.hhq365.tvbro.watchPage')]?.suspend(); });"
             "var media = document.querySelectorAll('video,audio');"
             "for (var i = 0; i < media.length; i++) {"
                 "var element = media[i];"
@@ -1741,6 +1778,44 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     [preview removeFromSuperview];
 }
 
+// Register before document start on YouTube, including a list that can
+// become a watch page without a document navigation. Messages are accepted
+// only from the current top-level watch URL, never from the list itself.
+- (void)prepareWatchBridgeForURL:(NSURL *)url {
+    if (self.embeddedPlayback) return;
+    if (![url.host isEqual:@"www.youtube.com"] || !(BrowserYouTubeIsListURL(url) ||
+        ([url.path isEqual:@"/watch"] && BrowserYouTubeVideoID(url, NULL)))) {
+        [self.hlsBridge invalidate];
+        self.hlsBridge = nil;
+        return;
+    }
+    if (self.hlsBridge) return;
+    self.hlsBridge = [BrowserHLSBridge installOnContentController:self.contentController];
+    __weak typeof(self) owner = self;
+    [self.hlsBridge bindWatchView:self.runtimeWebView onEvent:^(NSString *videoID, NSString *op, NSInteger seconds, BOOL paused) {
+        BrowserWebView *page = owner;
+        if (![page.pagePlayerVideoID isEqual:videoID] || page.youTubePlayer ||
+            ![BrowserYouTubeVideoID(page.pageURL, NULL) isEqual:videoID]) return;
+        if ([op isEqual:@"position"]) {
+            page.youTubeResume = BrowserYouTubeResumeRecord(page.pageURL, seconds);
+            if (paused && [page.delegate respondsToSelector:@selector(webViewDidSuspendYouTubePlayback:)])
+                [page.delegate webViewDidSuspendYouTubePlayback:page];
+            return;
+        }
+        BOOL play = !paused && [page canCheckYouTubePlayback];
+        NSURLRequest *request = BrowserYouTubeEmbedRequest(page.pageURL, NSBundle.mainBundle.bundleIdentifier,
+                                                           NO, seconds, play);
+        if (!request) return;
+        page.watchFallback = seconds ? BrowserYouTubeRequestAtPosition(request, seconds, play) : request;
+        page.pagePlayerVideoID = nil;
+        page.youTubeResume = nil;
+        [page evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.('retry')" completion:^(id result) {
+            if (page.watchFallback && [page.delegate respondsToSelector:@selector(webViewNeedsYouTubeFallback:)])
+                [page.delegate webViewNeedsYouTubeFallback:page];
+        }];
+    }];
+}
+
 - (void)requestYouTubePlaybackForURL:(NSURL *)url {
     if (self.embeddedPlayback || ![url.path isEqualToString:@"/watch"]) return;
     self.youTubeResume = nil;
@@ -1757,6 +1832,12 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
     NSInteger explicitStart = -1;
     NSString *videoID = BrowserYouTubeParseVideo(url, -1, &explicitStart);
     if (!videoID) return;
+    if ([self.watchFallback.URL.lastPathComponent isEqual:videoID]) {
+        NSURLRequest *fallback = self.watchFallback;
+        self.watchFallback = nil;
+        completion(fallback);
+        return;
+    }
     if ([self.pagePlayerVideoID isEqual:videoID]) {
         completion(nil);
         return;
@@ -1898,6 +1979,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 
 - (void)resetYouTubePagePlayer {
     self.pagePlayerVideoID = nil;
+    self.watchFallback = nil;
     self.protectedPlaybackProbe = nil;
     self.protectedPlaybackCheck = nil;
 }
@@ -1906,8 +1988,14 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                zeroRetries:(NSInteger)zeroRetries confirmingZero:(BOOL)confirmingZero
                 completion:(void (^)(NSURLRequest *))completion {
     NSObject *check = self.youTubePlayerCheck;
+    BOOL selectedForPlay = [self.requestedYouTubeVideoID isEqual:videoID] &&
+        CACurrentMediaTime() < self.youTubePlaybackRequestDeadline && [self canCheckYouTubePlayback];
+    NSInteger linkStart = -1;
+    BrowserYouTubeParseVideo(self.pageURL, -1, &linkStart);
+    NSInteger saved = selectedForPlay ? 0 : BrowserYouTubeResumeSeconds(self.youTubeResume, self.pageURL);
     NSString *script = [NSString stringWithFormat:
-        @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]?.('%@')", videoID];
+        @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]?.('%@',false,%@,%ld,%ld)",
+        videoID, selectedForPlay ? @"true" : @"false", (long)saved, (long)linkStart];
     __weak typeof(self) weakSelf = self;
     [self evaluateJavaScript:script completion:^(id decision) {
         typeof(self) self = weakSelf;
@@ -1934,6 +2022,11 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         [self cancelYouTubePlaybackRequest];
         if ([decision isEqual:@"protected"]) {
             [self tryProtectedYouTubePlayback:videoID requested:selected afterEmbed:NO];
+            completion(nil);
+            return;
+        }
+        if ([decision isEqual:@"original"]) {
+            self.pagePlayerVideoID = videoID;
             completion(nil);
             return;
         }
@@ -1995,6 +2088,13 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)publishPageURL {
     NSURL *url = self.currentURL;
     if (!url || [url isEqual:self.pageURL]) return;
+    self.pendingPlayerExit = nil;
+    [self prepareWatchBridgeForURL:url];
+    NSString *previous = BrowserYouTubeVideoID(self.pageURL, NULL);
+    if (!self.embeddedPlayback && previous && ![previous isEqual:BrowserYouTubeVideoID(url, NULL)]) {
+        [self.hlsBridge reset];
+        self.watchFallback = nil;
+    }
     self.bilibiliWindowDeadline = 0;
     if (!BrowserYouTubeResumeSeconds(self.youTubeResume, url)) self.youTubeResume = nil;
     self.emptyPageCheck = nil;
@@ -2050,6 +2150,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
     if (navigation != self.manualReloadNavigation) self.manualReloadNavigation = nil;
     self.activeNavigation = navigation;
+    self.pendingPlayerExit = nil;
     self.emptyPageCheck = nil;
     [self cancelYouTubePreview];
     [self.scrollHistory navigationStarted];
@@ -2518,6 +2619,7 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
         }
         [self.scrollHistory savePosition];
         self.lastRequest = request;
+        [self prepareWatchBridgeForURL:request.URL];
         // Also covers link clicks and WebKit back/forward navigations.
         [self updateContentFilteringForURL:request.URL];
     } else if (!shouldAllow && isMainFrameRequest) {

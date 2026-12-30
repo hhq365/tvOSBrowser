@@ -1,5 +1,6 @@
 #import "BrowserHLSBridge.h"
 #import "BrowserHLSServer.h"
+#import "BrowserYouTubePlayer.h"
 
 #import <objc/message.h>
 
@@ -21,7 +22,7 @@ static BOOL BrowserHLSMatches(id value, NSUInteger limit, NSString *pattern) {
         [string rangeOfString:pattern options:NSRegularExpressionSearch].length == string.length;
 }
 
-static BOOL BrowserHLSAllowsMessage(id message) {
+static BOOL BrowserHLSAllowsMessage(id message, id watchView, NSString *videoID) {
     id frame = BrowserHLSObject(message, @"frameInfo");
     SEL mainFrame = NSSelectorFromString(@"isMainFrame");
     if (![frame respondsToSelector:mainFrame] || !((BOOL (*)(id, SEL))objc_msgSend)(frame, mainFrame)) return NO;
@@ -35,6 +36,16 @@ static BOOL BrowserHLSAllowsMessage(id message) {
 
     NSURLRequest *request = BrowserHLSObject(frame, @"request");
     NSURL *url = request.URL;
+    if (watchView) {
+        // frame.request may still refer to the list that loaded the document.
+        // Verify its HTTPS origin and the live main-frame URL separately.
+        NSURL *current = BrowserHLSObject(watchView, @"URL");
+        return [url.scheme isEqual:@"https"] && [url.host isEqual:@"www.youtube.com"] &&
+            !url.user && !url.password && (!url.port || url.port.integerValue == 443) &&
+            [current.host isEqual:@"www.youtube.com"] &&
+            [[NSURLComponents componentsWithURL:current resolvingAgainstBaseURL:NO].percentEncodedPath isEqual:@"/watch"] &&
+            [BrowserYouTubeVideoID(current, NULL) isEqual:videoID];
+    }
     return [url.scheme isEqual:@"https"] && [url.host isEqual:@"www.youtube.com"] &&
         !url.user && !url.password && (!url.port || url.port.integerValue == 443) &&
         BrowserHLSMatches([NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].percentEncodedPath,
@@ -100,6 +111,8 @@ static BOOL BrowserHLSValidFile(NSString *name, NSData *data) {
 
 @implementation BrowserHLSBridge {
     __weak id _controller;
+    __weak id _watchView;
+    void (^_watchEvent)(NSString *, NSString *, NSInteger, BOOL);
     id _world;
     NSUInteger _pendingCount;
     NSUInteger _pendingBytes;
@@ -128,6 +141,11 @@ static BOOL BrowserHLSValidFile(NSString *name, NSData *data) {
     bridge->_world = world;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(controller, add, bridge, world, BrowserHLSHandler);
     return bridge;
+}
+
+- (void)bindWatchView:(id)view onEvent:(void (^)(NSString *, NSString *, NSInteger, BOOL))handler {
+    _watchView = view;
+    _watchEvent = [handler copy];
 }
 
 - (void)closeSession {
@@ -173,11 +191,33 @@ static BOOL BrowserHLSValidFile(NSString *name, NSData *data) {
 
 - (void)userContentController:(id)controller didReceiveScriptMessage:(id)message
                  replyHandler:(void (^)(id, NSString *))reply {
-    if (!_controller || controller != _controller || _pendingCount >= 32 || !BrowserHLSAllowsMessage(message)) {
+    NSDictionary *body = BrowserHLSObject(message, @"body");
+    NSString *videoID = _watchEvent && [body isKindOfClass:NSDictionary.class] ? body[@"videoID"] : nil;
+    id view = _watchView;
+    if (!_controller || controller != _controller || _pendingCount >= 32 ||
+        (_watchEvent && (!view || !BrowserHLSMatches(videoID, 11, @"^[A-Za-z0-9_-]{11}"))) ||
+        !BrowserHLSAllowsMessage(message, view, videoID)) {
         reply(nil, @"HLS unavailable");
         return;
     }
-    NSDictionary *body = BrowserHLSObject(message, @"body");
+    if (_watchEvent) {
+        NSString *op = body[@"op"];
+        if ([op isEqual:@"position"] || [op isEqual:@"fallback"]) {
+            NSNumber *time = body[@"seconds"], *paused = body[@"paused"];
+            if (body.count != 4 || ![time isKindOfClass:NSNumber.class] || time == (id)kCFBooleanTrue ||
+                time == (id)kCFBooleanFalse || time.integerValue < 0 || time.integerValue > INT32_MAX ||
+                time.doubleValue != time.integerValue || (paused != (id)kCFBooleanTrue && paused != (id)kCFBooleanFalse)) {
+                reply(nil, @"Invalid watch event");
+                return;
+            }
+            _watchEvent(videoID, op, time.integerValue, paused.boolValue);
+            reply(@YES, nil);
+            return;
+        }
+        NSMutableDictionary *payload = body.mutableCopy;
+        [payload removeObjectForKey:@"videoID"];
+        body = payload;
+    }
     if (!BrowserHLSValidRequest(body)) {
         reply(nil, @"Invalid HLS request");
         return;

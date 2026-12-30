@@ -16,6 +16,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)webViewDidStartLoad:(id _Nonnull)webView;
 - (void)webViewDidChangePageURL:(id)webView;
 - (void)webViewDidChangeTitle:(id)webView;
+- (void)webViewNeedsYouTubeFallback:(BrowserWebView *)webView;
 - (void)webViewDidEncounterYouTubeEmbedRestriction:(id)webView;
 - (void)webViewWillRestoreYouTubePlayer:(BrowserWebView *)webView;
 // Return NO if another panel currently owns the screen.
