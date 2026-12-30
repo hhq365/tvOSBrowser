@@ -1,5 +1,5 @@
-// Keep the YouTube watch player, controls and account session together. Only
-// take over from a matching, clear on-demand video when its decoder fails.
+// Manage the original player when YouTube explicitly disallows embedding.
+// Ordinary videos use the embed and the separate position handoff below.
 (() => {
     if (location.origin !== 'https://www.youtube.com') return;
     const media = Symbol.for('com.hhq365.tvbro.watchMedia');
@@ -18,18 +18,6 @@
             response?.videoDetails?.videoId === id && !response.videoDetails.isLive &&
             !response.videoDetails.isLiveContent && response.playabilityStatus?.status === 'OK' &&
             !response.streamingData?.licenseInfos && !protectedVideo?.protectedOnly(response, id);
-    }
-
-    function candidate(p, id) {
-        const state = window[media]?.(id);
-        if (!bridge() || !matches(p, id) || !p.getPlayerResponse().streamingData?.adaptiveFormats?.length ||
-            !state || state === 'failed' || p.matches('.ytp-error') || main(p)?.error) return;
-        // The watch page can briefly have just a progressive 360p URL before
-        // attaching the adaptive player. Avoid committing to that reduced menu.
-        const levels = p.getAvailableQualityLevels?.();
-        if (state === 'attached' || (state === 'ready' && main(p) &&
-            Array.isArray(levels) && levels.filter(q => q !== 'auto').length > 1)) return 'original';
-        return 'wait';
     }
 
     function leave() {
@@ -52,8 +40,12 @@
 
     function handoff(p, paused) {
         if (!active || active.failed || document.hidden || !p || ad(p)) return;
-        active.failed = true;
         clearInterval(active.timer);
+        active.timer = null;
+        // Keep tracking the page if its decoder recovers. Only retry in
+        // the embed if a subsequent response explicitly allows it.
+        if (p.getPlayerResponse()?.playabilityStatus?.playableInEmbed !== true) return;
+        active.failed = true;
         // Only use the confirmed content clock. An initialization time, a
         // preview or the position of a speculative seek can belong elsewhere.
         post('fallback', active.seconds ?? active.start, paused || !active.requested);
@@ -101,6 +93,7 @@
 
     function begin(p, id, requested, resume, linkStart) {
         leave();
+        if (!matches(p, id)) return;
         const response = p.getPlayerResponse();
         const duration = Number(response.videoDetails.lengthSeconds);
         const start = resume || linkStart;
@@ -184,7 +177,7 @@
         if (event.target.closest?.('#movie_player .ytp-play-button,#movie_player .ytp-large-play-button,#movie_player video'))
             userPlay();
     }, true);
-    window[Symbol.for('com.hhq365.tvbro.watchPage')] = {candidate, begin, leave, userPlay, suspend};
+    window[Symbol.for('com.hhq365.tvbro.watchPage')] = {begin, leave, userPlay, suspend};
 })();
 
 // The foreground embed and watch page have separate JS contexts. Keep only

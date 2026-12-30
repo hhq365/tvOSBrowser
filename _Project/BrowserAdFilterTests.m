@@ -2253,14 +2253,60 @@
     return page;
 }
 
-- (void)testWatchPagePlaysOnceWithoutChoosingQualityAndResumesPaused {
+- (BrowserWebView *)pageOnlyWatchFixture {
     BrowserWebView *page = [self adaptiveWatchFixture];
+    [page stringByEvaluatingJavaScriptFromString:@"r.playabilityStatus.playableInEmbed=false"];
+    return page;
+}
+
+- (void)testYouTubePrefersEmbedEvenWithAdaptiveWatchPlayback {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.absoluteString,
+                          @"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1&start=137");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"[starts,seeks,getComputedStyle(player).opacity].join()"], @"0,0,0");
+
+    [page stringByEvaluatingJavaScriptFromString:
+        @"state=1;mediaState='attached';r.playabilityStatus.playableInEmbed=true;"
+         "r.playerConfig={playbackStartConfig:{startSeconds:45}}"];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=45");
+    [page stringByEvaluatingJavaScriptFromString:
+        @"window[Symbol.for('com.hhq365.tvbro.handoff')](id,'embed','take')"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[state,starts,seeks].join()"], @"2,0,0");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"window[Symbol.for('com.hhq365.tvbro.handoff')](id,'embed','release',102.5,false);"
+         "[state,starts,seeks,target].join()"], @"2,0,1,102.5,true");
+
+    BrowserWebView *restored = [self adaptiveWatchFixture];
+    restored.youTubeResume = BrowserYouTubeResumeRecord(restored.pageURL, 83);
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:restored].URL.query, @"playsinline=1&autoplay=0&start=83");
+    XCTAssertEqualObjects([restored stringByEvaluatingJavaScriptFromString:@"[starts,seeks].join()"], @"0,0");
+}
+
+- (void)testYouTubeDisallowedEmbedStaysOnPageAfterDecoderError {
+    BrowserWebView *page = [self pageOnlyWatchFixture];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    [page stringByEvaluatingJavaScriptFromString:
+        @"mediaState='failed';document.dispatchEvent(new CustomEvent('tvbro-watch-failed',{detail:{videoID:id,paused:false}}))"];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"getComputedStyle(player).opacity"], @"1");
+    [page stringByEvaluatingJavaScriptFromString:
+        @"mediaState='attached';seconds=42;v.dispatchEvent(new Event('playing'))"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"youTubeResume.seconds == 42"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testWatchPagePlaysOnceWithoutChoosingQualityAndResumesPaused {
+    BrowserWebView *page = [self pageOnlyWatchFixture];
     [page requestYouTubePlaybackForURL:page.pageURL];
     XCTAssertFalse([self needsYouTubeEmbed:page]);
     XCTAssertFalse([self needsYouTubeEmbed:page]);
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
         @"[starts,seeks,getComputedStyle(player).opacity,v.muted].join()"], @"1,0,1,false");
-    BrowserWebView *restored = [self adaptiveWatchFixture];
+    BrowserWebView *restored = [self pageOnlyWatchFixture];
     restored.youTubeResume = BrowserYouTubeResumeRecord(restored.pageURL, 83);
     XCTAssertFalse([self needsYouTubeEmbed:restored]);
     XCTAssertEqualObjects([restored stringByEvaluatingJavaScriptFromString:
@@ -2268,7 +2314,7 @@
 }
 
 - (void)testWatchPageRecordsOnlyContentAndFallbackUsesActualPosition {
-    BrowserWebView *page = [self adaptiveWatchFixture];
+    BrowserWebView *page = [self pageOnlyWatchFixture];
     [page requestYouTubePlaybackForURL:page.pageURL];
     XCTAssertFalse([self needsYouTubeEmbed:page]);
     [page stringByEvaluatingJavaScriptFromString:
@@ -2278,7 +2324,7 @@
     [self waitForExpectationsWithTimeout:3 handler:nil];
     [page stringByEvaluatingJavaScriptFromString:
         @"function fail(){document.dispatchEvent(new CustomEvent('tvbro-watch-failed',{detail:{videoID:id,paused:false}}))}"
-         "mediaState='failed';fail();fail()"];
+         "r.playabilityStatus.playableInEmbed=true;mediaState='failed';fail();fail()"];
     [self expectationForPredicate:[NSPredicate predicateWithFormat:@"watchFallback != nil"] evaluatedWithObject:page handler:nil];
     [self waitForExpectationsWithTimeout:3 handler:nil];
     XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=137");
@@ -2344,7 +2390,7 @@
 }
 
 - (void)testWatchRestoreIgnoresPrerollAndQueuedPlayUntilUserPlay {
-    BrowserWebView *page = [self adaptiveWatchFixture];
+    BrowserWebView *page = [self pageOnlyWatchFixture];
     page.youTubeResume = BrowserYouTubeResumeRecord(page.pageURL, 83);
     [page stringByEvaluatingJavaScriptFromString:
         @"player.classList.add('ad-showing');player.seekTo=(t,allow)=>{target=[t,allow];seeks++;state=1}"];
@@ -2358,7 +2404,7 @@
 }
 
 - (void)testWatchFinishClearsResumeAndReplaySavesANewPosition {
-    BrowserWebView *page = [self adaptiveWatchFixture];
+    BrowserWebView *page = [self pageOnlyWatchFixture];
     [page requestYouTubePlaybackForURL:page.pageURL];
     XCTAssertFalse([self needsYouTubeEmbed:page]);
     page.youTubeResume = BrowserYouTubeResumeRecord(page.pageURL, 137);
@@ -2372,7 +2418,7 @@
 }
 
 - (void)testWatchRetriesOnlyAnUnstartedUserPlayAndCancelsItOnSuspend {
-    BrowserWebView *page = [self adaptiveWatchFixture];
+    BrowserWebView *page = [self pageOnlyWatchFixture];
     XCTAssertFalse([self needsYouTubeEmbed:page]);
     NSString *result = [page stringByEvaluatingJavaScriptFromString:
         @"(()=>{const watch=window[Symbol.for('com.hhq365.tvbro.watchPage')];"
