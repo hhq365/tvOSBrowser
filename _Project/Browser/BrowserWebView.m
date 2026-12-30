@@ -507,7 +507,7 @@ static NSString *BrowserAdFilterHost(NSURL *url) {
     NSString *host = url.host.lowercaseString;
     if ([host hasSuffix:@"."]) host = [host substringToIndex:host.length - 1];
     if (!host.length) return nil;
-    // The watch page and fallback player share one site setting.
+    // The watch page and embedded player share one site setting.
     if ([@[@"www.youtube.com", @"m.youtube.com", @"youtu.be"] containsObject:host]) return @"youtube.com";
     return host;
 }
@@ -713,15 +713,15 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "const v=p.querySelector('video.html5-main-video') || p.querySelector('video');"
             "const ad=p.matches('.ad-showing,.ad-interrupting');"
             "const paused=!ad && p.getPlayerState?.()===2;"
-            "if(details?.isLive || data?.isLive || (!ad && (v?.duration===Infinity || v?.ended)))return {seconds:0,paused,ignoreResume:true};"
-            "const page=window[Symbol.for('com.hhq365.tvbro.watchPage')];"
-            "const decision=page?.candidate(p,current);"
-            "if(decision==='original'){"
+            // Prefer the embed even if the watch decoder is already playing.
+            // Only a matching, explicit restriction can select the page here.
+            "if(status==='OK' && details?.videoId===current && response.playabilityStatus.playableInEmbed===false){"
+                "const page=window[Symbol.for('com.hhq365.tvbro.watchPage')];"
                 "reveal();"
-                "page.begin(p,current,requested,resume,linkStart);"
+                "page?.begin(p,current,requested,resume,linkStart);"
                 "return 'original';"
             "}"
-            "if(decision==='wait')return 'wait';"
+            "if(details?.isLive || data?.isLive || (!ad && (v?.duration===Infinity || v?.ended)))return {seconds:0,paused,ignoreResume:true};"
             "const start=configuredStart(response);"
             "if(start)return {seconds:start,paused};"
             // Never copy a clock from an ad or a failed decoder. A matching

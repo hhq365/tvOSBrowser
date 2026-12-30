@@ -1,4 +1,4 @@
-// The watch player and the fallback embed can both serve ads. Keep the
+// The watch player and the embed can both serve ads. Keep the
 // account's tracking, format selection and content clock entirely separate.
 (() => {
     if (location.origin !== 'https://www.youtube.com') return;
