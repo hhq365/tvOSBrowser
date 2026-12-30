@@ -910,10 +910,15 @@ static NSString *BrowserYouTubeSkipAdScript(void) {
                  "},true);", YES);
         } else {
             self.hlsBridge = [BrowserHLSBridge installOnContentController:self.contentController];
-            for (NSString *name in @[@"BrowserYouTubeMediaSource", @"BrowserYouTubeControls"]) {
-                NSString *script = BrowserScriptResource(name);
-                if (script.length) BrowserInstallUserScript(self.contentController, script, YES);
+            NSString *adapter = BrowserScriptResource(@"BrowserYouTubeMediaSource");
+            NSString *vp9 = BrowserScriptResource(@"BrowserYouTubeVP9");
+            if (adapter.length) {
+                // Keep the WebM parser private to the foreground media adapter.
+                NSString *script = [NSString stringWithFormat:@"(()=>{\n%@\n%@\n})();", vp9 ?: @"", adapter];
+                BrowserInstallUserScript(self.contentController, script, YES);
             }
+            NSString *controls = BrowserScriptResource(@"BrowserYouTubeControls");
+            if (controls.length) BrowserInstallUserScript(self.contentController, controls, YES);
         }
         // The user's selection happened in a different web view.
         SEL policy = NSSelectorFromString(@"setMediaTypesRequiringUserActionForPlayback:");

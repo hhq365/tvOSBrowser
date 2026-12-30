@@ -180,8 +180,10 @@ static inline NSURLRequest * _Nullable BrowserYouTubePreviewRequest(NSURL * _Nul
 // autoplay, never enable it. Never copy headers to a new target.
 static inline NSURLRequest * _Nullable BrowserYouTubeRetryRequest(NSURLRequest * _Nullable original,
                                                                  NSURL * _Nullable target) {
-    if (![target.fragment isEqual:@"tvbro-avc"] && ![target.fragment isEqual:@"tvbro-standard"]) return nil;
-    if ([original.URL.fragment isEqual:target.fragment] || [original.URL.fragment isEqual:@"tvbro-standard"] ||
+    // Each retry may disable another decoder, never re-enable one that failed.
+    NSArray *modes = @[@"", @"tvbro-vp9", @"tvbro-avc", @"tvbro-standard"];
+    NSUInteger next = [modes indexOfObject:target.fragment ?: @""];
+    if (next == NSNotFound || next <= [modes indexOfObject:original.URL.fragment ?: @""] ||
         ![original.HTTPMethod isEqual:@"GET"] || ![original valueForHTTPHeaderField:@"Referer"].length ||
         ![original.URL.scheme isEqual:@"https"] || ![original.URL.host isEqual:@"www.youtube.com"] ||
         ![original.URL.path hasPrefix:@"/embed/"])

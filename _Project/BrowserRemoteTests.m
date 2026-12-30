@@ -139,7 +139,13 @@
     NSString *base = @"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1";
     NSURL *avc = [NSURL URLWithString:[base stringByAppendingString:@"&start=137#tvbro-avc"]];
     NSURL *standard = [NSURL URLWithString:[base stringByAppendingString:@"&start=138#tvbro-standard"]];
+    NSURL *vp9 = [NSURL URLWithString:[base stringByAppendingString:@"&start=136#tvbro-vp9"]];
+    NSURLRequest *withoutAV1 = BrowserYouTubeRetryRequest(original, vp9);
+    XCTAssertEqualObjects(withoutAV1.URL, vp9);
+    XCTAssertEqualObjects(BrowserYouTubeRetryRequest(withoutAV1, avc).URL, avc);
+    XCTAssertNil(BrowserYouTubeRetryRequest(withoutAV1, vp9));
     NSURLRequest *first = BrowserYouTubeRetryRequest(original, avc);
+    XCTAssertNil(BrowserYouTubeRetryRequest(first, vp9));
     XCTAssertEqualObjects(first.URL, avc);
     XCTAssertEqualObjects([first valueForHTTPHeaderField:@"Referer"], @"https://com.example.tvbro");
     NSURLRequest *second = BrowserYouTubeRetryRequest(first, standard);

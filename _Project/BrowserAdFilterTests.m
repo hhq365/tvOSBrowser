@@ -2776,7 +2776,14 @@
          "s.pending=18;b.parts=[part(16,20),part(120,125)];s.trimBuffers();"
          "if(b.parts.length!==2)return 'pruned preload';"
          "b.parts=Array.from({length:400},(_,i)=>part(i/20,(i+1)/20));s.trimBuffers();"
-         "return b.parts.length===256&&!!s.partAt(b,18)})()"];
+         "if(b.parts.length!==256||!s.partAt(b,18))return 'count limit';"
+         "const chunk=(start,end,mib,sync)=>({start,end,bytes:{length:mib*1024*1024},sync});"
+         "b.parts=[chunk(0,3,12,true),chunk(3,5,7,false),chunk(5,10,12,true),chunk(10,15,12,true),"
+            "chunk(15,20,12,true),chunk(20,25,11,true)];"
+         "s.pending=3.75;s.trimBuffers();"
+         "if(b.parts.length!==5||s.partAt(b,3.75,true)?.parts[0].start!==0)return 'lost keyframe';"
+         "b.parts.push(chunk(20,25,11,true));s.pending=6;s.trimBuffers();"
+         "return b.parts[0].start===5&&b.parts.length===4})()"];
     XCTAssertEqualObjects(result, @"1");
 }
 
@@ -2806,6 +2813,83 @@
     XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:@"URL.revokeObjectURL(url);result"], @"open,2,0,0");
 }
 
+- (void)testYouTubeCodecSelectionKeepsTheHighestPlayableResolution {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
+    [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const proto=HTMLMediaElement.prototype,native=proto.canPlayType;"
+         "try{proto.canPlayType=()=>'probably';"
+           "const ok=t=>MediaSource.isTypeSupported(t),web='video/webm; codecs=vp9',av1='video/mp4; codecs=av01.0.09M.08';"
+           "if(ok(av1))return 'AV1 policy';"
+           "if(!ok(web)||!ok('video/webm; codecs=\"vp09.00.51.08.01.01.01.01.00\"; width=3840; height=2160; framerate=60; bitrate=26529656'))return 'VP9';"
+           "for(const bad of [web+'; height=99999',web+'; bitrate=50000001','audio/webm; codecs=opus',"
+               "'video/webm; codecs=vp09.02.51.10.01.09.16.09.00','video/webm; codecs=vp8','video/webm; codecs=av01.0.09M.08'])"
+               "if(ok(bad))return bad;"
+           "const track=(itag,mimeType,height)=>({itag,mimeType,width:height*16/9,height,fps:60,bitrate:1300000}),"
+               "h=track(299,'video/mp4; codecs=avc1.64002A',1080),p=track(303,web,1080),a=track(399,av1,1080),"
+               "ids=(...items)=>JSON.parse(JSON.stringify({playabilityStatus:{status:'OK'},videoDetails:{videoId:'d1cjv4So_Ys'},"
+                 "streamingData:{serverAbrStreamingUrl:'https://example.org/abr',adaptiveFormats:items}}))"
+                 ".streamingData.adaptiveFormats.filter(t=>ok(t.mimeType)).map(t=>t.itag).join(',');"
+           "if(ids(p,h,a)!=='303')return 'same resolution';"
+           "if(ids(h,track(247,web,720),track(398,av1,720))!=='299')return 'AVC ceiling';"
+           "const q=track(315,web,2160);"
+           "if(ids(a,p,h,q)!=='303,315')return 'VP9 ceiling';"
+           "if(ids(p,h)!=='303')return 'no AV1';"
+           "if(ids({...q,qualityLabel:'2160p60 HDR'},h)!=='299')return 'generic VP9 HDR';"
+           "ids(p,h,a);"
+           "const s=new MediaSource(),replace=history.replaceState;"
+           "s.video=document.querySelector('video');s.pending=46;s.addSourceBuffer(web);"
+           "try{history.replaceState=(state,title,url)=>{throw url};s.sourceBuffers[0].appendBuffer(new Uint8Array(32))}"
+           "catch(url){return url.hash+','+url.searchParams.get('start')}"
+           "finally{history.replaceState=replace}"
+         "}finally{proto.canPlayType=native}})()"];
+    XCTAssertEqualObjects(result, @"#tvbro-avc,46");
+}
+
+- (void)testYouTubeVP9WebMRepackagesPartialClustersAndOnlyLoadsHLS {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");
+    [self loadHTML:@"<video playsinline></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    // A locally encoded 32x18 black frame sequence, six VP9 frames at 30 fps.
+    NSString *result = [self runHLSCommands:
+        @"const raw=Uint8Array.from(atob('FlSua9euAQAAAAAAAE7XgQFzxYjp8K1oNwsWr5yBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhAH8oFXgkLCBILqBEpqBAlWwhFW5"
+          "gQFV7oEA7AEAAAAAAAACAAAfQ7Z1QNvngQCjwIEAAICCSYNCAAHwARYGOCQcGEoAACBAAGSL///lXb23/SskhXr7zdPyoCRyEjNu"
+          "PymkNJQgETBR424BA2r/MACjk4EAIQCGAECSnEhQAAADcAAAQ0Cjk4EAQwCGAECSnEBO4AADcAAAQ0CjwIEAZICCSYNCAAHwARYG"
+          "OCQcGEoAACBAAGSL///lXb23/SskhXr7zdPyoCRyEjNuPymkNJQgETBR424BA2r/MACjk4EAhQCGAECSnDhNQAADcAAAQ0Cjk4EA"
+          "pwCGAECSnEhQAAADcAAAQ0A='),c=>c.charCodeAt(0));"
+         "const s=new MediaSource(),v=document.querySelector('video'),proto=HTMLMediaElement.prototype,native=proto.canPlayType;"
+         "const replace=history.replaceState;"
+         "try{proto.canPlayType=()=>'probably';"
+             "const b=s.addSourceBuffer('video/webm; codecs=vp9'),a=s.addSourceBuffer('audio/mp4; codecs=mp4a.40.2');"
+             "for(let i=0;i<100;++i)b.parse(raw.subarray(i,i+1));"
+             "b.abort();b.parse(raw.subarray(92));"
+             "const p=b.parts[0],tag=x=>String.fromCharCode(...x.slice(4,8));"
+             "if(b.parts.length!==1||p.start!==0||p.end!==0.2||!p.sync||tag(p.init)!=='ftyp'||tag(p.bytes)!=='moof')return 'fMP4';"
+             "const next=raw.slice(92);next[8]=200;b.parse(next);"
+             "if(b.parts.length!==2||b.parts[1].start!==0.2)return 'timestamp';"
+             "b.parts[1].sync=false;if(s.partAt(b,0.25,true).parts[0]!==p)return 'missing keyframe';"
+             "a.parts=[{start:0,end:0.4,duration:0.4,init:p.init,bytes:p.bytes}];"
+             "s.video=v;s.duration=100;s.pending=0;s.batchStart=performance.now()-1500;"
+             "s.loadWindow=w=>s.useWindow(w);s.render();const h=s.hls;if(!h)return 'no HLS';"
+             "while(h.busy)await new Promise(r=>setTimeout(r,10));"
+             "if(!s.url?.endsWith('/index.m3u8')||h.tracks[0].codec!=='vp09.00.31.08')return 'wrong decoder';"
+             "const t=h.tracks[0],first=t.entries[0].map;"
+             "b.parts.push({...p,start:0.4,end:0.6,codec:'vp09.00.41.08',init:p.init.slice()});"
+             "a.parts.push({...a.parts[0],start:0.4,end:0.8});"
+             "await h.update();"
+             "if(h.closed||t.entries.length!==3||t.entries[2].map===first)return 'VP9 level switch';"
+             "s.pending=72;history.replaceState=(state,title,url)=>{throw url};"
+             "try{h.fail(true)}catch(url){return url.hash+','+url.searchParams.get('start')}"
+             "return 'unexpected Blob retry';"
+         "}finally{s.hls?.close();history.replaceState=replace;proto.canPlayType=native}" inView:embed];
+    XCTAssertEqualObjects(result, @"#tvbro-avc,72");
+}
+
 - (void)testYouTubeEmbedChecksTheActualMP4ProfileBeforeOfferingIt {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     [self loadHTML:@"<video></video>" inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
@@ -2814,7 +2898,7 @@
     // Test both decoder configurations, regardless of the simulator's hardware.
     NSString *result = [embed stringByEvaluatingJavaScriptFromString:
         @"(()=>{const native=HTMLMediaElement.prototype.canPlayType;"
-        "const types=['vp09.00.51.08','av01.0.13M.08','hvc1.1.6.L153.B0','avc1.640033'].map(c=>'video/mp4; codecs=\"'+c+'\"');"
+        "const types=['vp09.00.51.08','hvc1.1.6.L153.B0','avc1.640033'].map(c=>'video/mp4; codecs=\"'+c+'\"');"
         "const ok=type=>MediaSource.isTypeSupported(type);"
         "try{"
             "HTMLMediaElement.prototype.canPlayType=()=>'';"
@@ -2823,7 +2907,7 @@
             "if(!types.every(ok)||ok('video/mp4; codecs=\"av01.0.13M.10\"'))return 'wrong profile';"
             "const source=new MediaSource(),video=source.addSourceBuffer(types[0]);"
             "video.changeType(types[1]);"
-            "for(const bad of ['video/webm; codecs=vp9','video/mp4bad','audio/mp4; codecs=vp09',"
+            "for(const bad of ['video/webm; codecs=vp8','video/mp4bad','audio/mp4; codecs=vp09',"
                 "'video/mp4; codecs=\"unknown,mp4a.40.2\"','video/mp4; codecs=av01.0.13M.10']){"
                 "if(ok(bad))return 'accepted '+bad;"
                 "try{video.changeType(bad);return 'changed to '+bad}catch(e){if(e.name!=='NotSupportedError')return e.name}"

@@ -1,6 +1,6 @@
 (() => {
     // tvOS WebKit can play native MP4 files but may lack Media Source Extensions.
-    // Only bridge clear, on-demand MP4 in the official foreground embed. The
+    // Only bridge clear, on-demand tracks in the official foreground embed. The
     // site still chooses the representations and fetches the data itself.
     if (
         window.MediaSource ||
@@ -273,32 +273,158 @@
     // A codec name alone is insufficient. Test the exact profile and level
     // requested by the site with the decoder that will play the combined Blob.
     const probe = document.createElement('video');
+    const allowAV1 = false;
     const avcOnly = location.hash === '#tvbro-avc';
+    const useAV1 = allowAV1 && !avcOnly && location.hash !== '#tvbro-vp9';
     const advanced = /^(?:vp09|av01|hvc1|hev1)(?:\.|$)/i;
-    function mp4Type(type) {
+    const isVP9 = codec => /^vp09\./i.test(codec);
+    // A VP9 resolution switch can change the level while keeping the same
+    // SDR profile. Publish a new initialization map on the same playlist.
+    const compatibleCodecs = (a, b) => a === b || (isVP9(a) && isVP9(b));
+    const hlsHandler = window.webkit?.messageHandlers?.tvBroHLS;
+    const canStream = !!hlsHandler && !!probe.canPlayType('application/vnd.apple.mpegurl');
+    function playable(codec) {
+        return probe.canPlayType('video/mp4; codecs="' + codec + '"') === 'probably';
+    }
+    function canUseVP9(codec = 'vp09.00.31.08') {
+        // tvOS may accept VP9 in a native HLS rendition but reject the
+        // very same samples in a WebM file or a muxed MP4 Blob.
+        return !avcOnly && canStream && playable(codec);
+    }
+    function withinVideoLimits(values) {
+        // Bound capability reports to UHD60 and leave room for AAC in
+        // the 64 MiB buffer at ten seconds of lookahead.
+        const limits = { width: 3840, height: 3840, framerate: 60, bitrate: 50000000 };
+        for (const [key, value] of Object.entries(values)) {
+            if (!Number.isFinite(value) || value <= 0 || value > limits[key] ||
+                (key !== 'framerate' && !Number.isInteger(value))) return false;
+        }
+        // Allow a portrait frame with the same pixel budget as UHD.
+        return !(values.width && values.height && values.width * values.height > 3840 * 2160);
+    }
+    function supportsVideoHints(hints) {
+        const values = Object.create(null);
+        for (const hint of hints.split(';')) {
+            const match = /^\s*(width|height|framerate|bitrate)\s*=\s*(\d+(?:\.\d+)?)\s*$/i.exec(hint);
+            if (!match) return false;
+            const key = match[1].toLowerCase();
+            if (key in values) return false;
+            values[key] = Number(match[2]);
+        }
+        return withinVideoLimits(values);
+    }
+    function trackType(type) {
         if (typeof type !== 'string') return null;
-        const match = /^(video|audio)\/mp4\s*(?:;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.-]+)))?$/i.exec(type.trim());
+        const match = /^(video|audio)\/(mp4|webm)\s*(?:;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.-]+))(?:\s*;(.*))?)?$/i.exec(type.trim());
         if (!match) return null;
-        const kind = match[1].toLowerCase();
-        const codec = (match[2] || match[3] || '').trim();
+        const kind = match[1].toLowerCase(), webm = match[2].toLowerCase() === 'webm';
+        const codec = (match[3] || match[4] || '').trim();
+        if (match[5] !== undefined && (kind !== 'video' || !codec || avcOnly || !supportsVideoHints(match[5]) ||
+            !((useAV1 && playable('av01.0.09M.08')) || canUseVP9()))) return null;
+
+        if (webm || /^vp09(?:\.|$)/i.test(codec)) {
+            if (kind !== 'video' || (webm && typeof tvBroVP9 !== 'function')) return null;
+            // The response normally says "vp9". The actual buffer also
+            // carries level, chroma and colour metadata. Accept SDR 4:2:0.
+            const generic = webm && /^vp9(?:\.0)?$/i.test(codec);
+            const vp9 = /^(vp09\.00\.(?:1[01]|2[01]|3[01]|4[01]|5[01])\.08)(?:\.0[01]\.0[126]\.0[126]\.0[126]\.0[01])?$/i.exec(codec);
+            if ((!generic && !vp9) || !canUseVP9(vp9?.[1])) return null;
+            return { kind, webm, codec: vp9?.[1].toLowerCase() || 'vp09.00.31.08', generic };
+        }
         if (codec) {
-            // Each SourceBuffer holds one track. In particular an AAC token
-            // must not cause a second, unsupported codec to be accepted.
             if (!/^[\w-]+(?:\.[\w-]+)*$/.test(codec)) return null;
             if (kind === 'audio') {
                 if (!/^mp4a(?:\.40(?:\.\d+)?)?$/i.test(codec)) return null;
             } else if (!/^avc[13](?:\.|$)/i.test(codec) && (avcOnly || !advanced.test(codec))) return null;
+            if (!useAV1 && /^av01(?:\.|$)/i.test(codec)) return null;
         }
-        const support = probe.canPlayType(type);
+        const support = probe.canPlayType(codec ? kind + '/mp4; codecs="' + codec + '"' : type);
         if (!support || (advanced.test(codec) && support !== 'probably')) return null;
         return { kind, codec };
+    }
+
+    // YouTube often builds the entire menu from one codec. Prefer the
+    // ladder reaching the highest resolution, then break ties by codec.
+    // Never delete the lower rungs of a higher-resolution ladder.
+    let preferredCodec, hasVP9 = false;
+    function preferTracks(player) {
+        const details = player?.videoDetails, data = player?.streamingData;
+        if (details?.videoId !== location.pathname.slice('/embed/'.length) || details.isLive || details.isLiveContent ||
+            player.playabilityStatus?.status !== 'OK' || data?.licenseInfos || !Array.isArray(data?.adaptiveFormats))
+            return;
+        const tracks = new Map(), best = new Map(), unsupported = new Set();
+        const higher = (a, b) => !b || a.pixels > b.pixels ||
+            (a.pixels === b.pixels && (a.fps > b.fps || (a.fps === b.fps && a.rank > b.rank)));
+        let winner, vp9 = false;
+        for (const format of data.adaptiveFormats) {
+            if (!Number.isSafeInteger(format?.itag) || format.itag <= 0 || format.drmFamilies || format.drmTrackType)
+                continue;
+            if (!data.serverAbrStreamingUrl && !format.url && !format.signatureCipher && !format.cipher) continue;
+            const { width, height, fps, bitrate, quality, qualityLabel, projectionType, colorInfo } = format;
+            if (!withinVideoLimits({ width, height, framerate: fps, bitrate })) continue;
+            const info = trackType(format.mimeType);
+            if (!info || info.kind !== 'video') continue;
+            const { codec } = info;
+            const rank = /^av01\./i.test(codec) ? 3 : isVP9(codec) ? 2 : /^avc[13]\./i.test(codec) ? 1 : 0;
+            if (!rank) continue;
+            const transfer = colorInfo?.transferCharacteristics || 'COLOR_TRANSFER_CHARACTERISTICS_BT709';
+            if (rank === 2) {
+                // A generic "vp9" label alone does not establish that this
+                // rendition is compatible. Keep HDR and unavailable levels
+                // out of the menu when a playable alternative exists.
+                if (/SMPTE2084|ARIB_STD_B67/.test(transfer) || /HDR/i.test(qualityLabel) ||
+                    (info.generic && !canUseVP9('vp09.00.' + tvBroVP9Level(width, height, fps) + '.08'))) {
+                    unsupported.add(format);
+                    continue;
+                }
+                vp9 = true;
+            }
+            const group = JSON.stringify([projectionType, transfer, /premium/i.test(qualityLabel)]);
+            const key = JSON.stringify([group, width, height, fps, quality, qualityLabel]);
+            const track = { group, key, rank, pixels: width * height, fps, codec };
+            tracks.set(format, track);
+            if (higher(track, winner)) winner = track;
+            if (higher(track, best.get(group))) best.set(group, track);
+        }
+        if (!winner) return;
+        const primaryKeys = new Set();
+        for (const { group, rank, key } of tracks.values()) {
+            if (rank === best.get(group).rank) primaryKeys.add(key);
+        }
+        const formats = data.adaptiveFormats.filter(format => {
+            const track = tracks.get(format);
+            if (!track) return !unsupported.has(format);
+            const primary = best.get(track.group).rank;
+            // Remove a lower ceiling that would take precedence over the
+            // highest-quality family, and only exact duplicates below it.
+            return track.rank === primary || (track.rank < primary && !primaryKeys.has(track.key));
+        });
+        if (winner.rank > 1) {
+            preferredCodec = winner.codec;
+            hasVP9 = vp9;
+        }
+        if (formats.length !== data.adaptiveFormats.length) data.adaptiveFormats = formats;
+    }
+    if (!avcOnly) {
+        const parse = JSON.parse;
+        JSON.parse = function (text, reviver) {
+            const value = parse.apply(this, arguments);
+            if (typeof reviver === 'function') return value;
+            const player = value?.streamingData ? value : value?.endpoint?.watchEndpoint?.unserializedPrefetchData?.playerResponse;
+            if (player?.streamingData) {
+                try {
+                    preferTracks(player);
+                } catch {
+                    // A failed capability probe must not break the player's JSON parser.
+                }
+            }
+            return value;
+        };
     }
 
     // A single local HLS URL follows the two clear tracks already fetched by
     // the embed. Keep the page's MediaSource, timeline and quality controls.
     // There is no second download and no rewriting of encoded samples.
-    const hlsHandler = window.webkit?.messageHandlers?.tvBroHLS;
-    const canStream = !!hlsHandler && !!probe.canPlayType('application/vnd.apple.mpegurl');
     const hlsLookahead = 10;
     // A 1080p60 Blob can take over two seconds to seek to the overlap.
     // Budget time for both the seek and the muted decoder to start playing.
@@ -317,7 +443,7 @@
                 const buffer = source.sourceBuffers.find(b => b.kind === kind);
                 const first = part.parts[0];
                 return {
-                    buffer, codec: buffer.codec, kind, start: first.start,
+                    buffer, codec: first.codec || buffer.codec, kind, start: first.start,
                     end: first.start, entries: [], index: 0, target
                 };
             });
@@ -378,7 +504,7 @@
                 if (part.end <= track.end + 0.001) continue;
                 if (part.start > track.end + 0.05 || part.start > now + 40) break;
                 if (part.start < track.end - 0.05 ||
-                    Math.round(part.duration) > target || buffer.codec !== track.codec)
+                    Math.round(part.duration) > target || !compatibleCodecs(part.codec || buffer.codec, track.codec))
                     throw new Error('HLS representation changed');
                 const newMap = track.init !== part.init;
                 const bytes = part.bytes.length;
@@ -532,6 +658,13 @@
         fail(stalled = false) {
             if (this.closed) return;
             const source = this.source;
+            // VP9 has no working Blob decoder. A failed HLS window must
+            // restart on a different codec, including after a seek.
+            if (isVP9(this.tracks[0].codec)) {
+                if (source.hls !== this && source.warming !== this) return this.close();
+                this.close();
+                return fallback(source);
+            }
             if (source.warming === this) {
                 source.noHLS = true;
                 source.cancelNext();
@@ -562,11 +695,14 @@
         // A retired or secondary decoder must not reload the active video.
         if (source && (!v?.isConnected || (main && main !== v))) return;
         failed = true;
-        // Keep the H.264 quality choices if an advertised decoder fails at
-        // runtime. A fragment makes each retry one-shot and local to this view.
-        const retryAVC = !avcOnly && source?.sourceBuffers.some(b => advanced.test(b.codec));
+        // Only try VP9 on an AV1 failure if this title actually offered it.
+        // Otherwise skip straight to AVC. Each reload removes one option.
+        const video = source?.sourceBuffers.find(b => b.kind === 'video');
+        const codec = video?.codec || preferredCodec;
         const retry = new URL(location.href);
-        retry.hash = retryAVC ? 'tvbro-avc' : 'tvbro-standard';
+        const retryVP9 = useAV1 && hasVP9 && /^av01\./i.test(codec);
+        retry.hash = !avcOnly && source && advanced.test(codec)
+            ? (retryVP9 ? 'tvbro-vp9' : 'tvbro-avc') : 'tvbro-standard';
         const paused = suspendedTime(source);
         const time = Math.floor(source?.pending ?? (paused || v?.currentTime));
         // A new quality or a Play during a handoff can precede the first
@@ -611,6 +747,17 @@
         for (let i = 0; i < a.length; ++i) if (a[i] !== b[i]) return false;
         return true;
     }
+    // Trim complete groups of frames. The second half of a split VP9
+    // cluster needs the first half to start a decoder after a seek.
+    function groupStart(parts, i) {
+        while (i > 0 && parts[i].sync === false) --i;
+        return i;
+    }
+    function firstGroupLength(parts) {
+        let n = 1;
+        while (parts[n]?.sync === false) ++n;
+        return n;
+    }
     class SourceBuffer extends EventTarget {
         constructor(source, type) {
             super();
@@ -628,12 +775,17 @@
             if (!sameBytes(this.init, init)) this.init = init;
         }
         reset() {
-            this.parse = tvBroFragments(
+            const parse = this.webm ? tvBroVP9 : tvBroFragments;
+            this.parse = parse(
                 (init, track) => {
                     if (track.kind !== this.kind) throw new Error('MP4 track type changed');
+                    if (this.webm) {
+                        if (!canUseVP9(track.codec)) throw new Error('Unsupported VP9 profile');
+                        this.codec = track.codec;
+                    }
                     this.setInit(init);
                 },
-                (bytes, { start, duration }) => {
+                (bytes, { start, duration, sync }) => {
                     start += this.timestampOffset;
                     const end = start + duration;
                     if (end <= this.appendWindowStart || start >= this.appendWindowEnd) return;
@@ -641,7 +793,7 @@
                     const existing = this.parts.find(p => p.start === start);
                     if (existing && existing.end === end && existing.init === this.init &&
                         sameBytes(existing.bytes, bytes)) return;
-                    const part = { start, duration, end, bytes, init: this.init };
+                    const part = { start, duration, end, bytes, init: this.init, codec: this.codec, sync };
                     const next = this.source.next;
                     this.parts = this.parts.filter(p => {
                         if (Math.abs(p.start - start) > 0.001) return true;
@@ -653,7 +805,8 @@
                     this.parts.sort((a, b) => a.start - b.start);
                     this.source.trimBuffers();
                     this.source.schedule();
-                }
+                },
+                this.webm
             );
         }
         get buffered() {
@@ -666,13 +819,14 @@
             return ranges(merged);
         }
         changeType(type) {
-            const info = mp4Type(type);
+            const info = trackType(type);
             if (!info || (this.kind && this.kind !== info.kind)) {
-                throw new DOMException('Unsupported MP4 track', 'NotSupportedError');
+                throw new DOMException('Unsupported media track', 'NotSupportedError');
             }
             if (this.kind) this.source.cancelNext();
             this.kind = info.kind;
             this.codec = info.codec;
+            this.webm = info.webm && (info.generic ? 'vp9' : info.codec);
             this.init = null;
             this.reset();
         }
@@ -714,6 +868,7 @@
             // Discard an incomplete box, not the validated track metadata.
             this.appendWindowStart = 0;
             this.appendWindowEnd = Infinity;
+            if (this.webm) return this.parse.reset();
             this.reset();
             if (this.init) this.parse(this.init);
         }
@@ -727,8 +882,10 @@
         remove(start, end) {
             const next = this.source.next;
             if (next && start < next.until && end > next.from) this.source.cancelNext();
+            let removed = false;
             this.parts = this.parts.filter(p => {
-                if (p.start < start || p.start >= end) return true;
+                removed = (removed && p.sync === false) || (p.start >= start && p.start < end);
+                if (!removed) return true;
                 this.source.invalidateHLS(this, p);
                 return false;
             });
@@ -737,7 +894,7 @@
     }
     class MediaSource extends EventTarget {
         static isTypeSupported(type) {
-            return !!mp4Type(type);
+            return !!trackType(type);
         }
         constructor() {
             super();
@@ -795,26 +952,31 @@
                 // Dropping fetched media at a fixed 90-second horizon causes
                 // YouTube to request the same future fragments over and over.
                 // Bound the queue by fragment count and the byte budget below.
-                b.parts = b.parts.filter(p => p.end >= now - 20);
-                while (b.parts.length > 256) {
-                    if (b.parts[0].end <= now) b.parts.shift();
-                    else b.parts.pop();
+                const parts = b.parts;
+                const first = parts.findIndex(p => p.end >= now - 20);
+                if (first < 0) parts.length = 0;
+                else if (first) parts.splice(0, groupStart(parts, first));
+                while (parts.length > 256) {
+                    const count = firstGroupLength(parts);
+                    if (parts[count - 1].end <= now) parts.splice(0, count);
+                    else parts.length = groupStart(parts, parts.length - 1);
                 }
-                for (const p of b.parts) size += p.bytes.length;
+                for (const p of parts) size += p.bytes.length;
             }
             while (size > 64 * 1024 * 1024) {
                 const past = buffers
-                    .filter(b => b.parts[0]?.end <= now)
+                    .filter(b => b.parts[firstGroupLength(b.parts) - 1]?.end <= now)
                     .sort((a, b) => a.parts[0].end - b.parts[0].end)[0];
                 if (past) {
-                    size -= past.parts.shift().bytes.length;
+                    for (const p of past.parts.splice(0, firstGroupLength(past.parts))) size -= p.bytes.length;
                     continue;
                 }
                 const future = buffers
-                    .filter(b => b.parts[b.parts.length - 1]?.start > now + 0.04)
+                    .filter(b => b.parts[groupStart(b.parts, b.parts.length - 1)]?.start > now + 0.04)
                     .sort((a, b) => b.parts[b.parts.length - 1].start - a.parts[a.parts.length - 1].start)[0];
                 if (!future) return fallback(this);
-                size -= future.parts.pop().bytes.length;
+                const first = groupStart(future.parts, future.parts.length - 1);
+                for (const p of future.parts.splice(first)) size -= p.bytes.length;
             }
         }
         get buffered() {
@@ -838,6 +1000,15 @@
             if (!buffer) return;
             let i = buffer.parts.findIndex(p => containsTime(p, time));
             if (i < 0) return;
+            // A large WebM cluster can span multiple HLS fragments. A
+            // fresh decoder must start at the cluster's keyframe.
+            const first = groupStart(buffer.parts, i);
+            if (buffer.parts[first].sync === false) return;
+            while (i > first) {
+                const prev = buffer.parts[i - 1];
+                if (prev.init !== buffer.parts[i].init || prev.end < buffer.parts[i].start - 0.05) return;
+                --i;
+            }
             const init = buffer.parts[i].init,
                 parts = [buffer.parts[i]];
             let bytes = parts[0].bytes.length;
@@ -1148,11 +1319,12 @@
             if (!Number.isFinite(time) || time >= target - 0.15) return false;
             this.pausedAt = null;
             if (this.hls) {
-                // Even with both tracks buffered the live seekable range can
-                // be empty. Resume from the same fragments on a local MP4.
+                // A live seekable range can be empty even with both tracks
+                // buffered. VP9 needs a fresh HLS window at the pause point.
+                const forceMP4 = !isVP9(this.hls.tracks?.[0]?.codec);
                 this.playPending = true;
                 this.stopHLS(target);
-                this.render(true);
+                this.render(forceMP4);
                 return true;
             }
             native.currentTime.set.call(player, target - this.base);
@@ -1204,12 +1376,14 @@
                 }
                 return;
             }
+            const vp9 = isVP9(video.parts[0].codec || pictures.codec);
+            if (vp9 && !tryHLS) return fallback(this);
             if (tryHLS) {
                 // Opening an underfilled live playlist can cost a full target
                 // duration before WebKit refreshes it. Start the short MP4
                 // window if needed, then hand off once HLS can run continuously.
                 const peak = Math.max(...video.parts.map(p => p.duration), ...audio.parts.map(p => p.duration));
-                const target = peak <= 2.1 ? 2 : Math.max(10, Math.ceil(peak));
+                const target = !vp9 && peak <= 2.1 ? 2 : Math.max(10, Math.ceil(peak));
                 const origin = Math.max(video.parts[0].start, audio.parts[0].start);
                 const complete = this.duration > 0 && end >= this.duration - 0.08;
                 // YouTube's initial video batch can be slightly shorter than
@@ -1221,7 +1395,12 @@
                 // beyond the playhead, with one second of segment rounding.
                 const shortSeek = time > 0 && target > 2 &&
                     (audio.parts.length < 3 || end - time < 2 * target - 1);
-                if (complete || (primed && !shortSeek)) {
+                // VP9 often starts with a 200 ms cluster. Allow time for
+                // the next cluster, but never wait for an entire live window
+                // when YouTube is waiting for metadata before fetching more.
+                if (vp9) this.batchStart ??= performance.now();
+                const vp9Ready = vp9 && (end - time >= 5 || performance.now() - this.batchStart >= 1250);
+                if (complete || (primed && !shortSeek) || vp9Ready) {
                     const stream = new HLSStream(this, video, audio, target, time);
                     if (stage) {
                         this.warming = stream;
@@ -1239,6 +1418,10 @@
                         this.hls = stream;
                         stream.monitor();
                     }
+                    return;
+                }
+                if (vp9) {
+                    this.schedule();
                     return;
                 }
                 if (!this.url) {
@@ -1286,8 +1469,8 @@
                 // YouTube can upgrade a future segment already queued in AVFoundation.
                 // Keep its published bytes when the codec and time span still match.
                 // appendTrack picks up the new map at the first unpublished segment.
-                if (replacement && video.buffer === buffer && video.codec && video.codec === buffer.codec &&
-                    part.start > now && part.init !== replacement.init &&
+                if (replacement && video.buffer === buffer && video.codec &&
+                    compatibleCodecs(video.codec, replacement.codec || buffer.codec) && part.start > now && part.init !== replacement.init &&
                     Math.abs(part.end - replacement.end) <= 0.001) return;
                 this.stopHLS(now);
                 this.schedule();
