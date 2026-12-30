@@ -277,3 +277,97 @@
         if (session && session.href !== location.href) session = null;
     });
 })();
+
+// YouTube scrolls the checked row into view, often leaving 2160p above
+// the clip when Auto is selected. The remote moves a pointer, not a wheel.
+// Keep the site's controls and fit the open list to the player instead.
+(() => {
+    if (location.origin !== 'https://www.youtube.com') return;
+    const selector = '#movie_player .ytp-settings-menu[data-tvbro-fit]';
+    const splitMenu = '#movie_player .ytp-settings-menu[data-tvbro-fit="split"]';
+    const sheet = document.createElement('style');
+    sheet.textContent = `
+        ${selector},
+        ${selector} .ytp-panel {
+            height: var(--tvbro-panel) !important;
+            max-height: none !important;
+        }
+        ${selector} .ytp-panel-menu {
+            height: auto !important;
+            padding-block: 6px !important;
+        }
+        ${selector} .ytp-menuitem {
+            height: var(--tvbro-row) !important;
+        }
+        ${splitMenu},
+        ${splitMenu} .ytp-panel {
+            width: var(--tvbro-width) !important;
+        }
+        ${splitMenu} .ytp-panel-menu {
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        ${splitMenu} .ytp-menuitem {
+            display: table !important;
+            width: 100% !important;
+        }`;
+
+    let popup;
+    function stop() {
+        resize.disconnect();
+        changes.disconnect();
+        popup?.removeAttribute('data-tvbro-fit');
+        popup = null;
+    }
+    function fit() {
+        const player = popup?.closest('#movie_player');
+        if (!player?.isConnected || !popup.offsetWidth || location.pathname !== '/watch') return stop();
+        const panel = popup.querySelector('.ytp-panel');
+        const list = panel?.querySelector('.ytp-panel-menu');
+        const header = panel?.querySelector('.ytp-panel-header');
+        const quality = panel?.classList.contains('ytp-quality-menu');
+        // Only the main settings page and its quality choices. Captions and
+        // playback speed have their own layouts and controls.
+        if (!list || (header && !quality)) return popup.removeAttribute('data-tvbro-fit');
+        const count = [...list.querySelectorAll(':scope > .ytp-menuitem')].filter(row => row.offsetHeight).length;
+        if (!count) return popup.removeAttribute('data-tvbro-fit');
+
+        // Reserve space for the control bar, a top margin and the two 6px
+        // list insets. Use two columns before the choices get hard to hit.
+        const bottom = parseFloat(getComputedStyle(popup).bottom) || 0;
+        const space = Math.min(player.clientHeight, innerHeight, player.getBoundingClientRect().bottom) - bottom - 12;
+        const extra = (header?.offsetHeight || 0) + 12;
+        const split = quality && space - extra < count * 36 && player.clientWidth >= 420;
+        const rows = split ? Math.ceil(count / 2) : count;
+        const height = Math.min(48, Math.floor((space - extra) / rows));
+        if (height < 24) return popup.removeAttribute('data-tvbro-fit');
+        popup.style.setProperty('--tvbro-row', height + 'px');
+        popup.style.setProperty('--tvbro-panel', (height * rows + extra) + 'px');
+        if (split) popup.style.setProperty('--tvbro-width', Math.min(502, player.clientWidth - 32) + 'px');
+        popup.dataset.tvbroFit = split ? 'split' : 'single';
+        panel.scrollTop = 0;
+    }
+    const resize = new ResizeObserver(fit);
+    const changes = new MutationObserver(fit);
+    addEventListener('pagehide', stop);
+    document.addEventListener('yt-navigate-start', stop, true);
+    document.addEventListener('click', event => {
+        const hit = event.target.closest?.('.ytp-settings-button,.ytp-settings-menu');
+        const player = hit?.closest('#movie_player');
+        if (!player || location.pathname !== '/watch') return;
+        requestAnimationFrame(() => {
+            if (!player.isConnected || location.pathname !== '/watch') return;
+            const menu = player.querySelector('.ytp-settings-menu');
+            if (!menu) return;
+            if (!sheet.isConnected) document.head.append(sheet);
+            if (menu !== popup) {
+                stop();
+                popup = menu;
+                resize.observe(player);
+                resize.observe(menu);
+                changes.observe(menu, {childList: true, subtree: true});
+            }
+            fit();
+        });
+    }, true);
+})();

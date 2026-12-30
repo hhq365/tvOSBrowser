@@ -2125,6 +2125,58 @@
     [self waitForTitle:@"新标题 - YouTube" inPage:page];
 }
 
+- (void)testYouTubeQualityMenuFitsHighestAndAutoWithoutScrolling {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+    // WebKit delivers animation frames and resize observations in a visible window.
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"keyWindow != nil"] evaluatedWithObject:scene handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    [scene.keyWindow addSubview:page];
+    [self addTeardownBlock:^{ [page removeFromSuperview]; }];
+    NSString *html = @"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>"
+        "body{margin:0}#movie_player{position:relative;width:920px;height:520px;overflow:hidden}"
+        ".ytp-settings-menu{position:absolute;right:12px;bottom:62px;overflow:hidden}"
+        ".ytp-panel{position:absolute;top:0;bottom:0;overflow:auto}"
+        ".ytp-panel-header{height:57px}.ytp-panel-menu{display:table;padding:8px;width:100%;box-sizing:border-box}"
+        ".ytp-menuitem{display:table-row;height:48px}.ytp-menuitem-label{display:table-cell}</style>"
+        "<div id=movie_player><button class=ytp-settings-button>Settings</button>"
+        "<div class=ytp-settings-menu style='width:251px;height:386px'>"
+        "<div class=ytp-popup-content><div class='ytp-panel ytp-quality-menu' style='width:251px;height:386px'>"
+        "<div class=ytp-panel-header>Quality</div><div class=ytp-panel-menu style='height:280px'></div>"
+        "</div></div></div></div><script>"
+        "const player=document.getElementById('movie_player'),panel=player.querySelector('.ytp-panel'),"
+        "menu=player.querySelector('.ytp-settings-menu'),list=panel.querySelector('.ytp-panel-menu');"
+        "const clicks=[],rows=['2160p60 4K','1440p','1080p','720p','480p','360p','240p','144p','Auto'].map(name=>{"
+        " const row=document.createElement('div');row.className='ytp-menuitem';row.role='menuitemradio';"
+        " row.setAttribute('aria-checked',name==='Auto');row.onclick=()=>clicks.push(name);"
+        " row.innerHTML='<div class=ytp-menuitem-label>'+name+'</div>';list.append(row);return row});"
+        "const rect=e=>e.getBoundingClientRect(),hit=e=>{const r=rect(e);"
+        "return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)};"
+        "function fits(){return rect(menu).top>=rect(player).top && panel.scrollTop===0 &&"
+        " panel.scrollHeight<=panel.clientHeight+1 && rows.every(row=>row.contains(hit(row)) &&"
+        " rect(row).top>=rect(menu).top && rect(row).bottom<=rect(menu).bottom+1)}"
+        "</script>";
+    [self loadHTML:html inView:page url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]('d1cjv4So_Ys',true);"
+         "panel.scrollTop=panel.scrollHeight;rows[0].contains(hit(rows[0]))"], @"0");
+    [page stringByEvaluatingJavaScriptFromString:@"player.querySelector('button').click()"];
+    for (NSString *size in @[@"920px", @"640px", @"920px"]) {
+        [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:
+            @"player.style.width='%@';player.style.height='%@';true", size, [size isEqual:@"640px"] ? @"360px" : @"520px"]];
+        [self expectationForPredicate:[NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+            return [[page stringByEvaluatingJavaScriptFromString:@"fits()"] boolValue];
+        }] evaluatedWithObject:page handler:nil];
+        [self waitForExpectationsWithTimeout:4 handler:nil];
+    }
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"[clicks.length,rows[8].getAttribute('aria-checked'),scrollY].join()"], @"0,true,0");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"hit(rows[0]).click();hit(rows[8]).click();clicks.join()"], @"2160p60 4K,Auto");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"document.dispatchEvent(new Event('yt-navigate-start'));menu.offsetHeight"], @"386");
+}
+
 - (void)testYouTubeSettingsCloseWithoutSendingInputToTheVideo {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     NSString *html = @"<!doctype html><style>"
