@@ -1,8 +1,16 @@
 #import <AVKit/AVKit.h>
 
+@class BrowserWebView;
+
 NS_ASSUME_NONNULL_BEGIN
 
 @interface BrowserNativeVideoPlayerViewController : AVPlayerViewController
+
+// Direct page media only. YouTube controls and the adapter's private HLS
+// fragments belong to their web player throughout playback.
++ (BOOL)requiresWebPlayerInWebView:(BrowserWebView *)page;
++ (BOOL)canOpenPageVideoURL:(NSURL *)URL inWebView:(BrowserWebView *)page;
+- (void)takeOverVideoInWebView:(BrowserWebView *)page;
 
 - (instancetype)initWithURL:(NSURL *)URL title:(nullable NSString *)title;
 - (instancetype)initWithURL:(NSURL *)URL

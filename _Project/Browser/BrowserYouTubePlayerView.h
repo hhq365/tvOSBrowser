@@ -12,6 +12,8 @@
 + (void)showOnPage:(BrowserWebView *)page whileActive:(BOOL (^)(void))stillActive;
 - (void)resumeLayout;
 - (void)suspend;
+// Capture the foreground player's clock before the watch document changes.
+- (void)syncPositionToPageWithCompletion:(dispatch_block_t)completion;
 - (BOOL)hoverAtPoint:(CGPoint)point completion:(void (^)(BOOL))completion;
 - (BOOL)selectAtPoint:(CGPoint)point;
 - (BOOL)dismissSettingsIfVisible;

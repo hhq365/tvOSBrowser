@@ -22,26 +22,38 @@
         if (checkProtection && !v?.videoWidth && ![0, 2, 5].includes(p.getPlayerState?.()) &&
             window[Symbol.for('com.hhq365.tvbro.protection')]?.protectedOnly(response, id))
             return 'protected';
-        if (v && !p.matches('.ytp-error')) return { p, v };
+        if (v && !p.matches('.ytp-error')) return { p, v, data, response };
     }
 
-    window[Symbol.for('com.hhq365.tvbro.position')] = (expected, suspend, previous) => {
+    window[Symbol.for('com.hhq365.tvbro.position')] = (expected, suspend, previous, handoff = false) => {
         if (expected !== id || location.pathname !== '/embed/' + id) return;
         const video = content(!suspend);
         if (!video || video === 'protected') return video;
-        const { p, v } = video;
+        const { p, v, data, response } = video;
+        const duration = v.duration || p.getDuration?.(), time = v.currentTime;
+        // A finished movie has no local resume point, but the watch page
+        // must receive its real end time, not a seek back to the beginning.
+        function sample(resume, seconds, ended = false) {
+            if (!handoff) return resume;
+            if (!(data?.video_id || response?.videoDetails?.videoId) ||
+                response?.videoDetails?.isLiveContent || response?.streamingData?.licenseInfos ||
+                (response?.playabilityStatus?.status && response.playabilityStatus.status !== 'OK') ||
+                window[Symbol.for('com.hhq365.tvbro.protection')]?.protectedOnly(response, id) ||
+                window[Symbol.for('com.hhq365.tvbro.pendingPosition')]?.(v) ||
+                v.error || v.seeking || !Number.isFinite(duration) || duration <= 0) return;
+            return [resume, seconds, ended];
+        }
         if (v.ended || p.getPlayerState?.() === 0) {
             suspendedAt = 0;
-            return 0;
+            return sample(0, duration, true);
         }
-        const duration = v.duration || p.getDuration?.(), time = v.currentTime;
-        if (soughtToStart && (v.seeking || time < 1)) return 0;
+        if (soughtToStart && (v.seeking || time < 1)) return sample(0, 0);
         const valid = !v.error && !v.seeking && v.readyState >= 2 &&
             Number.isFinite(duration) && time >= 1 && time < duration;
         // A decoder reset to zero must not erase a previously confirmed pause.
         if (valid) soughtToStart = false;
         if (suspend) suspendedAt = valid ? Math.floor(time) : previous;
-        return valid ? Math.floor(time) : undefined;
+        return valid ? sample(Math.floor(time), time) : undefined;
     };
     // The adapter can need a new decoder before we see another playing event.
     window[Symbol.for('com.hhq365.tvbro.suspendedTime')] = v =>

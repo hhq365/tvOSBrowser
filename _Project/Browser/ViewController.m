@@ -172,7 +172,9 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     [self.webview cancelYouTubePlaybackRequest];
     [self.remoteInputController cancelHover];
     [self.remoteInputController hideVideoCursor];
-    [self.webview.youTubePlayer suspend];
+    if (self.webview.youTubePlayer) [self.webview.youTubePlayer suspend];
+    else if ([self.webview.pageURL.path isEqual:@"/watch"] && BrowserYouTubeVideoID(self.webview.pageURL, NULL))
+        [self.webview pauseAllMediaPlayback];
     [self.remoteInputController cancelHeldPress];
     [self.tabCoordinator persistSession];
 }
@@ -753,6 +755,11 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     });
 }
 
+- (void)webViewNeedsYouTubeFallback:(BrowserWebView *)page {
+    if (page == self.videoWebView) [self exitVideoMode];
+    if (page == self.webview) [self scheduleYouTubePlayerForActivePage];
+}
+
 - (void)webViewWillRestoreYouTubePlayer:(BrowserWebView *)page {
     if (self.videoWebView == page) [self exitVideoMode];
 }
@@ -867,7 +874,16 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 }
 
 - (void)browserRemoteInputControllerHandleMenuPress {
-    if (!self.topBarFocusActive && self.homeView.hidden && [self.webview.youTubePlayer dismissSettingsIfVisible]) return;
+    if (!self.topBarFocusActive && self.homeView.hidden) {
+        if ([self.webview.youTubePlayer dismissSettingsIfVisible]) return;
+        if (!self.webview.youTubePlayer && [self.webview.pageURL.path isEqual:@"/watch"] &&
+            BrowserYouTubeVideoID(self.webview.pageURL, NULL) &&
+            [[self.webview stringByEvaluatingJavaScriptFromString:
+                @"(()=>{const p=document.getElementById('movie_player');"
+                 "if(!p?.querySelector('.ytp-settings-menu .ytp-menuitem')?.getClientRects().length)return false;"
+                 "const gear=p.querySelector('.ytp-settings-button');if(!gear)return false;gear.click();return true})()"] boolValue])
+            return;
+    }
     if (self.videoWebView) {
         [self exitVideoMode];
         [self.remoteInputController refreshInteractionState];

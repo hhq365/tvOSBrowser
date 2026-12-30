@@ -24,6 +24,9 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
 @property (nonatomic) BOOL measuring;
 @property (nonatomic) CFTimeInterval nextPositionCheck;
 @property (nonatomic) NSUInteger positionCheck;
+@property (nonatomic, copy) NSString *handoffToken;
+@property (nonatomic) BOOL detaching;
+@property (nonatomic) NSTimeInterval lastCachedTime;
 @end
 
 @implementation BrowserYouTubePlayerView
@@ -84,9 +87,12 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     if (!newSuperview && self.superview) {
         [self.page.scrollView removeObserver:self forKeyPath:@"contentOffset" context:BrowserPlayerScrollContext];
         BOOL ownsPage = self.page.youTubePlayer == self;
-        if (ownsPage) self.page.youTubePlayer = nil;
+        self.detaching = YES;
         self.player.delegate = nil;
-        [self suspend];
+        // Request the final clock while this overlay still owns the page.
+        if (self.layoutTimer) [self suspend];
+        else if (ownsPage && self.player) [self capturePositionBeforeSuspending:YES completion:nil];
+        if (self.page.youTubePlayer == self) self.page.youTubePlayer = nil;
         [self.player stopLoading];
         // Suspending the embed can run the main loop. A new player may have
         // taken over the page while the old one was shutting down.
@@ -104,41 +110,127 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [self.layoutTimer invalidate];
     self.layoutTimer = nil;
     [self cancelStartupChecks];
-    [self capturePositionBeforeSuspending:YES];
+    [self capturePositionBeforeSuspending:YES completion:nil];
     [self.player setMediaPlaybackSuspended:YES];
     [self.player pauseAllMediaPlayback];
 }
 
-- (void)capturePositionBeforeSuspending:(BOOL)suspending {
+- (void)takeOverWatchPlayer {
+    if (!self.player || self.page.youTubePlayer != self) return;
+    self.handoffToken = NSUUID.UUID.UUIDString;
+    self.lastCachedTime = -1;
+    NSString *script = [NSString stringWithFormat:
+        @"window[Symbol.for('com.hhq365.tvbro.handoff')]?.('%@','%@','take')",
+        self.navigationURL.lastPathComponent, self.handoffToken];
+    [self.page evaluateJavaScript:script completion:^(__unused id result) {}];
+}
+
+- (void)syncPositionToPageWithCompletion:(dispatch_block_t)completion {
+    [self capturePositionBeforeSuspending:NO completion:completion];
+}
+
+// Cache the confirmed clock for SPA departures. Only commit on exit,
+// suspension or completion. A seek must never start the hidden player.
+- (void)sendPosition:(double)time ended:(BOOL)ended sync:(BOOL)sync completion:(dispatch_block_t)completion {
+    if (!sync && !ended && self.lastCachedTime == time) {
+        completion();
+        return;
+    }
+    self.lastCachedTime = time;
+    NSString *action = self.detaching ? @"release" : (sync || ended ? @"sync" : @"cache");
+    NSString *script = [NSString stringWithFormat:
+        @"window[Symbol.for('com.hhq365.tvbro.handoff')]?.('%@','%@','%@',%.6f,%@)",
+        self.navigationURL.lastPathComponent, self.handoffToken, action, time, ended ? @"true" : @"false"];
+    [self.page evaluateJavaScript:script completion:^(__unused id result) { completion(); }];
+}
+
+- (void)capturePositionBeforeSuspending:(BOOL)suspending completion:(dispatch_block_t)completion {
     BrowserWebView *page = self.page;
     NSURL *url = page.pageURL;
-    if (page.youTubePlayer != self || !self.player || self.loadError || ![url.path isEqual:@"/watch"]) return;
+    NSURL *source = self.player.pageURL;
     NSString *videoID = BrowserYouTubeVideoID(url, NULL);
-    if (!videoID || ![self.navigationURL.lastPathComponent isEqual:videoID]) return;
+    if (page.youTubePlayer != self || !self.handoffToken || self.loadError || ![url.path isEqual:@"/watch"] ||
+        !videoID || ![self.navigationURL.lastPathComponent isEqual:videoID] ||
+        ![source.scheme isEqual:@"https"] || ![source.host isEqual:@"www.youtube.com"] ||
+        source.user || source.password || (source.port && source.port.integerValue != 443) ||
+        ![source.path isEqual:self.navigationURL.path]) {
+        if (completion) completion();
+        return;
+    }
     NSUInteger check = ++self.positionCheck;
     NSUInteger generation = self.loadGeneration;
     NSInteger previous = BrowserYouTubeResumeSeconds(page.youTubeResume, url);
     NSString *script = [NSString stringWithFormat:
-        @"window[Symbol.for('com.hhq365.tvbro.position')]?.('%@',%@,%ld)",
+        @"window[Symbol.for('com.hhq365.tvbro.position')]?.('%@',%@,%ld,true)",
         videoID, suspending ? @"true" : @"false", (long)previous];
+
+    // Keep a detached decoder alive only for the final read. Navigation
+    // must still finish if either WebKit process has stopped responding.
+    BOOL sync = suspending || completion != nil;
     __weak typeof(self) weakSelf = self;
+    __block BrowserYouTubePlayerView *held = sync ? self : nil;
+    __block dispatch_block_t pending = completion;
+    dispatch_block_t finish = ^{
+        held = nil;
+        dispatch_block_t done = pending;
+        pending = nil;
+        if (done) done();
+    };
+    if (sync) {
+        // A timer tick must not supersede the pending exit sample.
+        self.nextPositionCheck = CACurrentMediaTime() + 2;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), finish);
+    }
     [self.player evaluateJavaScript:script completion:^(id value) {
-        typeof(self) view = weakSelf;
+        typeof(self) view = sync ? held : weakSelf;
+        BrowserWebView *tab = view.page;
+        BOOL ownsPage = tab.youTubePlayer == view;
         if (!view || view.positionCheck != check || view.loadGeneration != generation ||
-            page.youTubePlayer != view || ![page.pageURL isEqual:url]) return;
-        if (!suspending && view.layoutTimer && [value isEqual:@"protected"]) {
-            BOOL requested = view.player.userStartedEmbed || [view.player.embedRequest.URL.query containsString:@"autoplay=1"];
-            [page tryProtectedYouTubePlayback:videoID requested:requested afterEmbed:YES];
+            (!ownsPage && (!view.detaching || tab.youTubePlayer)) || ![tab.pageURL isEqual:url] ||
+            ![view.player.pageURL isEqual:source]) {
+            finish();
             return;
         }
-        if (![value isKindOfClass:NSNumber.class]) return;
-        if (value == (id)kCFBooleanTrue || value == (id)kCFBooleanFalse) return;
-        NSInteger seconds = [value integerValue];
-        if (seconds == previous || seconds < 0 || seconds > INT32_MAX) return;
-        page.youTubeResume = BrowserYouTubeResumeRecord(url, seconds);
-        if (suspending && [page.delegate respondsToSelector:@selector(webViewDidSuspendYouTubePlayback:)]) {
-            [page.delegate webViewDidSuspendYouTubePlayback:page];
+        if (!sync && view.layoutTimer && [value isEqual:@"protected"]) {
+            BOOL requested = view.player.userStartedEmbed || [view.player.embedRequest.URL.query containsString:@"autoplay=1"];
+            [tab tryProtectedYouTubePlayback:videoID requested:requested afterEmbed:YES];
+            finish();
+            return;
         }
+        if (!value && sync && view.lastCachedTime >= 0) {
+            // A mid-roll or an outstanding seek has no content clock.
+            // Flush the last confirmed sample for this visit if available.
+            NSString *flush = [NSString stringWithFormat:
+                @"window[Symbol.for('com.hhq365.tvbro.handoff')]?.('%@','%@','%@')",
+                videoID, view.handoffToken, view.detaching ? @"release" : @"sync"];
+            [tab evaluateJavaScript:flush completion:^(__unused id result) { finish(); }];
+            return;
+        }
+        NSArray *sample = value;
+        if (![sample isKindOfClass:NSArray.class] || sample.count != 3 ||
+            ![sample[0] isKindOfClass:NSNumber.class] || ![sample[1] isKindOfClass:NSNumber.class] ||
+            sample[0] == (id)kCFBooleanTrue || sample[0] == (id)kCFBooleanFalse ||
+            sample[1] == (id)kCFBooleanTrue || sample[1] == (id)kCFBooleanFalse ||
+            (sample[2] != (id)kCFBooleanTrue && sample[2] != (id)kCFBooleanFalse)) {
+            finish();
+            return;
+        }
+        double time = [sample[1] doubleValue];
+        BOOL ended = [sample[2] boolValue];
+        if (!isfinite(time) || time < 0 || time > INT32_MAX || (ended && !time) ||
+            [sample[0] doubleValue] != (ended ? 0 : floor(time))) {
+            finish();
+            return;
+        }
+        NSInteger seconds = [sample[0] integerValue];
+        // A final sample can arrive just after removal. The ownership,
+        // generation and URL checks above still guard that last write.
+        if (seconds != previous && BrowserYouTubeResumeSeconds(tab.youTubeResume, url) == previous) {
+            tab.youTubeResume = BrowserYouTubeResumeRecord(url, seconds);
+            if (suspending && [tab.delegate respondsToSelector:@selector(webViewDidSuspendYouTubePlayback:)])
+                [tab.delegate webViewDidSuspendYouTubePlayback:tab];
+        }
+        [view sendPosition:time ended:ended sync:sync completion:finish];
     }];
 }
 
@@ -152,7 +244,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         // Also sample in full screen, where layout measurements are skipped.
         if (weakSelf.player && CACurrentMediaTime() >= weakSelf.nextPositionCheck) {
             weakSelf.nextPositionCheck = CACurrentMediaTime() + 2;
-            [weakSelf capturePositionBeforeSuspending:NO];
+            [weakSelf capturePositionBeforeSuspending:NO completion:nil];
         }
         [weakSelf measurePlayer];
     }];
@@ -221,6 +313,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     if (_fullScreen == fullScreen || !self.player) return;
     _fullScreen = fullScreen;
     [self updatePosition];
+    if (!fullScreen) [self syncPositionToPageWithCompletion:^{}];
 }
 
 - (void)loadPlayer {
@@ -229,6 +322,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     self.player = [[BrowserWebView alloc] initForEmbeddedPlaybackWithUserAgent:BrowserPreferencesStore.mobileUserAgent];
     // Suspend only after finding a usable slot. If measurement times out,
     // the page's own fallback must still be able to play.
+    [self takeOverWatchPlayer];
     [self.page setMediaPlaybackSuspended:YES];
     if (self.page.youTubePlayer != self) return;
     self.player.delegate = self;
@@ -236,10 +330,6 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     self.player.scrollView.scrollEnabled = NO;
     [self insertSubview:self.player belowSubview:self.loadingCover];
     [self updatePosition];
-    // Leave the underlying slot covered across relayouts and while navigating
-    // away. The embedded web view still shows its own playback errors.
-    [self.page evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.(true)"
-                       completion:^(__unused id result) {}];
     [self reloadPlayer];
 }
 
@@ -402,7 +492,7 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         if ([action isEqualToString:@"retry"]) [self reloadPlayer];
         else if ([action isEqualToString:@"play"] || [action isEqualToString:@"pause"]) {
             self.player.userStartedEmbed = self.layoutTimer && [action isEqualToString:@"play"];
-            [self capturePositionBeforeSuspending:NO];
+            [self capturePositionBeforeSuspending:NO completion:nil];
         }
         if (action.length) return YES;
     }

@@ -2183,6 +2183,153 @@
     return [embed stringByEvaluatingJavaScriptFromString:@"window.hlsResult"];
 }
 
+- (BrowserWebView *)adaptiveWatchFixture {
+    BrowserWebView *page = [self youTubePlaybackFixtureWithQuery:@""];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const id='d1cjv4So_Ys',r={videoDetails:{videoId:id,lengthSeconds:'600'},"
+         "playabilityStatus:{status:'OK'},streamingData:{adaptiveFormats:[{itag:137}]}};"
+         "player.getPlayerResponse=()=>r;player.getAvailableQualityLevels=()=>['hd1080','hd720','auto'];"
+         "player.pauseVideo=()=>state=2;player.playVideo=()=>{starts++;state=1};"
+         "let target=null;player.seekTo=(time,allow)=>{seeks++;target=[time,allow]};"
+         "Object.defineProperty(v,'duration',{value:600});"
+         "let mediaState='ready';window[Symbol.for('com.hhq365.tvbro.watchMedia')]=expected=>expected===id?mediaState:null;"];
+    return page;
+}
+
+- (void)testWatchPagePlaysOnceWithoutChoosingQualityAndResumesPaused {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"[starts,seeks,getComputedStyle(player).opacity,v.muted].join()"], @"1,0,1,false");
+    BrowserWebView *restored = [self adaptiveWatchFixture];
+    restored.youTubeResume = BrowserYouTubeResumeRecord(restored.pageURL, 83);
+    XCTAssertFalse([self needsYouTubeEmbed:restored]);
+    XCTAssertEqualObjects([restored stringByEvaluatingJavaScriptFromString:
+        @"[starts,state,seeks,target].join()"], @"0,2,1,83,true");
+}
+
+- (void)testWatchPageRecordsOnlyContentAndFallbackUsesActualPosition {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    [page stringByEvaluatingJavaScriptFromString:
+        @"v.dispatchEvent(new Event('playing'));player.classList.add('ad-showing');"
+         "seconds=8;v.dispatchEvent(new Event('pause'));player.classList.remove('ad-showing')"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"youTubeResume.seconds == 137"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"function fail(){document.dispatchEvent(new CustomEvent('tvbro-watch-failed',{detail:{videoID:id,paused:false}}))}"
+         "mediaState='failed';fail();fail()"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"watchFallback != nil"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=137");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"getComputedStyle(player).opacity"], @"0");
+}
+
+- (void)testWatchPageRejectsStaleAndNonWatchHLSRequests {
+    BrowserWebView *tab = [self webViewForPlayback:NO];
+    XCTSkipUnless([self supportsHLSReplies:tab], @"WebKit does not support message replies");
+    [self loadPlayerFixture:tab url:@"https://www.youtube.com/results?search_query=video"];
+    NSString *open = @"return rejected(send('open','current',{videoID:'d1cjv4So_Ys'}));";
+    XCTAssertEqualObjects([self runHLSCommands:open inView:tab], @"true");
+    [tab stringByEvaluatingJavaScriptFromString:
+        @"history.pushState({},'', '/watch?v=d1cjv4So_Ys');dispatchEvent(new Event('yt-navigate-finish'))"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"pageURL.path == '/watch'"] evaluatedWithObject:tab handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualObjects([self runHLSCommands:
+        @"const videoID='d1cjv4So_Ys';if(!await rejected(send('open','current')))return 'missing';"
+         "if(!await rejected(send('open','current',{videoID:'YE7VzlLtp-4'})))return 'different';"
+         "const url=await send('open','current',{videoID});"
+         "if(new URL(url).hostname!=='127.0.0.1')return 'not local';"
+         "await send('close','current',{videoID});"
+         "return rejected(handler.postMessage({videoID,op:'position',seconds:-1,paused:false}))" inView:tab], @"true");
+    [tab stringByEvaluatingJavaScriptFromString:
+        @"history.pushState({},'', '/watch?v=YE7VzlLtp-4');dispatchEvent(new Event('yt-navigate-finish'))"];
+    XCTAssertEqualObjects([self runHLSCommands:open inView:tab], @"true");
+}
+
+- (void)testWatchHandoffPausesAndSeeksOnlyMatchingVideoOnExit {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    NSString *result = [page stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const hand=window[Symbol.for('com.hhq365.tvbro.handoff')];"
+         "state=1;hand(id,'one','take');if(state!==2||seeks)return 'pause';"
+         "hand(id,'one','cache',137.5,false);if(seeks)return 'cache';"
+         "document.dispatchEvent(new Event('yt-navigate-start'));"
+         "if(seeks!==1||target.join()!=='137.5,true'||starts)return 'exit';"
+         "hand(id,'two','take');hand(id,'one','release',99,false);"
+         "player.classList.add('ad-showing');hand(id,'two','release',78,false);"
+         "player.classList.remove('ad-showing');hand(id,'three','take');"
+         "r.videoDetails.videoId='YE7VzlLtp-4';hand(id,'three','release',90,false);"
+         "if(seeks!==1)return 'stale write';r.videoDetails.videoId=id;"
+         "hand(id,'four','take');hand(id,'four','sync',600,true);hand(id,'four','release',600,true);"
+         "return seeks===2&&target.join()==='600,true'&&starts===0?'ok':'finish'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testWatchHandoffSamplesRealEndAndIgnoresAdsAndSeeking {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadPlayerFixture:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys"];
+    NSString *result = [embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const p=player,v=p.querySelector('video'),id='d1cjv4So_Ys';"
+         "p.getVideoData=()=>({video_id:id});"
+         "Object.defineProperties(v,{duration:{value:600},readyState:{value:4},currentTime:{value:27.25},"
+         "seeking:{value:false,writable:true},ended:{value:false,writable:true}});"
+         "const read=()=>window[Symbol.for('com.hhq365.tvbro.position')](id,true,0,true);"
+         "if(read()?.join()!=='27,27.25,false')return 'time';"
+         "p.classList.add('ad-showing');if(read())return 'ad';p.classList.remove('ad-showing');"
+         "v.seeking=true;if(read())return 'seek';v.seeking=false;"
+         "const key=Symbol.for('com.hhq365.tvbro.pendingPosition');window[key]=()=>true;"
+         "if(read())return 'pending';window[key]=()=>false;v.ended=true;"
+         "return read()?.join()==='0,600,true'?'ok':'duration'})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
+- (void)testWatchRestoreIgnoresPrerollAndQueuedPlayUntilUserPlay {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    page.youTubeResume = BrowserYouTubeResumeRecord(page.pageURL, 83);
+    [page stringByEvaluatingJavaScriptFromString:
+        @"player.classList.add('ad-showing');player.seekTo=(t,allow)=>{target=[t,allow];seeks++;state=1}"];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[seeks,starts].join()"], @"0,0");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"player.classList.remove('ad-showing');v.dispatchEvent(new Event('loadedmetadata'));"
+         "state=1;v.dispatchEvent(new Event('play'));[state,seeks,target,starts].join()"], @"2,1,83,true,0");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"v.click();player.playVideo();v.dispatchEvent(new Event('playing'));[state,seeks,starts].join()"], @"1,1,1");
+}
+
+- (void)testWatchFinishClearsResumeAndReplaySavesANewPosition {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    page.youTubeResume = BrowserYouTubeResumeRecord(page.pageURL, 137);
+    [page stringByEvaluatingJavaScriptFromString:@"state=0;v.dispatchEvent(new Event('ended'))"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"youTubeResume == nil"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"state=1;seconds=8.999999999;v.dispatchEvent(new Event('playing'))"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"youTubeResume.seconds == 9"] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testWatchRetriesOnlyAnUnstartedUserPlayAndCancelsItOnSuspend {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    NSString *result = [page stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const watch=window[Symbol.for('com.hhq365.tvbro.watchPage')];"
+         "const schedule=window.setTimeout,cancel=window.clearTimeout;let retry;"
+         "window.setTimeout=fn=>retry=fn;window.clearTimeout=fn=>{if(fn===retry)retry=null};"
+         "try{state=-1;watch.userPlay();if(!retry||starts)return 'early';"
+         "retry();if(starts!==1)return 'missing';"
+         "state=-1;watch.userPlay();state=2;retry();if(starts!==1)return 'paused';"
+         "state=-1;watch.userPlay();watch.suspend();if(retry)return 'background';"
+         "watch.userPlay();watch.leave();return retry?'stale':'ok';"
+         "}finally{window.setTimeout=schedule;window.clearTimeout=cancel}})()"];
+    XCTAssertEqualObjects(result, @"ok");
+}
+
 - (void)testYouTubeHLSBridgeValidatesPlaylistsAndIsolatesSessions {
     BrowserWebView *embed = [self webViewForPlayback:YES];
     XCTSkipUnless([self supportsHLSReplies:embed], @"WebKit does not support message replies");

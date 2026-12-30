@@ -1,14 +1,22 @@
 (() => {
     // tvOS WebKit can play native MP4 files but may lack Media Source Extensions.
-    // Only bridge clear, on-demand tracks in the official foreground embed. The
-    // site still chooses the representations and fetches the data itself.
+    // The native host opts in a browsing tab separately from a foreground
+    // embed. The site still chooses the representations and fetches the data.
+    const watch = typeof tvBroWatch !== 'undefined' && tvBroWatch === true;
+    const listPath = /^\/(?:$|results$|playlist$|feed(?:\/|$)|@|channel\/|c\/|user\/)/;
+    function videoID() {
+        if (!watch) return location.pathname.slice('/embed/'.length);
+        if (location.pathname !== '/watch') return;
+        const url = new URL(location.href), ids = url.searchParams.getAll('v');
+        if (!url.username && !url.password && ids.length === 1 && /^[\w-]{11}$/.test(ids[0])) return ids[0];
+    }
     if (
         window.MediaSource ||
         window.ManagedMediaSource ||
         window.WebKitMediaSource ||
-        location.hash === '#tvbro-standard' ||
         location.origin !== 'https://www.youtube.com' ||
-        !/^\/embed\/[\w-]{11}$/.test(location.pathname)
+        (watch ? !videoID() && !listPath.test(location.pathname)
+               : location.hash === '#tvbro-standard' || !/^\/embed\/[\w-]{11}$/.test(location.pathname))
     )
         return;
 
@@ -274,8 +282,8 @@
     // requested by the site with the decoder that will play the combined Blob.
     const probe = document.createElement('video');
     const allowAV1 = false;
-    const avcOnly = location.hash === '#tvbro-avc';
-    const useAV1 = allowAV1 && !avcOnly && location.hash !== '#tvbro-vp9';
+    const avcOnly = !watch && location.hash === '#tvbro-avc';
+    const useAV1 = allowAV1 && !avcOnly && (watch || location.hash !== '#tvbro-vp9');
     const advanced = /^(?:vp09|av01|hvc1|hev1)(?:\.|$)/i;
     const isVP9 = codec => /^vp09\./i.test(codec);
     // A VP9 resolution switch can change the level while keeping the same
@@ -349,7 +357,7 @@
     let preferredCodec, hasVP9 = false;
     function preferTracks(player) {
         const details = player?.videoDetails, data = player?.streamingData;
-        if (details?.videoId !== location.pathname.slice('/embed/'.length) || details.isLive || details.isLiveContent ||
+        if (!details?.videoId || details.videoId !== videoID() || details.isLive || details.isLiveContent ||
             player.playabilityStatus?.status !== 'OK' || data?.licenseInfos || !Array.isArray(data?.adaptiveFormats))
             return;
         const tracks = new Map(), best = new Map(), unsupported = new Set();
@@ -406,24 +414,38 @@
         if (formats.length !== data.adaptiveFormats.length) data.adaptiveFormats = formats;
     }
     if (!avcOnly) {
+        function inspect(player) {
+            if (!player?.streamingData) return;
+            try {
+                preferTracks(player);
+            } catch {
+                // A failed capability probe must not break the site's player.
+            }
+        }
         const parse = JSON.parse;
         JSON.parse = function (text, reviver) {
             const value = parse.apply(this, arguments);
             if (typeof reviver === 'function') return value;
-            const player = value?.streamingData ? value : value?.endpoint?.watchEndpoint?.unserializedPrefetchData?.playerResponse;
-            if (player?.streamingData) {
-                try {
-                    preferTracks(player);
-                } catch {
-                    // A failed capability probe must not break the player's JSON parser.
-                }
-            }
+            inspect(value?.streamingData ? value : value?.endpoint?.watchEndpoint?.unserializedPrefetchData?.playerResponse);
             return value;
         };
+        // Direct desktop loads can assign the first response as an inline
+        // object literal. Give it the same policy as SPA player responses.
+        if (watch && videoID() && !('ytInitialPlayerResponse' in window)) {
+            Object.defineProperty(window, 'ytInitialPlayerResponse', {
+                configurable: true,
+                set(value) {
+                    Object.defineProperty(window, 'ytInitialPlayerResponse', {
+                        configurable: true, enumerable: true, writable: true, value
+                    });
+                    inspect(value);
+                }
+            });
+        }
     }
 
     // A single local HLS URL follows the two clear tracks already fetched by
-    // the embed. Keep the page's MediaSource, timeline and quality controls.
+    // YouTube. Keep the page's MediaSource, timeline and quality controls.
     // There is no second download and no rewriting of encoded samples.
     const hlsLookahead = 10;
     // A 1080p60 Blob can take over two seconds to seek to the overlap.
@@ -456,7 +478,9 @@
         }
         async post(op, fields) {
             if (this.closed) throw new Error('Detached HLS stream');
-            return hlsHandler.postMessage({ op, id: this.id, ...fields });
+            const message = { op, id: this.id, ...fields };
+            if (watch) message.videoID = this.source.videoID;
+            return hlsHandler.postMessage(message);
         }
         put(name, bytes) {
             let data;
@@ -690,6 +714,21 @@
     let failed = false;
     function fallback(source) {
         if (failed) return;
+        if (watch) {
+            // The browsing tab must keep its URL, account session and Back
+            // stack. Only its own current main decoder may request a handoff.
+            const id = videoID();
+            if (!id || !source || source !== watchSource(id)) return;
+            failed = true;
+            const v = source.video;
+            const paused = document.hidden || (!source.playPending && source.playing === false);
+            v.pause();
+            source.hls?.close();
+            document.dispatchEvent(new CustomEvent('tvbro-watch-failed', {
+                detail: { videoID: id, paused }
+            }));
+            return;
+        }
         const v = source?.video, root = document.getElementById('movie_player');
         const main = root?.querySelector('video.html5-main-video') || root?.querySelector('video');
         // A retired or secondary decoder must not reload the active video.
@@ -722,8 +761,25 @@
         location.reload();
     }
 
-    const seconds = Number(new URL(location.href).searchParams.get('start'));
-    const requestedStart = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0;
+    function startPosition(id) {
+        const params = new URL(location.href).searchParams;
+        let seconds = Number(params.get('start'));
+        if (watch) {
+            // Match BrowserYouTubeStartSeconds. An explicit position, even
+            // zero, supersedes the account's initial fragment offset.
+            let raw;
+            for (const [key, value] of params) if (key === 't' || key === 'start') raw = value;
+            if (raw !== undefined) {
+                const match = raw.length <= 12 && /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(raw);
+                return match ? Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0) : 0;
+            }
+            const player = document.getElementById('movie_player')?.getPlayerResponse?.() || window.ytInitialPlayerResponse;
+            const config = player?.videoDetails?.videoId === id && player?.playerConfig?.playbackStartConfig;
+            seconds = Math.floor(config?.startSeconds ?? config?.startPosition?.streamTimeMillis / 1000);
+            if (!(seconds < Number(player?.videoDetails?.lengthSeconds))) return 0;
+        }
+        return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0;
+    }
     const containsTime = (part, time) => part.start <= time + 0.04 && part.end > time + 0.001;
     const media = HTMLMediaElement.prototype;
     const native = Object.getOwnPropertyDescriptors(media);
@@ -731,10 +787,58 @@
         revoke = URL.revokeObjectURL.bind(URL);
     const sources = new Map(),
         attached = new WeakMap();
+    // currentTime can expose a scrub target before the new window has
+    // decoded anything. Never use such a target as a watch-history sample.
+    window[Symbol.for('com.hhq365.tvbro.pendingPosition')] = video => {
+        const source = attached.get(video);
+        return !!source && (source.pending != null || !!source.pendingSeek || !!source.switching);
+    };
     const previous = new WeakMap();
+    const previews = 'ytd-miniplayer,ytd-video-preview,#video-preview,yt-lockup-view-model,ytd-rich-item-renderer,ytd-video-renderer,ytd-playlist-video-renderer';
+    const watchSources = new Set();
+    let watchOwner;
+    function watchSource(id) {
+        const root = document.querySelector('ytd-watch-flexy[video-id="' + id + '"] #movie_player') ||
+            document.getElementById('movie_player');
+        if (!root || root.closest(previews) || root.matches('.ad-showing,.ad-interrupting')) return;
+        const v = root.querySelector('video.html5-main-video') || root.querySelector('video');
+        const source = attached.get(v);
+        if (!v?.isConnected || source?.videoID !== id) return;
+        const owner = root.closest('ytd-watch-flexy[video-id]');
+        const data = root.getVideoData?.(), response = root.getPlayerResponse?.(), details = response?.videoDetails;
+        if ((owner && owner.getAttribute('video-id') !== id) || (data?.video_id && data.video_id !== id) ||
+            (details?.videoId && details.videoId !== id) || data?.isLive || details?.isLive || details?.isLiveContent ||
+            response?.streamingData?.licenseInfos || window[Symbol.for('com.hhq365.tvbro.protection')]?.protectedOnly(response, id)) return;
+        return source;
+    }
+    function releaseWatchSource(source) {
+        const v = source.video;
+        v.pause();
+        detach(v);
+        previous.delete(v);
+        if (source.url?.startsWith('blob:')) {
+            remove.call(v, 'src');
+            v.load();
+        }
+    }
+    function changeWatchVideo() {
+        const id = videoID();
+        if (watchOwner === id) return id;
+        watchOwner = id;
+        failed = false;
+        // YouTube reuses both the document and sometimes the video element.
+        // A detached playlist must not keep a timer or an audio decoder alive.
+        for (const source of watchSources) releaseWatchSource(source);
+        for (const [url, source] of sources) {
+            if (source.videoID === id) continue;
+            sources.delete(url);
+            revoke(url);
+        }
+        return id;
+    }
     function remember(v, source) {
         const id = document.querySelector('#movie_player')?.getVideoData?.()?.video_id;
-        if (id && !v.ended && !v.closest('.ad-showing'))
+        if (id && (!watch || (source.videoID === id && id === videoID())) && !v.ended && !v.closest('.ad-showing'))
             previous.set(v, { id, time: v.currentTime, playing: !v.paused, pausedAt: source.pausedAt, when: performance.now() });
         else previous.delete(v);
     }
@@ -894,10 +998,11 @@
     }
     class MediaSource extends EventTarget {
         static isTypeSupported(type) {
-            return !!trackType(type);
+            return (!watch || !!videoID()) && !!trackType(type);
         }
         constructor() {
             super();
+            if (watch) Object.defineProperty(this, 'videoID', { value: changeWatchVideo() });
             this.readyState = 'closed';
             this.duration = NaN;
             this.sourceBuffers = [];
@@ -934,6 +1039,7 @@
         }
         trimBuffers() {
             const buffers = this.sourceBuffers;
+            const requestedStart = this.requestedStart ??= startPosition(this.videoID);
             // For a resume link YouTube can send only fragments around start,
             // then wait for metadata before setting currentTime. Anchor the
             // first window before eviction, even for starts beyond 90 seconds.
@@ -1349,7 +1455,7 @@
             if (!v || failed) return;
             if (this.hls) return this.hls.update();
             if (this.loading) return;
-            if (this.duration === Infinity) return fallback();
+            if (this.duration === Infinity) return fallback(watch ? this : undefined);
             const now = this.pending ?? v.currentTime;
             const advancing = this.url && this.pending == null;
             const left = this.until - now;
@@ -1614,6 +1720,7 @@
         }
         x.releaseLayer();
         attached.delete(v);
+        watchSources.delete(x);
         x.video = null;
         if (x.url?.startsWith('blob:')) revoke(x.url);
         sources.delete(x.src);
@@ -1626,9 +1733,16 @@
     }
     function attach(v, val) {
         const x = sources.get(val);
+        // Ignore late assignments from a retired player before they can
+        // tear down the new video's decoder on the same DOM element.
+        if (watch && x && (!x.videoID || x.videoID !== videoID() || v.closest(previews) || x.video)) return true;
         const still = attached.get(v)?.still;
         detach(v);
         if (!x) return false;
+        if (watch) {
+            for (const source of watchSources) if (!source.video.isConnected) releaseWatchSource(source);
+            watchSources.add(x);
+        }
         // A quality switch creates a new MediaSource on the same video element.
         // Keep its absolute time until a new window replaces the previous one.
         const last = previous.get(v);
@@ -1637,7 +1751,7 @@
             last &&
             performance.now() - last.when < 1500 &&
             !v.closest('.ad-showing') &&
-            last.id === document.querySelector('#movie_player')?.getVideoData?.()?.video_id
+            (!watch || last.id === x.videoID) && last.id === document.querySelector('#movie_player')?.getVideoData?.()?.video_id
         ) {
             x.pending = last.time;
             x.playPending = last.playing;
@@ -1649,8 +1763,8 @@
         if (x.pending != null) {
             x.hold(x.pending);
             // Only carry a waiting frame through an immediate quality change
-            // on this embed. A real detach or a different video discards it.
-            if (still && last?.id === location.pathname.slice('/embed/'.length)) x.holdLastFrame(still);
+            // on this title. A real detach or a different video discards it.
+            if (still && last?.id === videoID()) x.holdLastFrame(still);
         }
         setTimeout(() => {
             if (x.video) {
@@ -1812,6 +1926,22 @@
             true
         );
     }
-    window.MediaSource = MediaSource;
-    window.SourceBuffer = SourceBuffer;
+    if (watch) {
+        // A same-document navigation may create a player before the next
+        // yt-navigate-finish. Keep the constructors unavailable on lists.
+        Object.defineProperties(window, {
+            MediaSource: { configurable: true, get: () => videoID() ? MediaSource : undefined },
+            SourceBuffer: { configurable: true, get: () => videoID() ? SourceBuffer : undefined }
+        });
+        window[Symbol.for('com.hhq365.tvbro.watchMedia')] = expected => {
+            if (!expected || expected !== changeWatchVideo()) return;
+            if (failed) return 'failed';
+            return watchSource(expected) ? 'attached' : 'ready';
+        };
+        for (const name of ['popstate', 'pageshow', 'yt-navigate-finish'])
+            addEventListener(name, changeWatchVideo, true);
+    } else {
+        window.MediaSource = MediaSource;
+        window.SourceBuffer = SourceBuffer;
+    }
 })();
