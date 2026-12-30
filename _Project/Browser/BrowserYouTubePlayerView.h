@@ -19,6 +19,7 @@
 - (BOOL)dismissSettingsIfVisible;
 - (void)checkSettingsVisible:(void (^)(BOOL visible))completion;
 - (BOOL)control:(UIPressType)press;
+- (void)updateContentFiltering;
 - (void)reloadPlayer;
 
 @end
