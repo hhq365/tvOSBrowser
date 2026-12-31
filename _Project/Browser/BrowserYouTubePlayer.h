@@ -31,6 +31,10 @@ static inline BOOL BrowserYouTubeIsListURL(NSURL * _Nullable url) {
         [path hasPrefix:@"/c/"] || [path hasPrefix:@"/user/"];
 }
 
+static inline BOOL BrowserYouTubeIsHomeURL(NSURL * _Nullable url) {
+    return (!url.path.length || [url.path isEqual:@"/"]) && BrowserYouTubeIsListURL(url);
+}
+
 // Desktop rich grids only. Search results, history, playlists, mobile and
 // Shorts use different layouts that the column setting cannot change.
 static inline BOOL BrowserYouTubeIsGridURL(NSURL * _Nullable url) {

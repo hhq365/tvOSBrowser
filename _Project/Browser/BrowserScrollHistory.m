@@ -418,6 +418,7 @@ static char BrowserListSizeContext;
     if (!_currentItem) return;
     BrowserHistoryPosition *position = [_positions objectForKey:_currentItem];
     position.videoID = nil;
+    if (BrowserYouTubeIsHomeURL(_page.pageURL)) return;
     if (BrowserYouTubeIsListURL(_page.pageURL) && [cardTop isKindOfClass:NSNumber.class] && isfinite(cardTop.doubleValue)) {
         position.videoID = BrowserYouTubeVideoID(link, NULL);
         position.cardTop = cardTop.doubleValue;
@@ -463,6 +464,14 @@ static char BrowserListSizeContext;
     if (recovery && item) [_positions setObject:recovery forKey:item];
     BrowserHistoryPosition *position = recovery ?: [_positions objectForKey:item];
     if (!position) return;
+    if (position.cursorOrigin && self.cursorView) {
+        CGRect frame = self.cursorView.frame;
+        frame.origin = position.cursorOrigin.CGPointValue;
+        self.cursorView.frame = frame;
+    }
+    // Home can replace its recommendations within the same history entry.
+    // Leave Back/Forward scrolling to WebKit and YouTube, including late layout.
+    if (!recovery && BrowserYouTubeIsHomeURL(url)) return;
     [self startRestoringPosition:position recovery:recovery != nil];
 }
 
@@ -483,11 +492,6 @@ static char BrowserListSizeContext;
 - (void)startRestoringPosition:(BrowserHistoryPosition *)position recovery:(BOOL)recovery {
     if (!recovery) _recoveringLostGrid = NO;
     _restoringPosition = position;
-    if (position.cursorOrigin && self.cursorView) {
-        CGRect frame = self.cursorView.frame;
-        frame.origin = position.cursorOrigin.CGPointValue;
-        self.cursorView.frame = frame;
-    }
     if (!BrowserYouTubeIsListURL(_page.pageURL)) position.videoID = nil;
     _stableSamples = 0;
     _lastLayoutHeight = 0;

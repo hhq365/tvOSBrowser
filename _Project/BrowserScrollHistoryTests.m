@@ -247,36 +247,14 @@
          "<script>history.scrollRestoration='manual';"
          "const grid=document.getElementById('contents'),url='/watch?v=d1cjv4So_Ys';"
          "const card='<ytd-rich-item-renderer></ytd-rich-item-renderer>';"
-         "function populate(withShelf){"
-            "grid.innerHTML=card.repeat(132);"
-            "grid.children[73].innerHTML='<a id=video href='+url+'>Video</a>';"
-            "if(!withShelf)return;"
-            "grid.children[4].insertAdjacentHTML('beforebegin','<section style=\"height:120px\"></section>');"
-            // Appending more recommendations below the restored row must not
-            // undo the correction for the new shelf above it.
-            "addEventListener('scroll',function onRow(){"
-                "if(!atCursor())return;"
-                "removeEventListener('scroll',onRow);"
-                "addEventListener('scroll',()=>{if(!atCursor())jumped=true});"
-                "grid.insertAdjacentHTML('beforeend',card.repeat(12));"
-                "setTimeout(()=>appended=true,700);"
-            "});"
-         "}"
-         "let jumped=false,appended=false;"
-         "populate(false);"
+         "function populate(){grid.innerHTML=card.repeat(132);"
+            "grid.children[73].innerHTML='<a id=video href='+url+'>Video</a>'}"
+         "populate();"
          "function rowSize(){return [...grid.children].filter(c=>c.offsetTop===grid.firstChild.offsetTop).length}"
          "let cursorX;"
          "function atCursor(){const a=document.getElementById('video');"
             "return a && document.elementFromPoint(cursorX,100)===a && a.parentElement.getBoundingClientRect().top===-20}"
-         "function restoreGrid(){"
-            "grid.innerHTML=card.repeat(60);scrollTo(0,0);"
-            // A link to the same video outside the grid is not the saved card.
-            "document.body.insertAdjacentHTML('beforeend','<a style=\"position:fixed;top:0\" href='+url+'>Player</a>');"
-            "addEventListener('scroll',function more(){"
-                "if(scrollY+innerHeight<document.documentElement.scrollHeight-1)return;"
-                "removeEventListener('scroll',more);setTimeout(()=>populate(true),250);"
-            "});"
-         "}</script>"
+         "</script>"
         baseURL:[NSURL URLWithString:@"https://www.youtube.com/"]];
     [self waitForPage:page offset:0];
     // Auto must respect the site's default, four columns in this fixture.
@@ -299,16 +277,17 @@
                                cardTop:@(-20.0 / 1280)];
     [page.scrollHistory didNavigateToItem:watch];
     page.scrollView.contentOffset = CGPointZero;
-    [page stringByEvaluatingJavaScriptFromString:@"restoreGrid()"];
+    // A new feed starts at the top. Do not chase an unloaded row or
+    // override a later position chosen by the site, even if the card reappears.
+    [page stringByEvaluatingJavaScriptFromString:@"grid.innerHTML=card.repeat(60);scrollTo(0,0)"];
     [page.scrollHistory didNavigateToItem:list];
-    NSPredicate *returned = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
-        return [[page stringByEvaluatingJavaScriptFromString:@"appended && atCursor()"] boolValue];
-    }];
-    [self expectationForPredicate:returned evaluatedWithObject:page handler:nil];
-    [self waitForExpectationsWithTimeout:5 handler:nil];
-    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"jumped"], @"0");
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.9]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 0, 1);
+    XCTAssertEqualWithAccuracy(page.scrollHistory.sessionOffset.y, 0, 1);
+    [page stringByEvaluatingJavaScriptFromString:@"populate();scrollTo(0,450)"];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.9]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 450, 1);
     XCTAssertEqual([[page stringByEvaluatingJavaScriptFromString:@"rowSize()"] integerValue], expected);
-    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, originalY + 120, 1);
 }
 
 - (void)testHomeReturnAutoColumns { [self checkHomeReturnWithColumns:0]; }
@@ -843,8 +822,65 @@
     XCTAssertEqual([page.scrollHistory limitScrollY:4000], 4000);
 }
 
+- (void)testHomeBackLeavesRestorationToWebKitAndThePage {
+    for (NSString *mode in @[@"auto", @"manual"]) {
+        BrowserWebView *page = [self newPage];
+        // loadHTMLString alone does not create a WebKit history list.
+        self.loaded = [self expectationWithDescription:@"Start navigation history"];
+        [page loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]]];
+        [self waitForExpectationsWithTimeout:6 handler:nil];
+        [self gridWithPendingBatchInPage:page];
+        [page stringByEvaluatingJavaScriptFromString:
+            @"history.replaceState({},'', '/feed');grid.innerHTML=card.repeat(48)"];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+        [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:
+            @"history.pushState({home:true},'', '/');history.scrollRestoration='%@';scrollTo(0,1200);"
+             "addEventListener('popstate',()=>{"
+                 "if(location.pathname==='/' && history.scrollRestoration==='manual'){"
+                     "grid.innerHTML=card.replaceAll('d1cjv4So_Ys','YE7VzlLtp-4').repeat(48);"
+                     "setTimeout(()=>scrollTo(0,360),250)"
+                 "}"
+             "})", mode]];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+        XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 1200, 1);
+        [page.scrollHistory recordSelection:[NSURL URLWithString:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"]
+                                    cardTop:@(240.0 / 1280)];
+        [page stringByEvaluatingJavaScriptFromString:
+            @"history.pushState({watch:true},'', '/watch?v=d1cjv4So_Ys');scrollTo(0,0)"];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+        XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 0, 1);
+        XCTAssertTrue(page.canGoBack);
+        [page goBack];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.5]];
+        XCTAssertEqualObjects(page.pageURL.path, @"/");
+        CGFloat expected = [mode isEqual:@"auto"] ? 1200 : 360;
+        XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, expected, 1);
+        XCTAssertEqualWithAccuracy(page.scrollHistory.sessionOffset.y, expected, 1);
+    }
+}
+
+- (void)testHomeReloadDuringBackDoesNotReapplyOldOffset {
+    BrowserWebView *page = [self gridWithPendingBatch];
+    [self scrollGridBeforeLoss:page];
+    BrowserListNavigationAction *action = [BrowserListNavigationAction new];
+    action.request = [NSURLRequest requestWithURL:page.pageURL];
+    action.navigationType = 3;
+    [page webView:page decidePolicyForNavigationAction:action decisionHandler:nil];
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
+    [page.scrollHistory navigationStarted];
+    page.scrollView.contentOffset = CGPointZero;
+    [page.scrollHistory didNavigateToItem:[NSObject new]];
+    XCTAssertEqualWithAccuracy(page.scrollView.contentOffset.y, 0, 1);
+    XCTAssertEqualWithAccuracy(page.scrollHistory.sessionOffset.y, 0, 1);
+}
+
 - (void)testGridReturnWaitsForVideoLinksAtTheSavedOffset {
     BrowserWebView *page = [self gridWithPendingBatch];
+    // Subscription grids still use TV Bro's per-entry scroll restoration.
+    [page stringByEvaluatingJavaScriptFromString:@"history.replaceState({},'', '/feed/subscriptions')"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"pageURL.path == '/feed/subscriptions'"]
+             evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
     id list = [NSObject new], watch = [NSObject new];
     BrowserScrollHistory *history = page.scrollHistory;
     [history didNavigateToItem:list];

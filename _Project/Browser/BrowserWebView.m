@@ -2806,7 +2806,9 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             BrowserYouTubeIsListURL(request.URL) && [request.HTTPMethod isEqual:@"GET"] &&
             self.scrollView.contentOffset.y > 0) {
             if (BrowserYouTubeIsGridURL(request.URL)) NSLog(@"[TVBro] YouTube grid same-page reload");
-            [self.scrollHistory preserveListPositionForRecovery];
+            // Home can reload from popstate. Keep the stalled-load watchdog
+            // without forcing the old offset onto the page it just opened.
+            if (!BrowserYouTubeIsHomeURL(request.URL)) [self.scrollHistory preserveListPositionForRecovery];
             [self watchGridRecoveryForRequest:request fromTop:NO];
         }
         [self.scrollHistory savePosition];
