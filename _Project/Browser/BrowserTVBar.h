@@ -16,8 +16,6 @@
 - (void)updateWithTabs:(NSArray<BrowserTabViewModel *> *)tabs
            activeIndex:(NSInteger)index
                address:(NSString *)address
-               canBack:(BOOL)back
-            canForward:(BOOL)forward
                loading:(BOOL)loading
            zoomPercent:(NSInteger)zoom
             adBlocking:(BOOL)adBlocking

@@ -295,8 +295,8 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
         self.browserContainerView.transform = CGAffineTransformMakeTranslation(0, home ? 54 : self.tvBar.barHeight);
     }
     [self.tvBar updateWithTabs:self.viewModel.tabs activeIndex:self.viewModel.activeTabIndex
-                      address:home ? @"" : address canBack:self.webview.canGoBack
-                   canForward:self.webview.canGoForward loading:self.webview.isLoading || self.webview.waitingForListRecovery
+                      address:home ? @"" : address
+                      loading:self.webview.isLoading || self.webview.waitingForListRecovery
                   zoomPercent:home ? 100 : self.webview.zoomPercent
                    adBlocking:[BrowserWebView adBlockingEnabledForURL:self.webview.request.URL]
                blockedAdCount:self.webview.blockedAdCount];
@@ -426,9 +426,9 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
         [self browserTabCoordinatorRefreshControls];
         [self.webview reload];
     } else if ([action isEqualToString:@"back"]) {
-        if (self.webview.canGoBack) [self.webview goBack];
+        [self.webview goBack];
     } else if ([action isEqualToString:@"forward"]) {
-        if (self.webview.canGoForward) [self.webview goForward];
+        [self.webview goForward];
     } else if ([action isEqualToString:@"reload"]) {
         if (self.webview.isLoading || self.webview.waitingForListRecovery) {
             [self.webview stopLoading];
@@ -903,7 +903,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
         return;
     }
     [self deactivateTopBarFocusMode];
-    if (self.webview.canGoBack) [self.webview goBack];
+    if (self.webview.canGoBack) [self.webview goBackFromRemote];
     else [self activateTopBarFocusMode];
 }
 

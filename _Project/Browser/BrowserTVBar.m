@@ -501,8 +501,6 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 - (void)updateWithTabs:(NSArray<BrowserTabViewModel *> *)tabs
            activeIndex:(NSInteger)index
                address:(NSString *)address
-               canBack:(BOOL)back
-            canForward:(BOOL)forward
                loading:(BOOL)loading
            zoomPercent:(NSInteger)zoom
             adBlocking:(BOOL)adBlocking
@@ -548,8 +546,6 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 
     self.address = address;
     [self updateAddress];
-    self.buttons[@"back"].unavailable = !back;
-    self.buttons[@"forward"].unavailable = !forward;
     self.buttons[@"zoomIn"].unavailable = !address.length || zoom >= 200;
     self.buttons[@"zoomOut"].unavailable = !address.length || zoom <= 50;
     self.buttons[@"fullscreen"].unavailable = !address.length;

@@ -808,6 +808,13 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @implementation BrowserGridRecovery
 @end
 
+@interface BrowserPlayerExit : NSObject
+@property (nonatomic) NSMutableArray<NSString *> *historySteps;
+@end
+
+@implementation BrowserPlayerExit
+@end
+
 @interface BrowserWebView ()
 
 @property (nullable, nonatomic, strong) id runtimeWebView;
@@ -856,7 +863,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @property (nonatomic) CFTimeInterval youTubePlaybackRequestDeadline;
 @property (nonatomic, copy) NSString *pagePlayerVideoID;
 @property (nonatomic) NSURLRequest *watchFallback;
-@property (nonatomic) NSObject *pendingPlayerExit;
+@property (nonatomic) BrowserPlayerExit *pendingPlayerExit;
 @property (nonatomic) CFTimeInterval playerExitPolicyDeadline;
 @property (nonatomic, copy) NSString *protectedPlaybackProbe;
 @property (nonatomic) NSObject *protectedPlaybackCheck;
@@ -1247,7 +1254,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         return;
     }
     NSURL *url = self.pageURL;
-    NSObject *pending = self.pendingPlayerExit = [NSObject new];
+    BrowserPlayerExit *pending = self.pendingPlayerExit = [BrowserPlayerExit new];
     [player syncPositionToPageWithCompletion:^{
         BOOL current = self.pendingPlayerExit == pending;
         if (current) self.pendingPlayerExit = nil;
@@ -1414,30 +1421,53 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     if (retryGET) [self loadRequest:request];
 }
 
-- (void)goBack {
-    [self afterPlayerExit:^{ [self navigateHistory:NSSelectorFromString(@"goBack")]; }];
-}
-
-- (void)goForward {
-    [self afterPlayerExit:^{ [self navigateHistory:NSSelectorFromString(@"goForward")]; }];
-}
-
-- (void)navigateHistory:(SEL)selector {
+- (void)prepareHistoryNavigation {
     [self dismissWatchSnapshot];
     [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
-    if ([self.runtimeWebView respondsToSelector:selector]) {
-        [self.scrollHistory savePosition];
-        // WKWebView can skip a video after an automatic navigation. Traverse
-        // one history entry when the adjacent page is another video.
-        BOOL back = selector == NSSelectorFromString(@"goBack");
-        if (self.pageURL && (back ? self.previousWatchPage : self.nextWatchPage)) {
-            [self evaluateJavaScript:back ? @"history.back()" : @"history.forward()" completion:^(__unused id result) {}];
-            return;
-        }
-        ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
+    [self.scrollHistory savePosition];
+}
+
+// Toolbar actions step through the page's history, including entries that
+// WKWebView skips. A second press during an embed sync shares the clock read.
+- (void)stepPageHistory:(NSString *)script {
+    if (self.pendingPlayerExit.historySteps) {
+        [self.pendingPlayerExit.historySteps addObject:script];
+        return;
     }
+    NSMutableArray<NSString *> *steps = [NSMutableArray arrayWithObject:script];
+    [self afterPlayerExit:^{
+        [self prepareHistoryNavigation];
+        for (NSString *step in steps) {
+            [self evaluateJavaScript:step completion:^(__unused id result) {}];
+        }
+    }];
+    // A synchronous exit has already run the steps and has no pending token.
+    self.pendingPlayerExit.historySteps = steps;
+}
+
+- (void)goBack {
+    [self stepPageHistory:@"history.back()"];
+}
+
+- (void)goForward {
+    [self stepPageHistory:@"history.forward()"];
+}
+
+// A long Menu press retains its native Back behavior outside watch-to-watch navigation.
+- (void)goBackFromRemote {
+    if (self.pageURL && self.previousWatchPage) {
+        [self goBack];
+        return;
+    }
+    [self afterPlayerExit:^{
+        [self prepareHistoryNavigation];
+        SEL selector = NSSelectorFromString(@"goBack");
+        if ([self.runtimeWebView respondsToSelector:selector]) {
+            ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
+        }
+    }];
 }
 
 - (void)evaluateJavaScript:(NSString *)script completion:(void (^)(id))completion {
