@@ -300,6 +300,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
                   zoomPercent:home ? 100 : self.webview.zoomPercent
                    adBlocking:[BrowserWebView adBlockingEnabledForURL:self.webview.request.URL]
                blockedAdCount:self.webview.blockedAdCount];
+    [self webViewDidChangePageHistory:self.webview];
     [self.remoteInputController refreshInteractionState];
     if (homeChanged) [self setNeedsFocusUpdate];
     // A preview can finish loading before its tab becomes active.
@@ -1163,6 +1164,12 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
     [self.tvBar updateTitleForTab:tab];
     if (self.tabOverviewController.visible) {
         [self.tabOverviewController updateCardAtIndex:[self.viewModel.tabs indexOfObjectIdenticalTo:tab]];
+    }
+}
+
+- (void)webViewDidChangePageHistory:(BrowserWebView *)webView {
+    if (webView == self.webview) {
+        [self.tvBar updateHistoryWithBack:webView.canStepBack forward:webView.canStepForward];
     }
 }
 

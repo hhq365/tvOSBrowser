@@ -20,6 +20,7 @@
            zoomPercent:(NSInteger)zoom
             adBlocking:(BOOL)adBlocking
         blockedAdCount:(NSUInteger)count;
+- (void)updateHistoryWithBack:(BOOL)back forward:(BOOL)forward;
 - (void)updateBlockedAdCount:(NSUInteger)count;
 - (void)updateYouTubeColumnsForURL:(NSURL *)url;
 - (void)updateIconForTab:(BrowserTabViewModel *)tab;

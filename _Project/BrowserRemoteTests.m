@@ -652,6 +652,14 @@
     XCTAssertFalse(openApp.exists);
 }
 
+- (void)checkHistoryArrows:(XCUIApplication *)app back:(BOOL)back forward:(BOOL)forward {
+    XCUIElement *previous = app.buttons[@"TVBar.back"];
+    XCUIElement *next = app.buttons[@"TVBar.forward"];
+    XCTAssertTrue(previous.exists && next.exists);
+    XCTAssertEqualObjects(previous.value ?: @"", back ? @"" : @"Unavailable");
+    XCTAssertEqualObjects(next.value ?: @"", forward ? @"" : @"Unavailable");
+}
+
 - (void)testToolbarStepsThroughPageHistoryWithoutClosingTheBar {
     self.continueAfterFailure = NO;
     // All three entries share a URL. Keep the bar open so a stale WebKit
@@ -667,22 +675,30 @@
          "}"
          "addEventListener('popstate',show);show()</script>"];
     XCTAssertTrue([app.buttons[@"Step 3 ready"] waitForExistenceWithTimeout:8]);
+    [self checkHistoryArrows:app back:YES forward:NO];
     [self press:XCUIRemoteButtonDown];
     [self press:XCUIRemoteButtonDown];
     XCTAssertTrue(app.buttons[@"TVBar.back"].hasFocus);
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.buttons[@"Step 2 b"] waitForExistenceWithTimeout:3]);
+    [self checkHistoryArrows:app back:YES forward:YES];
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.buttons[@"Step 1 bb"] waitForExistenceWithTimeout:3]);
+    XCTAssertTrue(app.buttons[@"TVBar.back"].hasFocus);
+    [self checkHistoryArrows:app back:NO forward:YES];
     [self press:XCUIRemoteButtonRight];
     XCTAssertTrue(app.buttons[@"TVBar.forward"].hasFocus);
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.buttons[@"Step 2 bbf"] waitForExistenceWithTimeout:3]);
+    [self checkHistoryArrows:app back:YES forward:YES];
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.buttons[@"Step 3 bbff"] waitForExistenceWithTimeout:3]);
+    XCTAssertTrue(app.buttons[@"TVBar.forward"].hasFocus);
+    [self checkHistoryArrows:app back:YES forward:NO];
     // At the end the page still receives exactly one call, with no traversal.
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.buttons[@"Step 3 bbfff"] waitForExistenceWithTimeout:3]);
+    [self checkHistoryArrows:app back:YES forward:NO];
 }
 
 - (void)testBackRestoresScrolledListAfterDelayedLayout {
@@ -713,6 +729,7 @@
     XCTAssertTrue(app.buttons[@"TVBar.back"].hasFocus);
     [self press:XCUIRemoteButtonSelect];
     XCTAssertTrue([app.buttons[@"Last row"] waitForExistenceWithTimeout:5]);
+    [self checkHistoryArrows:app back:NO forward:YES];
 }
 
 - (void)testMicrophoneOpensKeyboard {
@@ -827,9 +844,11 @@
 }
 
 - (void)testBottomCloseTargetsCurrentTabAndRestoresHomeAfterLastTab {
+    // The first tab has a previous entry, the new blank tab has none.
     self.continueAfterFailure = NO;
-    XCUIApplication *app = [self launchWithHTML:@"<title>First page</title><button>First page loaded</button>"];
+    XCUIApplication *app = [self launchWithHTML:@"<title>First page</title><script>history.pushState(1,'')</script><button>First page loaded</button>"];
     XCTAssertTrue([app.buttons[@"First page loaded"] waitForExistenceWithTimeout:8]);
+    [self checkHistoryArrows:app back:YES forward:NO];
     XCUIElementQuery *tabs = [app.buttons matchingIdentifier:@"TVBar.tab"];
     XCUIElement *close = app.buttons[@"TVBar.closeTab"];
     [self press:XCUIRemoteButtonDown];
@@ -843,12 +862,14 @@
     [self press:XCUIRemoteButtonLeft];
     XCTAssertTrue(close.hasFocus);
     XCTAssertEqualObjects(close.value, [tabs elementBoundByIndex:1].label);
+    [self checkHistoryArrows:app back:NO forward:NO];
     XCTAssertGreaterThan(CGRectGetMinY(close.frame), CGRectGetMaxY(tabs.firstMatch.frame));
     [self capture:@"closeTab"];
     [self press:XCUIRemoteButtonSelect];
     XCTAssertEqual(tabs.count, 1u);
     XCTAssertTrue(tabs.firstMatch.hasFocus);
     XCTAssertTrue(app.buttons[@"First page loaded"].exists);
+    [self checkHistoryArrows:app back:YES forward:NO];
     XCTAssertEqualObjects(close.value, tabs.firstMatch.label);
     [self press:XCUIRemoteButtonDown];
     XCTAssertTrue(close.hasFocus);
@@ -925,6 +946,7 @@
     XCTAssertTrue(app.buttons[@"TVBar.tab"].hasFocus);
     [self press:XCUIRemoteButtonDown];
     [self capture:@"quickBar"];
+    [self checkHistoryArrows:app back:NO forward:NO];
     XCTAssertTrue(app.buttons[@"TVBar.back"].hasFocus);
     for (int i = 0; i < 3; i++) [self press:XCUIRemoteButtonRight];
     XCTAssertTrue(app.buttons[@"TVBar.zoomIn"].hasFocus);
