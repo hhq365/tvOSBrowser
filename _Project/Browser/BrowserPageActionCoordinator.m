@@ -211,6 +211,15 @@ static UIColor *BrowserPageActionTextColor(void) {
     // Operating the player or dismissing login isn't a script-opened video card.
     if ([link[@"bilibiliControl"] boolValue]) [webView cancelBilibiliSelection];
     else if ([webView handleBilibiliSelection:url]) return YES;
+    // YouTube's in-page Home navigation can paint the retained list before
+    // replacing it. Load a fresh document once, after the usual position sync.
+    if ([link[@"youTubeHomeLogo"] boolValue] && [webView.pageURL.path isEqual:@"/watch"] &&
+        BrowserYouTubeVideoID(webView.pageURL, NULL) && BrowserYouTubeIsListURL(url) && [url.path isEqual:@"/"]) {
+        NSMutableURLRequest *home = [NSMutableURLRequest requestWithURL:url];
+        home.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        [webView loadRequest:home];
+        return YES;
+    }
     if (BrowserYouTubeVideoID(url, NULL)) {
         [webView requestYouTubePlaybackForURL:BrowserYouTubeWatchURL(url)];
         // Let YouTube handle the actual link activation, including its player
@@ -259,7 +268,7 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                                                                 "return type;"];
     NSString *click = BrowserDOMInteractionService.clickScript;
     if (webView.youTubePlayer) {
-        // YouTube handles links such as Home and channel names in the current
+        // YouTube handles other links such as channel names in the current
         // document. Keep the actual hit target and let the site handle it once.
         NSString *prepare = [NSString stringWithFormat:
             @"const activate=()=>{%@};"
