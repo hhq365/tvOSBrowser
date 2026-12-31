@@ -1331,10 +1331,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             UIView *frame = snapshot;
             if (!frame || weakSelf.watchSnapshot != frame) return;
             if ([ready isEqual:@YES]) {
-                [UIView animateWithDuration:0.12 animations:^{ frame.alpha = 0; }
-                    completion:^(__unused BOOL finished) {
-                        if (weakSelf.watchSnapshot == frame) [weakSelf dismissWatchSnapshot];
-                    }];
+                [weakSelf dismissWatchSnapshot];
             } else {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                     if (snapshot && weakSelf.watchSnapshot == snapshot) [weakSelf revealYouTubeHome];

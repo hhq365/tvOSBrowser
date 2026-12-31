@@ -2735,6 +2735,7 @@
         @"document.body.innerHTML='<ytd-browse page-subtype=home>Fresh feed</ytd-browse>'"];
     [self expectationForPredicate:[NSPredicate predicateWithFormat:@"superview == nil"] evaluatedWithObject:frame handler:nil];
     [self waitForExpectationsWithTimeout:1.5 handler:nil];
+    XCTAssertEqual(frame.alpha, 1.0); // Remove the frame without fading it over Home.
     XCTAssertTrue([page.scrollHistory beginUserInteraction]);
 }
 
