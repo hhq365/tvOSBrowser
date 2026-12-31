@@ -14,6 +14,7 @@
 @end
 
 @protocol BrowserUserScriptInitializer
+- (instancetype)initWithSource:(NSString *)source injectionTime:(NSInteger)time forMainFrameOnly:(BOOL)mainFrameOnly inContentWorld:(id)world;
 - (instancetype)initWithSource:(NSString *)source injectionTime:(NSInteger)time forMainFrameOnly:(BOOL)mainFrameOnly;
 @end
 
@@ -29,6 +30,7 @@ static NSString * const kBrowserAdRuleList = @"TVBrowserAdsV3";
 static const CFTimeInterval BrowserGridResourceCooldown = 60;
 static char BrowserPageURLContext;
 static char BrowserPageTitleContext;
+static char BrowserPageHistoryContext;
 
 static BOOL BrowserBilibiliPage(NSURL *url) {
     if (![url.scheme.lowercaseString isEqual:@"https"] || url.user || url.password ||
@@ -815,6 +817,12 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @implementation BrowserPlayerExit
 @end
 
+// WKUserContentController retains its message handlers. Keep the tab weak.
+@interface BrowserHistoryObserver : NSObject
+@property (nonatomic, weak) BrowserWebView *page;
++ (id)scriptForPage:(BrowserWebView *)page;
+@end
+
 @interface BrowserWebView ()
 
 @property (nullable, nonatomic, strong) id runtimeWebView;
@@ -856,6 +864,11 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @property (nonatomic) CFTimeInterval conserveGridUntil;
 @property (nonatomic) NSObject *emptyPageCheck;
 @property (nonatomic) NSObject *youTubePlayerCheck;
+@property (nonatomic) id historyScript;
+@property (nonatomic, weak) id historyEnd;
+@property (nonatomic, weak) id reportedHistoryItem;
+@property (nonatomic) BOOL pageBack;
+@property (nonatomic) BOOL pageForward;
 @property (nonatomic) BOOL previousWatchPage;
 @property (nonatomic) BOOL nextWatchPage;
 @property (nonatomic, copy) NSString *requestedYouTubeVideoID;
@@ -869,6 +882,61 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @property (nonatomic) NSObject *protectedPlaybackCheck;
 
 - (instancetype)initForEmbeddedPlaybackWithUserAgent:(NSString *)userAgent preview:(BOOL)preview NS_DESIGNATED_INITIALIZER;
+- (id)currentHistoryItem;
+- (void)notifyPageHistory;
+
+@end
+
+@implementation BrowserHistoryObserver
+
++ (id)scriptForPage:(BrowserWebView *)page {
+    Class scripts = NSClassFromString(kBrowserUserScriptClassName);
+    SEL add = NSSelectorFromString(@"addScriptMessageHandler:contentWorld:name:");
+    id world = BrowserObjectResultForGetter(NSClassFromString(@"WKContentWorld"), @"defaultClientWorld");
+    id controller = page.contentController;
+    if (!world || ![controller respondsToSelector:add] || ![controller respondsToSelector:NSSelectorFromString(@"addUserScript:")] ||
+        ![scripts instancesRespondToSelector:@selector(initWithSource:injectionTime:forMainFrameOnly:inContentWorld:)]) return nil;
+
+    // Same-URL changes can bypass all WebKit UI notifications. Observe them
+    // in an isolated world and let cached pages finish restoring first.
+    NSString *source = @"(()=>{"
+        "const nav=window.navigation;let queued=false,pushed=false;"
+        "function changed(event){"
+            "if(event.navigationType==='push'||(event.type==='pageshow'&&!event.persisted&&"
+                "performance.getEntriesByType('navigation')[0]?.type==='navigate'))pushed=true;"
+            "if(queued)return;queued=true;"
+            "setTimeout(()=>{"
+                "queued=false;"
+                "window.webkit.messageHandlers.tvBroHistory.postMessage({url:location.href,pushed,"
+                    "back:!!nav?.canGoBack,forward:!!nav?.canGoForward});"
+                "pushed=false;"
+            "},0);"
+        "}"
+        "nav?.addEventListener('currententrychange',changed);"
+        "addEventListener('popstate',changed);addEventListener('pageshow',changed);"
+    "})()";
+    id script = [(id<BrowserUserScriptInitializer>)[scripts alloc] initWithSource:source
+        injectionTime:0 forMainFrameOnly:YES inContentWorld:world];
+    if (!script) return nil;
+    BrowserHistoryObserver *observer = [self new];
+    observer.page = page;
+    ((void (*)(id, SEL, id, id, id))objc_msgSend)(controller, add, observer, world, @"tvBroHistory");
+    return script;
+}
+
+- (void)userContentController:(id)controller didReceiveScriptMessage:(id)message {
+    BrowserWebView *page = self.page;
+    if (!page || controller != page.contentController || [message valueForKey:@"webView"] != page.runtimeWebView ||
+        ![[[message valueForKey:@"frameInfo"] valueForKey:@"mainFrame"] boolValue]) return;
+    NSDictionary *state = [message valueForKey:@"body"];
+    if (![state isKindOfClass:NSDictionary.class] || ![state[@"url"] isEqual:page.pageURL.absoluteString]) return;
+    id item = page.currentHistoryItem;
+    if ([state[@"pushed"] isEqual:@YES] || item == page.historyEnd) page.historyEnd = nil;
+    page.reportedHistoryItem = item;
+    page.pageBack = [state[@"back"] isEqual:@YES];
+    page.pageForward = [state[@"forward"] isEqual:@YES] || page.historyEnd != nil;
+    [page notifyPageHistory];
+}
 
 @end
 
@@ -932,6 +1000,9 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         NSString *controls = BrowserScriptResource(@"BrowserYouTubeControls");
         if (controls.length) BrowserInstallUserScript(self.contentController, controls, YES);
     } else {
+        if (self.historyScript) {
+            ((void (*)(id, SEL, id))objc_msgSend)(self.contentController, NSSelectorFromString(@"addUserScript:"), self.historyScript);
+        }
         BrowserInstallUserScript(self.contentController, BrowserYouTubeWatchCoverScript(), YES);
         for (NSString *name in @[@"BrowserYouTubeWatch", @"BrowserTextSize", @"BrowserYouTubeGrid", @"BrowserYouTubeThumbnails", @"BrowserYouTubePreview", @"BrowserBilibili"]) {
             NSString *script = BrowserScriptResource(name);
@@ -975,6 +1046,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     }
     BrowserConfigurePrivateMediaPreferences(configuration);
     self.contentController = BrowserContentController(configuration);
+    if (!self.embeddedPlayback) self.historyScript = [BrowserHistoryObserver scriptForPage:self];
     if (!preview) [self installPlayerScriptsWithAdBlocking:BrowserYouTubeAdBlockingEnabled()];
     if (self.embeddedPlayback) {
         if (preview) {
@@ -1004,6 +1076,9 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         _scrollHistory = [[BrowserScrollHistory alloc] initWithPage:self];
         [webViewObject addObserver:self forKeyPath:@"URL" options:0 context:&BrowserPageURLContext];
         [webViewObject addObserver:self forKeyPath:@"title" options:0 context:&BrowserPageTitleContext];
+        for (NSString *key in @[@"canGoBack", @"canGoForward"]) {
+            [webViewObject addObserver:self forKeyPath:key options:0 context:&BrowserPageHistoryContext];
+        }
     }
     UIView *runtimeView = (UIView *)webViewObject;
     runtimeView.frame = self.bounds;
@@ -1030,6 +1105,9 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     if (!_embeddedPlayback) {
         [_runtimeWebView removeObserver:self forKeyPath:@"URL" context:&BrowserPageURLContext];
         [_runtimeWebView removeObserver:self forKeyPath:@"title" context:&BrowserPageTitleContext];
+        for (NSString *key in @[@"canGoBack", @"canGoForward"]) {
+            [_runtimeWebView removeObserver:self forKeyPath:key context:&BrowserPageHistoryContext];
+        }
     }
 }
 
@@ -1100,6 +1178,22 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     if (BrowserYouTubeIsGridURL(self.pageURL ?: self.lastRequest.URL)) {
         self.conserveGridUntil = CACurrentMediaTime() + BrowserGridResourceCooldown;
         [self limitGridImagesIfNeeded];
+    }
+}
+
+// The page can traverse same-origin entries omitted by the WebKit UI.
+// WebKit also sees cross-origin visits that window.navigation cannot expose.
+- (BOOL)canStepBack {
+    return self.canGoBack || (self.pageURL && self.pageBack && self.reportedHistoryItem == self.currentHistoryItem);
+}
+
+- (BOOL)canStepForward {
+    return self.canGoForward || (self.pageURL && self.pageForward && self.reportedHistoryItem == self.currentHistoryItem);
+}
+
+- (void)notifyPageHistory {
+    if ([self.delegate respondsToSelector:@selector(webViewDidChangePageHistory:)]) {
+        [self.delegate webViewDidChangePageHistory:self];
     }
 }
 
@@ -1431,7 +1525,8 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 
 // Toolbar actions step through the page's history, including entries that
 // WKWebView skips. A second press during an embed sync shares the clock read.
-- (void)stepPageHistory:(NSString *)script {
+- (void)stepPageHistoryBackwards:(BOOL)backwards {
+    NSString *script = backwards ? @"history.back()" : @"history.forward()";
     if (self.pendingPlayerExit.historySteps) {
         [self.pendingPlayerExit.historySteps addObject:script];
         return;
@@ -1439,6 +1534,11 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     NSMutableArray<NSString *> *steps = [NSMutableArray arrayWithObject:script];
     [self afterPlayerExit:^{
         [self prepareHistoryNavigation];
+        // Both APIs can omit a gestureless cross-origin visit. Remember the
+        // endpoint until we return to it or start a new branch.
+        if (backwards && self.canStepBack && !self.canStepForward) {
+            self.historyEnd = self.currentHistoryItem;
+        }
         for (NSString *step in steps) {
             [self evaluateJavaScript:step completion:^(__unused id result) {}];
         }
@@ -1448,11 +1548,11 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)goBack {
-    [self stepPageHistory:@"history.back()"];
+    [self stepPageHistoryBackwards:YES];
 }
 
 - (void)goForward {
-    [self stepPageHistory:@"history.forward()"];
+    [self stepPageHistoryBackwards:NO];
 }
 
 // A long Menu press retains its native Back behavior outside watch-to-watch navigation.
@@ -2238,14 +2338,16 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     }];
 }
 
+- (id)currentHistoryItem {
+    id list = BrowserObjectResultForGetter(self.runtimeWebView, @"backForwardList");
+    return BrowserObjectResultForGetter(list, @"currentItem");
+}
+
 - (void)updateHistoryItem {
-    if (!self.scrollHistory || ![self.runtimeWebView respondsToSelector:NSSelectorFromString(@"backForwardList")]) return;
-    id list = [self.runtimeWebView valueForKey:@"backForwardList"];
-    if ([list respondsToSelector:NSSelectorFromString(@"currentItem")]) {
-        BOOL fromTop = self.manualReloadNavigation && self.manualReloadNavigation == self.activeNavigation;
-        if (fromTop) self.manualReloadNavigation = nil;
-        [self.scrollHistory didNavigateToItem:[list valueForKey:@"currentItem"] fromTop:fromTop];
-    }
+    if (!self.scrollHistory) return;
+    BOOL fromTop = self.manualReloadNavigation && self.manualReloadNavigation == self.activeNavigation;
+    if (fromTop) self.manualReloadNavigation = nil;
+    [self.scrollHistory didNavigateToItem:self.currentHistoryItem fromTop:fromTop];
 }
 
 - (void)publishTitle:(NSString *)title {
@@ -2307,6 +2409,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         // Same-document history changes do not run document-start scripts.
         [self evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.()" completion:^(__unused id result) {}];
     }
+    self.pageBack = self.pageForward = NO;
     self.previousWatchPage = self.nextWatchPage = NO;
     self.pageURL = url;
     if (!self.embeddedPlayback) {
@@ -2332,12 +2435,17 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             ![result[@"href"] isEqual:url.absoluteString]) return;
         self.previousWatchPage = [result[@"back"] isEqual:@YES];
         self.nextWatchPage = [result[@"forward"] isEqual:@YES];
+        [self notifyPageHistory];
         [self updateHistoryItem];
     }];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
+    if (context == &BrowserPageHistoryContext) {
+        [self notifyPageHistory];
+        return;
+    }
     if (context == &BrowserPageTitleContext) {
         [self refreshPageTitle];
         return;

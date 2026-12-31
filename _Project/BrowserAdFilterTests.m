@@ -30,6 +30,15 @@
 - (void)reload { self.reloadCount++; }
 @end
 
+// Simulate the WebKit toolbar omitting entries created without a gesture.
+@interface BrowserPageHistoryFixture : BrowserWebView
+@end
+
+@implementation BrowserPageHistoryFixture
+- (BOOL)canGoBack { return NO; }
+- (BOOL)canGoForward { return NO; }
+@end
+
 @interface BrowserStartupFixture : BrowserWebView
 @property (nonatomic) NSURLRequest *retriedRequest;
 @end
@@ -2729,6 +2738,34 @@
     NSURL *wanted = [NSURL URLWithString:[@"https://www.youtube.com" stringByAppendingString:path]];
     [self expectationForPredicate:[NSPredicate predicateWithFormat:@"pageURL == %@", wanted] evaluatedWithObject:page handler:nil];
     [self waitForExpectationsWithTimeout:18 handler:nil];
+}
+
+- (void)waitForHistoryInPage:(BrowserWebView *)page back:(BOOL)back forward:(BOOL)forward {
+    NSPredicate *matches = [NSPredicate predicateWithFormat:@"canStepBack == %@ AND canStepForward == %@", @(back), @(forward)];
+    [self expectationForPredicate:matches evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+
+- (void)testPageHistoryArrowsFollowSameURLAndDiscardForwardBranch {
+    BrowserWebView *page = [[BrowserPageHistoryFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    page.delegate = self;
+    self.loaded = [self expectationWithDescription:@"Initial tab"];
+    [page loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]]];
+    [self waitForExpectationsWithTimeout:10 handler:nil];
+    [self loadHTML:@"<p>Same URL</p>" inView:page url:@"https://example.org/"];
+    XCTSkipUnless([[page stringByEvaluatingJavaScriptFromString:@"typeof window.navigation"] isEqual:@"object"],
+                  @"Navigation API unavailable");
+    [page stringByEvaluatingJavaScriptFromString:@"history.replaceState(1,'','/');history.pushState(2,'','/')"];
+    [self waitForHistoryInPage:page back:YES forward:NO];
+    [page goBack];
+    [self waitForHistoryInPage:page back:NO forward:YES];
+    [page goForward];
+    [self waitForHistoryInPage:page back:YES forward:NO];
+    [page goBack];
+    [self waitForHistoryInPage:page back:NO forward:YES];
+    [page stringByEvaluatingJavaScriptFromString:@"history.pushState(3,'')"];
+    [self waitForHistoryInPage:page back:YES forward:NO];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"String(history.state)"], @"3");
 }
 
 - (void)testWatchAutoNextReturnsToFinishedVideoBeforeHome {

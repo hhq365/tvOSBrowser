@@ -37,6 +37,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 @property (nonatomic, copy) NSString *tabID;
 @property (nonatomic) NSInteger tabIndex;
 @property (nonatomic) BOOL unavailable;
+@property (nonatomic) BOOL dimmedHistoryArrow;
 @property (nonatomic) BOOL currentTab;
 @property (nonatomic) BOOL shortcut;
 @property (nonatomic) BOOL blockingAds;
@@ -59,6 +60,8 @@ static UIImage *AdBlockIcon(BOOL enabled) {
 
 - (void)applyAppearance {
     BOOL focused = self.isFocused;
+    CGFloat opacity = self.unavailable ? (self.shortcut ? 0.38 : 0.4) : 1;
+    if (self.dimmedHistoryArrow) opacity = 0.4;
     if (self.shortcut) {
         self.transform = focused ? CGAffineTransformMakeScale(1.10, 1.10) : CGAffineTransformIdentity;
         self.backgroundColor = focused ? BarColor(0xF2F8FF) : UIColor.clearColor;
@@ -68,7 +71,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
             color = self.blockingAds ? BarColor(focused ? 0x067947 : 0x59E6A0) :
                                     BarColor(focused ? 0x4D5967 : 0xACB3BB);
         }
-        self.tintColor = [color colorWithAlphaComponent:self.unavailable ? 0.38 : 1];
+        self.tintColor = [color colorWithAlphaComponent:opacity];
         return;
     }
     self.backgroundColor = focused ? BarColor(0x003E4F) :
@@ -76,7 +79,7 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     self.layer.borderColor = BarColor(focused ? 0xA5D0FF : 0x5A5A5A).CGColor;
     self.layer.borderWidth = focused ? 4 : (self.tabID ? 1 : 0);
     self.tintColor = [BarColor(self.currentTab || focused ? 0xA5D0FF : 0xF8F9FA)
-                      colorWithAlphaComponent:self.unavailable ? 0.4 : 1];
+                      colorWithAlphaComponent:opacity];
     self.divider.alpha = focused ? 0 : 1;
 }
 
@@ -582,6 +585,19 @@ static UIImage *AdBlockIcon(BOOL enabled) {
     for (NSString *key in self.shortcuts) [self.buttons[key] applyAppearance];
     if (self.lastShortcut.focused) self.shortcutHint.text = self.lastShortcut.shortcutHintText;
     [self setNeedsLayout];
+}
+
+// Keep the same focus path and dispatch every press to history, even if
+// WebKit has not reported a script-created entry yet.
+- (void)updateHistoryWithBack:(BOOL)back forward:(BOOL)forward {
+    for (NSString *action in @[@"back", @"forward"]) {
+        BrowserTVButton *button = self.buttons[action];
+        BOOL dimmed = [action isEqual:@"back"] ? !back : !forward;
+        if (button.dimmedHistoryArrow == dimmed) continue;
+        button.dimmedHistoryArrow = dimmed;
+        button.accessibilityValue = dimmed ? @"Unavailable" : nil;
+        [button applyAppearance];
+    }
 }
 
 - (void)updateBlockedAdCount:(NSUInteger)count {
