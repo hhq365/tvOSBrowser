@@ -2725,6 +2725,118 @@
     return embed.snapshot;
 }
 
+- (void)waitForYouTubePage:(BrowserWebView *)page path:(NSString *)path {
+    NSURL *wanted = [NSURL URLWithString:[@"https://www.youtube.com" stringByAppendingString:path]];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"pageURL == %@", wanted] evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:18 handler:nil];
+}
+
+- (void)testWatchAutoNextReturnsToFinishedVideoBeforeHome {
+    // Exercise both site routers. A normal push must not gain a duplicate entry.
+    for (NSString *method in @[@"replaceState", @"pushState"]) {
+        BrowserWebView *page = [self webViewForPlayback:NO];
+        [self loadHTML:@"<div id='movie_player'><video></video></div>"
+                inView:page url:@"https://www.youtube.com/"];
+        [page stringByEvaluatingJavaScriptFromString:
+            @"const a='d1cjv4So_Ys',b='YE7VzlLtp-4',p=document.getElementById('movie_player');"
+             "const id=()=>new URL(location.href).searchParams.get('v'),seeks=[];let starts=0;"
+             "const hand=window[Symbol.for('com.hhq365.tvbro.handoff')];"
+             "p.getVideoData=()=>({video_id:id()});p.getPlayerState=()=>2;"
+             "p.getPlayerResponse=()=>({playabilityStatus:{status:'OK'},videoDetails:{videoId:id(),lengthSeconds:'600'},"
+                "playerConfig:{playbackStartConfig:{startSeconds:12}}});"
+             "p.pauseVideo=()=>{};p.playVideo=()=>starts++;p.seekTo=t=>seeks.push(t);p.getDuration=()=>600;"
+             "history.replaceState({page:'home'},'', '/');"
+             "history.pushState({page:'first'},'', '/watch?v='+a+'&t=12');"
+             "hand(a,'test','take');hand(a,'test','sync',600,true);"
+             "history.replaceState({page:'first',track:42},'', '/watch?v='+a+'&t=12&tracking=42');"
+             // Let WebKit's user gesture expire on the delayed path. Its toolbar can
+             // skip A even though A is still in window.navigation.entries().
+             "const next=method=>setTimeout(()=>history[method]({page:'next'},'', '/watch?v='+b),"
+                 "method==='pushState'?13000:30)"];
+        NSString *first = @"/watch?v=d1cjv4So_Ys&t=12&tracking=42", *second = @"/watch?v=YE7VzlLtp-4";
+        [self waitForYouTubePage:page path:first];
+        [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:@"next('%@')", method]];
+        [self waitForYouTubePage:page path:second];
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[history.length,history.state.page,seeks,starts].join()"],
+                              @"3,next,600,0", @"%@", method);
+        XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=0&start=12");
+        XCTAssertTrue(page.canGoBack);
+        [page goBack];
+        [self waitForYouTubePage:page path:first];
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[history.state.page,history.state.track,starts].join()"],
+                              @"first,42,0");
+        XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=0&start=12");
+        XCTAssertTrue(page.canGoForward);
+        [page goBack];
+        [self waitForYouTubePage:page path:@"/"];
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"history.state.page"], @"home");
+        XCTAssertTrue(page.canGoForward);
+        [page goForward];
+        [self waitForYouTubePage:page path:first];
+        XCTAssertTrue(page.canGoForward);
+        [page goForward];
+        [self waitForYouTubePage:page path:second];
+    }
+}
+
+- (void)testWatchAutoNextPreservesOriginalPlayerHistory {
+    BrowserWebView *page = [self pageOnlyWatchFixture];
+    // loadHTMLString supplies a base URL but leaves about:blank in session history.
+    [page stringByEvaluatingJavaScriptFromString:@"history.replaceState({page:'first'},'',location.href)"];
+    [page requestYouTubePlaybackForURL:page.pageURL];
+    XCTAssertFalse([self needsYouTubeEmbed:page]);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const count=history.length;state=0;v.dispatchEvent(new Event('ended'));"
+         "history.replaceState({next:1},'', '/watch?v=YE7VzlLtp-4');String(history.length-count)"], @"1");
+    [self waitForYouTubePage:page path:@"/watch?v=YE7VzlLtp-4"];
+    [page goBack];
+    [self waitForYouTubePage:page path:@"/watch?v=d1cjv4So_Ys"];
+}
+
+- (void)testWatchAutoNextLeavesOtherReplacementsAndReplayAlone {
+    for (NSString *setup in @[
+        @"hand(id,'test','sync',50,false);",
+        @"hand(id,'test','sync',600,true);hand(id,'test','cache',3,false);",
+        @"hand(id,'test','sync',600,true);hand(id,'test','release');",
+        @"hand(id,'test','sync',600,true);hand(id,'other','take');",
+        @"hand(id,'test','sync',600,true);history.replaceState({},'',location.href+'&t=30');",
+        @"hand(id,'test','sync',600,true);to='/';",
+        @"hand(id,'test','sync',600,true);to='/watch?v='+id+'&t=0';",
+        @"hand(id,'test','sync',600,true);to='/watch?v='+id+'&v=YE7VzlLtp-4';"
+    ]) {
+        BrowserWebView *page = [self adaptiveWatchFixture];
+        NSString *script = [NSString stringWithFormat:
+            @"const before=history.length,hand=window[Symbol.for('com.hhq365.tvbro.handoff')];"
+             "let to='/watch?v=YE7VzlLtp-4';hand(id,'test','take');%@"
+             "history.replaceState({label:'new'},'',to);[history.length-before,history.state.label].join()", setup];
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:script], @"0,new", @"%@", setup);
+    }
+}
+
+- (void)testWatchAutoNextKeepsFinishedPageOnLocationReplace {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    BrowserWatchExitFixture *stop = [BrowserWatchExitFixture new];
+    page.delegate = stop;
+    XCTSkipUnless([[page stringByEvaluatingJavaScriptFromString:@"typeof window.navigation"] isEqual:@"object"],
+                  @"Navigation API unavailable");
+    // WebKit marks JavaScript evaluated directly by the app as a user action.
+    // Trigger the site's navigations later and cancel them before any request.
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const hand=window[Symbol.for('com.hhq365.tvbro.handoff')],requests=[];"
+         "history.replaceState({first:true},'',location.href);"
+         "navigation.addEventListener('navigate',e=>{"
+             "if(!e.defaultPrevented)requests.push(e.navigationType);e.preventDefault()});"
+         "setTimeout(()=>{"
+             "hand(id,'test','take');hand(id,'test','sync',40,false);"
+             "location.replace('/watch?v=YE7VzlLtp-4');"
+             "hand(id,'test','sync',600,true);location.replace('/watch?v=YE7VzlLtp-4');"
+             "location.replace('/');document.title=requests.join()"
+         "},1200)"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"title == 'replace,push,replace'"]
+             evaluatedWithObject:page handler:nil];
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+}
+
 - (void)testWatchLogoRetainsOneFrameUntilHomeHasContent {
     BrowserWebView *page = [[BrowserHomeFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
     page.frame = CGRectMake(0, 0, 1280, 720);
