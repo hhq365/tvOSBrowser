@@ -1206,6 +1206,71 @@
          "[getComputedStyle(player).opacity,replacement.muted,silent.muted].join(',')"], @"1,false,true");
 }
 
+- (void)testYouTubeWatchMutesBeforePlayAndBlocksImmediateUnmute {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:page url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    // Inspect a fresh element in the same task, before WebKit can dispatch
+    // play or volumechange. YouTube also writes muted=false after takeover.
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const v=document.createElement('video');player.replaceChildren(v);"
+         "const started=v.play();started.catch(()=>{});const atPlay=v.muted;"
+         "v.muted=false;const first=v.muted;"
+         "window[Symbol.for('com.hhq365.tvbro.watchCover')](true);"
+         "v.muted=false;[atPlay,first,v.muted].join()"], @"true,true,true");
+    [page restoreYouTubePageForVideoID:@"d1cjv4So_Ys"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const restored=v.muted;v.muted=true;v.muted=false;v.play().catch(()=>{});"
+         "[restored,v.muted].join()"], @"false,false");
+}
+
+- (void)testYouTubeWatchMuteFollowsPagePreferenceAcrossNavigation {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:page url:@"https://www.youtube.com/results?search_query=demo"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const v=player.querySelector('video');v.muted=false;const list=v.muted;"
+         "history.pushState({},'', '/watch?v=d1cjv4So_Ys');v.muted=false;const first=v.muted;"
+         "v.muted=true;window[Symbol.for('com.hhq365.tvbro.watchPlayer')]('d1cjv4So_Ys',true);"
+         "const fallback=v.muted;history.pushState({},'', '/watch?v=YE7VzlLtp-4');"
+         "v.muted=false;const second=v.muted;"
+         "window[Symbol.for('com.hhq365.tvbro.watchPlayer')]('YE7VzlLtp-4',true);"
+         "[list,first,fallback,second,v.muted].join()"], @"false,true,true,true,false");
+}
+
+- (void)testYouTubeEarlyWatchAudioGuardExcludesCardsAndUnrelatedMedia {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:@"<div id='player'><div id='player-wrap'><audio></audio></div></div>"
+                    "<ytd-video-preview><div id='movie_player'><video class='html5-main-video'></video></div></ytd-video-preview>"
+                    "<audio></audio>" inView:page url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const early=document.createElement('video');early.className='html5-main-video';"
+         "const all=[early,...document.querySelectorAll('video,audio')];"
+         "all.map(v=>{v.muted=false;v.play().catch(()=>{});return v.muted}).join()"], @"true,true,false,false");
+}
+
+- (void)testYouTubeBackStopsEarlyPlayersBeforeRestoringSound {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:@"<div id='player'><div id='player-wrap'><video></video></div></div>"
+            inView:page url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const v=document.querySelector('video'),early=document.createElement('video'),paused=[];"
+         "early.className='html5-main-video';"
+         "for(const media of [v,early]){media.pause=()=>paused.push(media.muted);media.muted=false}"
+         "history.pushState({},'', '/');dispatchEvent(new Event('yt-navigate-finish'));"
+         "[...paused,v.muted,early.muted].join()"], @"true,true,false,false");
+}
+
+- (void)testYouTubeWatchMutesOnAdaptiveSourceAttachment {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadPlayerFixture:page url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
+    XCTSkipUnless([[page stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    // A replacement MediaSource can resume internally without another page play().
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const v=document.createElement('video');player.replaceChildren(v);"
+         "const source=new MediaSource(),url=URL.createObjectURL(source);v.src=url;"
+         "const muted=v.muted;v.removeAttribute('src');URL.revokeObjectURL(url);muted"], @"1");
+}
+
 - (void)testYouTubeCoverFollowsSameDocumentNavigation {
     BrowserWebView *tab = [self webViewForPlayback:NO];
     [self loadPlayerFixture:tab url:@"https://www.youtube.com/watch?v=d1cjv4So_Ys"];
