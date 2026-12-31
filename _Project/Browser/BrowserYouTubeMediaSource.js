@@ -1762,6 +1762,8 @@
         x.video = v;
         x.src = val;
         attached.set(v, x);
+        // A queued resume can call native play directly after the decoder loads.
+        if (watch) window[Symbol.for('com.hhq365.tvbro.beforeWatchPlay')]?.(v);
         if (x.pending != null) {
             x.hold(x.pending);
             // Only carry a waiting frame through an immediate quality change
