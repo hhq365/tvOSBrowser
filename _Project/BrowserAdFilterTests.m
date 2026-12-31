@@ -85,12 +85,20 @@
 
 // Hold the embed's final clock read so a test can change the page or select
 // a second target before releasing the original remote action.
-@interface BrowserWatchExitFixture : NSObject
+@interface BrowserWatchExitFixture : NSObject <BrowserWebViewDelegate>
+@property (nonatomic) NSUInteger loadCount;
+@property (nonatomic) NSURLRequest *lastLoad;
 @property (nonatomic, copy) dispatch_block_t pending;
 @property (nonatomic) NSURL *openedURL;
 @end
 
 @implementation BrowserWatchExitFixture
+// Intercept real WebKit navigations before they contact YouTube.
+- (BOOL)webView:(id)view shouldStartLoadWithRequest:(NSURLRequest *)request navigationType:(NSInteger)type {
+    self.lastLoad = request;
+    self.loadCount++;
+    return NO;
+}
 - (void)syncPositionToPageWithCompletion:(dispatch_block_t)completion { self.pending = completion; }
 - (void)suspend {}
 - (NSURLRequest *)requestForURLString:(NSString *)url {
@@ -2467,6 +2475,62 @@
            "if(e.target.textContent!=='Like')document.dispatchEvent(new Event('yt-navigate-start'))});"];
     page.youTubePlayer = (id)embed;
     return page;
+}
+
+- (BrowserWebView *)watchPageWithLogo:(BrowserWatchExitFixture *)embed {
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const mast=document.createElement('ytd-masthead');document.body.append(mast);mast.append(nav);"
+         "const logo=nav.firstElementChild;logo.id='logo'"];
+    page.delegate = embed;
+    return page;
+}
+
+- (void)testWatchLogoRequestsOneFreshHomeAfterSync {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithLogo:embed];
+    [embed select:10 on:page];
+    XCTAssertNotNil(embed.pending);
+    XCTAssertEqual(embed.loadCount, 0u);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events.length,seeks].join()"], @"0,0");
+    [embed reply:42.75 on:page];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"loadCount > 0"] evaluatedWithObject:embed handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqual(embed.loadCount, 1u);
+    XCTAssertEqualObjects(embed.lastLoad.URL.absoluteString, @"https://www.youtube.com/");
+    XCTAssertEqual(embed.lastLoad.cachePolicy, NSURLRequestReloadIgnoringLocalCacheData);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events.length,seeks,target,starts].join()"],
+                          @"0,1,42.75,true,0");
+}
+
+- (void)testWatchLogoOpensHomeWithoutAnEmbed {
+    BrowserWatchExitFixture *host = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithLogo:host];
+    page.youTubePlayer = nil;
+    [page stringByEvaluatingJavaScriptFromString:@"hand(id,'test','release')"];
+    [host select:10 on:page];
+    XCTAssertNil(host.pending);
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"loadCount > 0"] evaluatedWithObject:host handler:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+    XCTAssertEqualObjects(host.lastLoad.URL.absoluteString, @"https://www.youtube.com/");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"events.length"], @"0");
+}
+
+- (void)testWatchLogoRespectsNewTabsAndSupersedingSelections {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithLogo:embed];
+    [embed select:10 on:page];
+    dispatch_block_t earlier = embed.pending;
+    XCTAssertNotNil(earlier);
+    [embed select:110 on:page];
+    earlier();
+    [embed reply:72 on:page];
+    [page stringByEvaluatingJavaScriptFromString:@"logo.target='_blank'"];
+    [embed select:10 on:page];
+    [embed reply:73 on:page];
+    XCTAssertEqualObjects(embed.openedURL.absoluteString, @"https://www.youtube.com/");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"events.join()"], @"Channel:72:1");
+    XCTAssertEqual(embed.loadCount, 0u);
 }
 
 - (void)testWatchLinksWaitForFreshPositionAndClickOriginalTargetOnce {
