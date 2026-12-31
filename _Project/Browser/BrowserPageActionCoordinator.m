@@ -165,9 +165,9 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                          handler:^(__unused UIAlertAction *action) {
         UITextField *inputTextField = alertController.textFields.firstObject;
         NSString *script = [weakSelf commitEditableValueJavaScriptForText:inputTextField.text submitForm:YES];
-        [weakSelf.domInteractionService evaluateEditableElementJavaScriptAtPoint:point
-                                                                         webView:webView
-                                                                            body:script];
+        [webView afterPlayerExit:^{
+            [weakSelf.domInteractionService evaluateEditableElementJavaScriptAtPoint:point webView:webView body:script];
+        }];
     }];
     UIAlertAction *doneAction = [UIAlertAction actionWithTitle:@"Done"
                                                          style:UIAlertActionStyleDefault
@@ -235,9 +235,7 @@ static UIColor *BrowserPageActionTextColor(void) {
     if ([self.videoPlaybackCoordinator handleSelectPressForVideoAtCursor]) {
         return YES;
     }
-    if ([self handleTargetBlankLink:link]) {
-        return YES;
-    }
+    if (!webView.youTubePlayer && [self handleTargetBlankLink:link]) return YES;
 
     NSString *fieldType = [self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point
                                                                                         webView:webView
@@ -260,7 +258,28 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                                                                 "if (tagName === 'input' && !type) { return 'text'; }"
                                                                                                 "return type;"];
     NSString *click = BrowserDOMInteractionService.clickScript;
-    [self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:click];
+    if (webView.youTubePlayer) {
+        // YouTube handles links such as Home and channel names in the current
+        // document. Keep the actual hit target and let the site handle it once.
+        NSString *prepare = [NSString stringWithFormat:
+            @"const activate=()=>{%@};"
+             "const ticket=window[Symbol.for('com.hhq365.tvbro.watchClick')]?.defer(resolvedElement,activate);"
+             "if(ticket)return ticket;activate();return 0;", click];
+        NSInteger ticket = [[self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point
+            webView:webView body:prepare] integerValue];
+        if (ticket > 0) {
+            [webView afterPlayerExit:^{
+                BOOL opened = [self handleTargetBlankLink:link];
+                NSString *resume = [NSString stringWithFormat:
+                    @"window[Symbol.for('com.hhq365.tvbro.watchClick')]?.activate(%ld,%@)",
+                    (long)ticket, opened ? @"false" : @"true"];
+                [webView evaluateJavaScript:resume completion:^(__unused id result) {}];
+            }];
+            return YES;
+        }
+    } else {
+        [self.domInteractionService evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:click];
+    }
     fieldType = fieldType.lowercaseString;
     if ([fieldType isEqualToString:@"date"] ||
         [fieldType isEqualToString:@"datetime"] ||

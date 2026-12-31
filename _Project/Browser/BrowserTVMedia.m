@@ -169,7 +169,9 @@
                 if ([self expandVideoInWebView:webView] && self.onVideoMode) self.onVideoMode();
             }]];
         [picker addAction:[UIAlertAction actionWithTitle:@"Reload YouTube player" style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *action) { [webView.youTubePlayer reloadPlayer]; }]];
+            handler:^(__unused UIAlertAction *action) {
+                [webView afterPlayerExit:^{ [webView.youTubePlayer reloadPlayer]; }];
+            }]];
     }
     NSUInteger number = 0;
     if ([videos isKindOfClass:NSArray.class]) {

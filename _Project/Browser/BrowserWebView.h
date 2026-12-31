@@ -62,6 +62,9 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 // For an embedded player only, never a browsing tab.
 - (instancetype)initForEmbeddedPlaybackWithUserAgent:(NSString *)userAgent;
 
+// Run the original page action once the foreground embed's position has
+// been handed back. A newer navigation supersedes an outstanding action.
+- (void)afterPlayerExit:(dispatch_block_t)action;
 - (void)loadRequest:(NSURLRequest * _Nullable)request;
 // HTTP(S) hosts inherit the global setting until overridden. Setting the
 // current default removes the override.
