@@ -745,7 +745,10 @@
         retry.hash = !avcOnly && source && advanced.test(codec)
             ? (retryVP9 ? 'tvbro-vp9' : 'tvbro-avc') : 'tvbro-standard';
         const paused = suspendedTime(source);
-        const time = Math.floor(source?.pending ?? (paused || v?.currentTime));
+        // A decoder retry can occur while only the hidden audio clock has
+        // advanced. Keep the requested position without forcing autoplay off.
+        const startup = window[Symbol.for('com.hhq365.tvbro.startupTime')]?.(v);
+        const time = Math.floor(paused || startup || (source?.pending ?? v?.currentTime));
         // A new quality or a Play during a handoff can precede the first
         // native playing event. An explicit pause clears both flags.
         const playing = source?.playPending || source?.playing;

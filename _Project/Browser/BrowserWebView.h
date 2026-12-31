@@ -85,6 +85,7 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)handleMemoryWarning;
 // Only a deliberate link selection may start a watch page automatically.
 - (void)requestYouTubePlaybackForURL:(NSURL *)url;
+- (void)requestYouTubePlaybackForURL:(NSURL *)url cardResume:(nullable NSDictionary *)card;
 - (void)cancelYouTubePlaybackRequest;
 - (void)resolveYouTubePlayerForPage:(NSURL *)url completion:(void (^)(NSURLRequest * _Nullable request))completion;
 - (void)checkYouTubeEmbedWithCompletion:(void (^)(BOOL ready, BOOL restricted))completion;

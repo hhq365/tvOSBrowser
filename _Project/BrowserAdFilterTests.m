@@ -1434,6 +1434,207 @@
     return page;
 }
 
+- (void)testYouTubeEmbedStaysSilentUntilUncoveredWithAPicture {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    NSString *html = @"<div id='movie_player'><video class='html5-main-video'></video></div>";
+    NSString *url = @"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1";
+    [self loadHTML:html inView:embed url:url];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video'),show=window[Symbol.for('com.hhq365.tvbro.embedVisible')];"
+         "Object.defineProperties(v,{videoWidth:{value:0,writable:true},readyState:{value:3},seeking:{value:false,writable:true}});"
+         "v.play().catch(()=>{});if(!v.muted)return 'before play';v.muted=false;if(!v.muted)return 'site unmute';"
+         "v.pause();let plays=0;v.play=()=>plays++;show();if(!v.muted)return 'no picture';"
+         "v.videoWidth=1920;v.seeking=true;v.dispatchEvent(new Event('timeupdate'));if(!v.muted)return 'seeking';"
+         "v.seeking=false;v.dispatchEvent(new Event('seeked'));if(v.muted||plays)return 'release';"
+         "v.muted=true;show();return v.muted?'ok':'lost mute'})()"], @"ok");
+    [self loadHTML:html inView:embed url:url];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const v=document.querySelector('video');"
+         "Object.defineProperties(v,{videoWidth:{value:1920},readyState:{value:3}});"
+         "v.dispatchEvent(new Event('playing'));if(!v.muted)return 'cover';"
+         "v.muted=true;window[Symbol.for('com.hhq365.tvbro.embedVisible')]();"
+         "if(!v.muted)return 'explicit mute';v.muted=false;return v.muted?'stuck':'ok'})()"], @"ok");
+}
+
+- (void)testYouTubeAutoplayRepairsOnlyTheFirstConfirmedZeroClock {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    NSString *html = @"<div id='movie_player'><video class='html5-main-video'></video></div>"
+        "<script>const p=document.getElementById('movie_player'),v=p.firstElementChild,seeks=[],id='d1cjv4So_Ys';"
+        "const fire=()=>v.dispatchEvent(new Event('playing'));p.seekTo=t=>seeks.push(t);"
+        "const data={video_id:id};p.getVideoData=()=>data;p.getPlayerState=()=>1;"
+        "Object.defineProperties(v,{currentTime:{value:0,writable:true},duration:{value:580},"
+            "videoWidth:{value:1920},readyState:{value:3},paused:{value:false},seeking:{value:false,writable:true}})</script>";
+    NSString *url = @"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1&start=137";
+    [self loadHTML:html inView:embed url:url];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{if(window[Symbol.for('com.hhq365.tvbro.suspendedTime')](v))return 'cued';"
+         "p.className='ad-showing';fire();p.className='';data.video_id='YE7VzlLtp-4';fire();data.video_id=id;"
+         "v.seeking=true;fire();v.seeking=false;if(seeks.length)return 'wrong video';"
+         "fire();fire();if(seeks.join()!=='137')return 'repair '+seeks;"
+         "window[Symbol.for('com.hhq365.tvbro.embedVisible')]();if(!v.muted)return 'heard zero';"
+         "v.currentTime=137;fire();if(v.muted)return 'still muted';"
+         "v.currentTime=0;fire();return seeks.join()})()"], @"137");
+    [self loadHTML:html inView:embed url:url];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"const bar=document.createElement('div');bar.className='ytp-progress-bar';p.append(bar);"
+         "bar.getBoundingClientRect=()=>({width:800,x:0});p.getDuration=()=>580;document.elementFromPoint=()=>bar;"
+         "window[Symbol.for('com.hhq365.tvbro.playerControls')]('select',0,0);fire();seeks.join()"], @"0");
+}
+
+- (void)testYouTubeAutoplayKeepsStartAcrossAHiddenDecoderReplacement {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<div id='movie_player'><video class='html5-main-video'></video></div>"
+        inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1&start=137"];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const p=document.getElementById('movie_player'),v=p.firstElementChild,seeks=[],id='d1cjv4So_Ys';"
+         "p.getVideoData=()=>({video_id:id});p.seekTo=t=>seeks.push(t);p.getPlayerState=()=>1;"
+         "Object.defineProperties(v,{currentSrc:{value:'https://example.com/first',writable:true},"
+             "currentTime:{value:137,writable:true},duration:{value:580},paused:{value:false},"
+             "readyState:{value:3},videoWidth:{value:1920}});"
+         "const fire=type=>v.dispatchEvent(new Event(type));fire('playing');"
+         "if(seeks.length||!v.muted)return 'first play';"
+         "fire('waiting');v.currentSrc='blob:replacement';v.currentTime=0;fire('loadstart');fire('playing');"
+         "if(seeks.join()!=='137'||!v.muted)return 'replacement '+seeks;"
+         "v.currentTime=137.2;fire('seeked');window[Symbol.for('com.hhq365.tvbro.embedVisible')]();"
+         "if(v.muted)return 'release';v.currentTime=0;fire('playing');return seeks.join()})()"], @"137");
+}
+
+- (void)testYouTubeHiddenSourcesMayBothIgnoreTheRequestedStart {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<div id='movie_player'><video class='html5-main-video'></video></div>"
+        inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1&start=137"];
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const p=document.getElementById('movie_player'),v=p.firstElementChild,seeks=[];"
+         "p.getVideoData=()=>({video_id:'d1cjv4So_Ys'});p.seekTo=t=>seeks.push(t);"
+         "Object.defineProperties(v,{currentSrc:{value:'https://example.org/video',writable:true},"
+             "currentTime:{value:0,writable:true},duration:{value:580},paused:{value:false},"
+             "readyState:{value:3},videoWidth:{value:1920}});"
+         "const fire=type=>v.dispatchEvent(new Event(type));fire('playing');fire('playing');"
+         "v.currentTime=137;fire('playing');v.currentSrc='blob:replacement';fire('loadstart');"
+         "v.currentTime=1.2;fire('playing');fire('playing');"
+         "if(!v.muted||seeks.join()!=='137,137')return 'replacement '+seeks;"
+         "v.currentTime=137;fire('seeked');window[Symbol.for('com.hhq365.tvbro.embedVisible')]();"
+         "v.currentTime=0;fire('playing');return v.muted?'stuck':seeks.join()})()"], @"137,137");
+}
+
+- (void)testYouTubeHiddenDecoderRetryPreservesStartWithoutForcingAPause {
+    BrowserWebView *embed = [self webViewForPlayback:YES];
+    [self loadHTML:@"<div id='movie_player'><video class='html5-main-video'></video></div>"
+        inView:embed url:@"https://www.youtube.com/embed/d1cjv4So_Ys?playsinline=1&autoplay=1&start=137"];
+    XCTSkipUnless([[embed stringByEvaluatingJavaScriptFromString:
+        @"typeof window.MediaSource?.prototype.trimBuffers==='function'"] isEqual:@"1"], @"WebKit has native MediaSource");
+    XCTAssertEqualObjects([embed stringByEvaluatingJavaScriptFromString:
+        @"(()=>{const s=new MediaSource(),v=document.querySelector('video'),timer=window.setTimeout,replace=history.replaceState;"
+         "s.video=v;s.playing=true;let fire;"
+         "Object.defineProperties(document,{hidden:{value:false}});"
+         "Object.defineProperties(v,{currentTime:{value:2.25},paused:{value:false}});"
+         "try{window.setTimeout=f=>{fire=f;return 1};s.waitForData();"
+             "history.replaceState=(state,title,url)=>{throw url};fire()"
+         "}catch(url){return url.search}"
+         "finally{window.setTimeout=timer;history.replaceState=replace}})()"], @"?playsinline=1&autoplay=1&start=137");
+}
+
+- (void)testYouTubeCardResumeReadsOnlyTheSelectedVideoAndExpiresOnCancel {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:
+        @"<style>body{margin:0}a{display:block;width:200px;height:60px}</style>"
+         "<ytd-video-renderer><a href='/watch?v=d1cjv4So_Ys' onclick='return false'>Selected</a>"
+         "<ytd-thumbnail-overlay-resume-playback-renderer style='display:block;width:200px'>"
+         "<div id='progress' style='width:30%;height:4px'></div></ytd-thumbnail-overlay-resume-playback-renderer>"
+         "</ytd-video-renderer><ytd-video-renderer><a href='/watch?v=YE7VzlLtp-4'>Other</a></ytd-video-renderer>"
+         "<script>const link=document.querySelector('a'),id='d1cjv4So_Ys',card=link.parentElement;"
+         "const bar={percentDurationWatched:43},ep={videoId:id,startTimeSeconds:127};"
+         "card.data={videoId:id,navigationEndpoint:{watchEndpoint:ep},"
+            "thumbnailOverlays:[{thumbnailOverlayResumePlaybackRenderer:bar}]};</script>"
+        inView:page url:@"https://www.youtube.com/results?search_query=sample"];
+    BrowserWatchExitFixture *host = [BrowserWatchExitFixture new];
+    [host select:10 on:page];
+    XCTAssertEqualObjects([page valueForKey:@"requestedYouTubeCard"], (@{@"seconds": @127}));
+    [page cancelYouTubePlaybackRequest];
+    XCTAssertNil([page valueForKey:@"requestedYouTubeCard"]);
+    [page stringByEvaluatingJavaScriptFromString:@"delete ep.startTimeSeconds"];
+    [host select:10 on:page];
+    XCTAssertEqualObjects([page valueForKey:@"requestedYouTubeCard"], (@{@"percent": @43}));
+    for (NSString *setup in @[@"bar.percentDurationWatched=100", @"bar.percentDurationWatched=0",
+                              @"bar.percentDurationWatched=24;ep.videoId='YE7VzlLtp-4'",
+                              @"ep.videoId=id;link.href+='&t=0'", @"link.href='/watch?v=YE7VzlLtp-4'"]) {
+        [page stringByEvaluatingJavaScriptFromString:setup];
+        [host select:10 on:page];
+        XCTAssertNil([page valueForKey:@"requestedYouTubeCard"], @"%@", setup);
+    }
+    [page stringByEvaluatingJavaScriptFromString:@"link.href='/watch?v='+id;delete card.data"];
+    [host select:10 on:page];
+    XCTAssertEqualObjects([page valueForKey:@"requestedYouTubeCard"], (@{@"percent": @30}));
+}
+
+- (void)testYouTubeCardWaitsForAnExactLateResumeEvenBeforeMetadata {
+    for (NSString *setup in @[@"v.readyState=0", @"v.readyState=3"]) {
+        BrowserWebView *page = [self youTubeResumeFixtureWithQuery:@""];
+        [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:
+            @"%@;seconds=0;player.getPlayerResponse=()=>({playabilityStatus:{status:'OK'},videoDetails:details,"
+             "playerConfig:polls<9?{}:{playbackStartConfig:config}})", setup]];
+        [page requestYouTubePlaybackForURL:page.pageURL cardResume:@{@"video":@"d1cjv4So_Ys",@"percent":@30}];
+        XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=580");
+        XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[polls,seeks,starts].join()"], @"9,0,0");
+        XCTAssertNil([page valueForKey:@"requestedYouTubeCard"]);
+    }
+}
+
+- (void)testYouTubeCardEstimateBacksUpFiveSecondsAndPrefersAPlayerClock {
+    for (NSNumber *clock in @[@0, @119]) {
+        BrowserWebView *page = [self youTubeResumeFixtureWithQuery:@""];
+        [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:
+            @"seconds=0;v.readyState=0;details.lengthSeconds='325';player.getCurrentTime=()=>%@;"
+             "player.getPlayerResponse=()=>({playabilityStatus:{status:'OK'},videoDetails:details,playerConfig:{}})", clock]];
+        [page requestYouTubePlaybackForURL:page.pageURL cardResume:@{@"video":@"d1cjv4So_Ys",@"percent":@40}];
+        NSString *query = clock.intValue ? @"playsinline=1&autoplay=1&start=119" : @"playsinline=1&autoplay=1&start=125";
+        XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, query);
+        XCTAssertGreaterThan([page stringByEvaluatingJavaScriptFromString:@"polls"].intValue, 8);
+    }
+}
+
+- (void)testYouTubeCardExactTimeNeedsMatchingContentAndRespectsExplicitZero {
+    for (NSString *mode in @[@"partial", @"&t=0", @"&start=9", @"live", @"completed", @"other", @"ad", @"priority"]) {
+        BrowserWebView *page = [self youTubeResumeFixtureWithQuery:[mode hasPrefix:@"&"] ? mode : @""];
+        [page stringByEvaluatingJavaScriptFromString:@"seconds=0;v.readyState=0;config.startSeconds=0;delete config.startPosition"];
+        if ([mode isEqual:@"live"]) [page stringByEvaluatingJavaScriptFromString:@"details.isLive=true"];
+        if ([mode isEqual:@"completed"]) [page stringByEvaluatingJavaScriptFromString:@"Object.defineProperty(v,'ended',{value:true})"];
+        if ([mode isEqual:@"ad"]) [page stringByEvaluatingJavaScriptFromString:@"player.classList.add('ad-showing')"];
+        if ([mode isEqual:@"priority"]) [page stringByEvaluatingJavaScriptFromString:@"config.startSeconds=580"];
+        NSString *video = [mode isEqual:@"other"] ? @"YE7VzlLtp-4" : @"d1cjv4So_Ys";
+        [page requestYouTubePlaybackForURL:page.pageURL cardResume:@{@"video":video,@"seconds":@123}];
+        NSString *offset = @{@"partial":@"&start=123", @"&start=9":@"&start=9", @"priority":@"&start=580"}[mode] ?: @"";
+        XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query,
+                              [@"playsinline=1&autoplay=1" stringByAppendingString:offset], @"%@", mode);
+    }
+}
+
+- (void)testYouTubeCardMeasuresTheWatchedSegmentInsideTheMatchingHomeThumbnail {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:
+        @"<ytd-rich-item-renderer><yt-lockup-view-model>"
+        "<a href='/watch?v=d1cjv4So_Ys'>Title</a><a href='/watch?v=d1cjv4So_Ys'>Thumbnail"
+        "<div class='ytThumbnailOverlayProgressBarHostWatchedProgressBar' style='width:300px'>"
+        "<div class='ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment' style='width:20%;height:4px'></div>"
+        "</div></a></yt-lockup-view-model></ytd-rich-item-renderer>"
+        "<script>const [title,thumb]=document.links,read=()=>window[Symbol.for('com.hhq365.tvbro.cardResume')](title)?.percent||0;</script>"
+        inView:page url:@"https://www.youtube.com/"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"read()"], @"20");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"thumb.href='/watch?v=YE7VzlLtp-4';read()"], @"0");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"thumb.href=title.href;thumb.querySelector('div div').style.width='100%';read()"], @"0");
+}
+
+- (void)testYouTubeCardUsesMatchingDurationWhenTheHiddenDecoderFails {
+    BrowserWebView *page = [self youTubeResumeFixtureWithQuery:@""];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"seconds=92;details.lengthSeconds='325';player.getCurrentTime=()=>92;"
+         "Object.defineProperty(v,'error',{value:{code:4}});"
+         "player.getPlayerResponse=()=>({playabilityStatus:{status:'OK'},videoDetails:details,playerConfig:{}})"];
+    [page requestYouTubePlaybackForURL:page.pageURL cardResume:@{@"video":@"d1cjv4So_Ys",@"percent":@40}];
+    XCTAssertEqualObjects([self resolvedYouTubeRequest:page].URL.query, @"playsinline=1&autoplay=1&start=125");
+}
+
 - (void)testYouTubeSameTabResumeSurvivesPageAndDecoderRecoveryUntilANewSelection {
     BrowserWebView *page = [self youTubeResumeFixtureWithQuery:@"&t=20"];
     page.youTubeResume = BrowserYouTubeResumeRecord(page.pageURL, 137);

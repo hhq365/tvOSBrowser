@@ -351,16 +351,26 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(finishStartup) object:nil];
 }
 
-- (void)loadPlayerRequest:(NSURLRequest *)request {
-    if (!self.player || self.page.youTubePlayer != self) return;
+- (void)beginStartup {
     [self cancelStartupChecks];
     [self.loadError removeFromSuperview];
     self.loadError = nil;
     self.retryOnResume = NO;
     self.loadingCover.hidden = NO;
     [self.spinner startAnimating];
-    [self performSelector:@selector(finishStartup) withObject:nil afterDelay:12];
+    if (self.layoutTimer) [self performSelector:@selector(finishStartup) withObject:nil afterDelay:12];
+}
+
+- (void)loadPlayerRequest:(NSURLRequest *)request {
+    if (!self.player || self.page.youTubePlayer != self) return;
+    [self beginStartup];
     [self.player loadRequest:request];
+}
+
+- (void)webViewDidStartLoad:(id)webView {
+    // A codec retry can replace the document without calling loadPlayerRequest:.
+    if (webView == self.player && self.page.youTubePlayer == self && !self.loadError)
+        [self beginStartup];
 }
 
 - (void)updateContentFiltering {
@@ -388,6 +398,10 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [self cancelStartupChecks];
     [self.spinner stopAnimating];
     self.loadingCover.hidden = YES;
+    if (!self.loadError) {
+        [self.player evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.embedVisible')]?.()"
+                            completion:^(__unused id value) {}];
+    }
 }
 
 - (void)finishStartup {
@@ -472,7 +486,6 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
         else self.retryOnResume = YES;
         return;
     }
-    [self revealPlayer];
     UILabel *notice = [[UILabel alloc] initWithFrame:self.player.bounds];
     notice.backgroundColor = UIColor.blackColor;
     notice.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -482,6 +495,8 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     notice.text = [NSString stringWithFormat:@"YouTube could not load.\n%@\nPress Select to retry.", error.localizedDescription];
     [self.player addSubview:notice];
     self.loadError = notice;
+    [self.player pauseAllMediaPlayback];
+    [self revealPlayer];
 }
 
 - (BOOL)control:(UIPressType)press {
@@ -489,6 +504,14 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     if (press == UIPressTypeUpArrow) {
         self.fullScreen = !self.fullScreen;
         return YES;
+    }
+    if (press == UIPressTypeLeftArrow || press == UIPressTypeRightArrow) {
+        [self.player evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.playerControls')]?.('seek')"
+                            completion:^(__unused id value) {}];
+    } else if (press == UIPressTypeDownArrow) {
+        NSString *result = [self.player stringByEvaluatingJavaScriptFromString:
+            @"window[Symbol.for('com.hhq365.tvbro.playerControls')]?.('mute')"];
+        if ([result isEqualToString:@"handled"]) return YES;
     }
     if (press == UIPressTypeSelect || press == UIPressTypePlayPause) {
         if (self.loadError) {

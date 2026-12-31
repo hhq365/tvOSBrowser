@@ -14,6 +14,51 @@
         if (ids.length === 1 && /^[\w-]{11}$/.test(ids[0]) && (!expectedID || ids[0] === expectedID)) return link;
     }
 
+    // Read only the selected card, before YouTube recycles it during navigation.
+    // The title and thumbnail can point to the same video with different data.
+    window[Symbol.for('com.hhq365.tvbro.cardResume')] = element => {
+        try {
+            const link = watchLink(element);
+            if (!link) return;
+            const url = new URL(link.href), video = url.searchParams.get('v');
+            if (url.searchParams.has('t') || url.searchParams.has('start')) return;
+            const card = link.closest(cards);
+            const model = card.data ?? card.closest('ytd-rich-item-renderer')?.data;
+            const data = model?.content?.videoRenderer ?? model?.content?.lockupViewModel ?? model;
+            if (data?.videoId && data.videoId !== video) return;
+            const endpoints = [link.data?.watchEndpoint, data?.navigationEndpoint?.watchEndpoint,
+                data?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint];
+            if (endpoints.some(ep => ep?.videoId && ep.videoId !== video)) return;
+            for (const ep of endpoints) {
+                if (ep?.videoId !== video) continue;
+                const response = ep.unserializedPrefetchData?.playerResponse;
+                const config = response?.videoDetails?.videoId === video && response.playerConfig?.playbackStartConfig;
+                const seconds = Number(ep.startTimeSeconds ?? config?.startSeconds
+                    ?? Math.floor(config?.startPosition?.streamTimeMillis / 1000));
+                if (Number.isSafeInteger(seconds) && seconds > 0) return {video, seconds};
+            }
+
+            const overlay = data?.thumbnailOverlays?.find(item => item.thumbnailOverlayResumePlaybackRenderer);
+            let percent = overlay?.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched;
+            if (percent == null) {
+                // The modern watched bar is a full-width track. Only its colored
+                // segment measures progress. Ignore preview and player seek bars.
+                const track = '.ytThumbnailOverlayProgressBarHostWatchedProgressBar';
+                const bar = card.querySelector('ytd-thumbnail-overlay-resume-playback-renderer #progress,'
+                    + track + ' .ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment');
+                if (!bar || bar.closest(cards) !== card) return;
+                const anchor = bar.closest('a[href]');
+                if (anchor && !watchLink(anchor, video)) return;
+                const width = bar.getBoundingClientRect().width;
+                const total = (bar.closest(track) || bar.parentElement).getBoundingClientRect().width;
+                if (width > 0 && total > width) percent = Math.round(width * 100 / total);
+            }
+            if (Number.isInteger(percent) && percent > 0 && percent < 100) return {video, percent};
+        } catch {
+            // Missing or changing renderer data must never block the click.
+        }
+    };
+
     function cancel() { current = null; }
 
     window[Symbol.for('com.hhq365.tvbro.preview')] = (element, x, y) => {
