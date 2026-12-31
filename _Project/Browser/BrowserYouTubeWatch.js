@@ -177,7 +177,10 @@
         if (event.target.closest?.('#movie_player .ytp-play-button,#movie_player .ytp-large-play-button,#movie_player video'))
             userPlay();
     }, true);
-    window[Symbol.for('com.hhq365.tvbro.watchPage')] = {begin, leave, userPlay, suspend};
+    window[Symbol.for('com.hhq365.tvbro.watchPage')] = {
+        begin, leave, userPlay, suspend,
+        finishedVideoID: () => active?.finished ? active.id : null
+    };
 })();
 
 // The foreground embed and watch page have separate JS contexts. Keep only
@@ -199,6 +202,52 @@
     function matchesSession() {
         return session && session.key === watchKey(session.id);
     }
+
+    function watchID(url) {
+        if (!url) return;
+        try {
+            const page = new URL(url, document.baseURI), ids = page.searchParams.getAll('v');
+            if (page.origin === location.origin && !page.username && !page.password && page.pathname === '/watch' &&
+                ids.length === 1 && /^[\w-]{11}$/.test(ids[0])) return ids[0];
+        } catch {}
+    }
+
+    // WebKit's toolbar history can skip a video after a navigation without a
+    // user gesture. The Navigation API exposes the immediate same-origin entries.
+    window[Symbol.for('com.hhq365.tvbro.watchHistory')] = () => {
+        const nav = window.navigation, current = nav?.currentEntry;
+        if (!current) return;
+        const id = watchID(location.href), entries = nav.entries();
+        function anotherVideo(entry) {
+            const other = watchID(entry?.url);
+            return !!other && other !== id;
+        }
+        return {back: !!id && anotherVideo(entries[current.index - 1]), forward: anotherVideo(entries[current.index + 1])};
+    };
+
+    // Preserve the finished entry if YouTube replaces it with a recommendation.
+    // A history change alone never authorizes the next player to start.
+    function followsCompletion(url) {
+        const id = session?.ended && matchesSession() ? session.id :
+            window[Symbol.for('com.hhq365.tvbro.watchPage')]?.finishedVideoID?.();
+        if (!id || id !== watchID(location.href)) return false;
+        const next = watchID(url);
+        return next && next !== id;
+    }
+    const replace = history.replaceState, push = history.pushState;
+    history.replaceState = function (state, title, url) {
+        const append = this === history && url != null && followsCompletion(url);
+        return (append ? push : replace).apply(this, arguments);
+    };
+
+    // location.replace() loads a new document without calling replaceState.
+    window.navigation?.addEventListener('navigate', event => {
+        if (!event.isTrusted || event.navigationType !== 'replace' || event.destination.sameDocument || !event.cancelable ||
+            event.defaultPrevented || event.userInitiated || event.formData || event.downloadRequest != null ||
+            document.readyState !== 'complete' || !followsCompletion(event.destination.url)) return;
+        event.preventDefault();
+        location.assign(event.destination.url);
+    });
 
     function current(id) {
         const root = document.querySelector('ytd-watch-flexy[video-id=' + CSS.escape(id) + ']') || document;

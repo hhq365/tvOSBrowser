@@ -849,6 +849,8 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @property (nonatomic) CFTimeInterval conserveGridUntil;
 @property (nonatomic) NSObject *emptyPageCheck;
 @property (nonatomic) NSObject *youTubePlayerCheck;
+@property (nonatomic) BOOL previousWatchPage;
+@property (nonatomic) BOOL nextWatchPage;
 @property (nonatomic, copy) NSString *requestedYouTubeVideoID;
 @property (nonatomic, copy) NSDictionary *requestedYouTubeCard;
 @property (nonatomic) CFTimeInterval youTubePlaybackRequestDeadline;
@@ -1095,11 +1097,13 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (BOOL)canGoBack {
+    if (self.previousWatchPage && self.pageURL) return YES;
     SEL selector = NSSelectorFromString(@"canGoBack");
     return self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector] ? ((BOOL (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : NO;
 }
 
 - (BOOL)canGoForward {
+    if (self.nextWatchPage && self.pageURL) return YES;
     SEL selector = NSSelectorFromString(@"canGoForward");
     return self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector] ? ((BOOL (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : NO;
 }
@@ -1425,6 +1429,13 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     [self cancelYouTubePlaybackRequest];
     if ([self.runtimeWebView respondsToSelector:selector]) {
         [self.scrollHistory savePosition];
+        // WKWebView can skip a video after an automatic navigation. Traverse
+        // one history entry when the adjacent page is another video.
+        BOOL back = selector == NSSelectorFromString(@"goBack");
+        if (self.pageURL && (back ? self.previousWatchPage : self.nextWatchPage)) {
+            [self evaluateJavaScript:back ? @"history.back()" : @"history.forward()" completion:^(__unused id result) {}];
+            return;
+        }
         ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
     }
 }
@@ -2266,6 +2277,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         // Same-document history changes do not run document-start scripts.
         [self evaluateJavaScript:@"window[Symbol.for('com.hhq365.tvbro.watchCover')]?.()" completion:^(__unused id result) {}];
     }
+    self.previousWatchPage = self.nextWatchPage = NO;
     self.pageURL = url;
     if (!self.embeddedPlayback) {
         self.scrollView.scrollEnabled = self.userInteractionEnabled && !BrowserYouTubeIsGridURL(url);
@@ -2275,6 +2287,23 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     if ([self.delegate respondsToSelector:@selector(webViewDidChangePageURL:)]) {
         [self.delegate webViewDidChangePageURL:self];
     }
+}
+
+- (void)recheckHistoryForSameDocumentNavigation:(BOOL)sameDocument {
+    NSURL *url = self.pageURL;
+    BOOL checkVideos = BrowserYouTubeIsListURL(url) || ([url.path isEqual:@"/watch"] && BrowserYouTubeVideoID(url, NULL));
+    if (!sameDocument && !checkVideos) return;
+    // On Back/Forward the URL may change before the web process switches
+    // entries. Probe after the traversal, including full YouTube page loads.
+    NSString *probe = checkVideos ? @"({href:location.href,...window[Symbol.for('com.hhq365.tvbro.watchHistory')]?.()})"
+                                  : @"({href:location.href})";
+    [self evaluateJavaScript:probe completion:^(id result) {
+        if (self.isLoading || self.pageURL != url || ![result isKindOfClass:NSDictionary.class] ||
+            ![result[@"href"] isEqual:url.absoluteString]) return;
+        self.previousWatchPage = [result[@"back"] isEqual:@YES];
+        self.nextWatchPage = [result[@"forward"] isEqual:@YES];
+        [self updateHistoryItem];
+    }];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
@@ -2292,14 +2321,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     if (!self.isLoading && self.pageURL) {
         [self publishPageURL];
         [self updateHistoryItem];
-        // On Back/Forward the URL can change before the web process has
-        // switched history entries. Recheck after it handles the traversal.
-        NSURL *url = self.pageURL;
-        [self evaluateJavaScript:@"location.href" completion:^(id href) {
-            if (!self.isLoading && [self.pageURL isEqual:url] && [href isEqual:url.absoluteString]) {
-                [self updateHistoryItem];
-            }
-        }];
+        [self recheckHistoryForSameDocumentNavigation:YES];
     }
 }
 
@@ -2373,6 +2395,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     // At commit a new document may not yet have a root to hold the style.
     [self updateYouTubeColumns];
     [self updateHistoryItem];
+    [self recheckHistoryForSameDocumentNavigation:NO];
     if ([self.delegate respondsToSelector:@selector(webViewDidFinishLoad:)]) {
         [self.delegate webViewDidFinishLoad:self];
     }
