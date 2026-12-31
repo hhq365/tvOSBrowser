@@ -219,7 +219,7 @@ static UIColor *BrowserPageActionTextColor(void) {
         return YES;
     }
     if (BrowserYouTubeVideoID(url, NULL)) {
-        [webView requestYouTubePlaybackForURL:BrowserYouTubeWatchURL(url)];
+        [webView requestYouTubePlaybackForURL:BrowserYouTubeWatchURL(url) cardResume:link[@"youTubeResume"]];
         // Let YouTube handle the actual link activation, including its player
         // session, on History and search results as well as the Home grid.
         if (BrowserYouTubeIsListURL(webView.pageURL) && [url.path isEqualToString:@"/watch"]) {

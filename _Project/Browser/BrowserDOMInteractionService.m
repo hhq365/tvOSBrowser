@@ -321,6 +321,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                                                                        "var target = link.getAttribute ? (link.getAttribute('target') || '') : '';"
                                                                        "return JSON.stringify({"
                                                                            "href: browserAbsoluteURL(href),"
+                                                                           "youTubeResume: window[Symbol.for('com.hhq365.tvbro.cardResume')]?.(link),"
                                                                            "youTubeHomeLogo: link.ownerDocument===document && link.origin===location.origin &&"
                                                                                "(!target || target.toLowerCase()==='_self') && !link.hasAttribute('download') &&"
                                                                                "link.matches('ytd-masthead a#logo,ytm-mobile-topbar-renderer a#logo'),"

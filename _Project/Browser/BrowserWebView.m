@@ -697,7 +697,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "const start=linkStart>=0?linkStart:configuredStart(p?.getPlayerResponse?.())||null;"
             "return protection?.check(expected,p,requested,performance.now(),start);"
         "};"
-        "window[Symbol.for('com.hhq365.tvbro.watchPlayer')]=(expected,restore=false,requested=false,resume=0,linkStart=-1)=>{"
+        "window[Symbol.for('com.hhq365.tvbro.watchPlayer')]=(expected,restore=false,requested=false,resume=0,linkStart=-1,clockFloor=0)=>{"
             "update();"
             "if(current!==expected)return 'wait';"
             "if(restore){"
@@ -750,7 +750,19 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "if(start)return {seconds:start,paused};"
             // Never copy a clock from an ad or a failed decoder. A matching
             // playbackStartConfig may still arrive during the next few polls.
-            "if(ad || v?.error || p.classList.contains('ytp-error'))return {seconds:0,atStart:true};"
+            "const failed=v?.error || p.classList.contains('ytp-error');"
+            // A matching VOD response still has a usable duration when the
+            // hidden decoder fails or is seeking. Only trust a settled clock.
+            "if(clockFloor && !ad && status==='OK' && details?.videoId===current && !details.isLiveContent){"
+                "const duration=Number(details.lengthSeconds);"
+                "if(Number.isSafeInteger(duration) && duration>0 && duration<=2147483647){"
+                    "if(!v || failed || v.seeking)return {cardDuration:duration,paused};"
+                    "const time=Math.floor(v.currentTime),clock=Math.floor(p.getCurrentTime?.());"
+                    "if(v.readyState>=1 && time>=clockFloor && time<duration)return {seconds:time,paused};"
+                    "return {cardDuration:duration,paused,clock:clock>=clockFloor && clock<duration?clock:0};"
+                "}"
+            "}"
+            "if(ad || failed)return {seconds:0,atStart:true};"
             "if(!v || !(data?.video_id || details?.videoId) || v.seeking)return 'wait';"
             // A complete response can arrive well before the hidden decoder
             // gets metadata. Do not make the embed wait for a second stream.
@@ -838,6 +850,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @property (nonatomic) NSObject *emptyPageCheck;
 @property (nonatomic) NSObject *youTubePlayerCheck;
 @property (nonatomic, copy) NSString *requestedYouTubeVideoID;
+@property (nonatomic, copy) NSDictionary *requestedYouTubeCard;
 @property (nonatomic) CFTimeInterval youTubePlaybackRequestDeadline;
 @property (nonatomic, copy) NSString *pagePlayerVideoID;
 @property (nonatomic) NSURLRequest *watchFallback;
@@ -1930,14 +1943,28 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)requestYouTubePlaybackForURL:(NSURL *)url {
+    [self requestYouTubePlaybackForURL:url cardResume:nil];
+}
+
+- (void)requestYouTubePlaybackForURL:(NSURL *)url cardResume:(NSDictionary *)card {
     if (self.embeddedPlayback || ![url.path isEqualToString:@"/watch"]) return;
     self.youTubeResume = nil;
-    self.requestedYouTubeVideoID = BrowserYouTubeVideoID(url, NULL);
+    NSInteger start = -1;
+    self.requestedYouTubeVideoID = BrowserYouTubeParseVideo(url, -1, &start);
+    self.requestedYouTubeCard = nil;
+    if (start < 0 && [card isKindOfClass:NSDictionary.class] && [self.requestedYouTubeVideoID isEqual:card[@"video"]]) {
+        NSNumber *seconds = card[@"seconds"], *percent = card[@"percent"];
+        if ([seconds isKindOfClass:NSNumber.class] && seconds.integerValue > 0 && seconds.integerValue <= INT32_MAX)
+            self.requestedYouTubeCard = @{@"seconds": @(seconds.integerValue)};
+        else if ([percent isKindOfClass:NSNumber.class] && percent.integerValue > 0 && percent.integerValue < 100)
+            self.requestedYouTubeCard = @{@"percent": @(percent.integerValue)};
+    }
     self.youTubePlaybackRequestDeadline = CACurrentMediaTime() + 60;
 }
 
 - (void)cancelYouTubePlaybackRequest {
     self.requestedYouTubeVideoID = nil;
+    self.requestedYouTubeCard = nil;
 }
 
 - (void)resolveYouTubePlayerForPage:(NSURL *)url completion:(void (^)(NSURLRequest *))completion {
@@ -2001,7 +2028,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
             "getComputedStyle(d).visibility==='visible' && d.getAttribute('aria-hidden')!=='true'))return 'ready';"
         "const state=root?.getPlayerState?.();"
         "if(state===2 || state===5 || state===0)return 'ready';"
-        "if(!v)return 'wait';"
+        "if(!v || window[Symbol.for('com.hhq365.tvbro.waitingForStart')]?.(v))return 'wait';"
         "const key=Symbol.for('com.hhq365.tvbro.startupClock');"
         "if(v.readyState<2 || !v.videoWidth || v.seeking || v.paused || v.ended){delete v[key];return 'wait';}"
         "if(state===1 || state==null)return 'ready';"
@@ -2101,14 +2128,19 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
                zeroRetries:(NSInteger)zeroRetries confirmingZero:(BOOL)confirmingZero
                 completion:(void (^)(NSURLRequest *))completion {
     NSObject *check = self.youTubePlayerCheck;
-    BOOL selectedForPlay = [self.requestedYouTubeVideoID isEqual:videoID] &&
-        CACurrentMediaTime() < self.youTubePlaybackRequestDeadline && [self canCheckYouTubePlayback];
+    BOOL requested = [self.requestedYouTubeVideoID isEqual:videoID] &&
+        CACurrentMediaTime() < self.youTubePlaybackRequestDeadline;
+    BOOL selectedForPlay = requested && [self canCheckYouTubePlayback];
     NSInteger linkStart = -1;
     BrowserYouTubeParseVideo(self.pageURL, -1, &linkStart);
     NSInteger saved = selectedForPlay ? 0 : BrowserYouTubeResumeSeconds(self.youTubeResume, self.pageURL);
+    NSDictionary *card = requested && linkStart < 0 ? self.requestedYouTubeCard : nil;
+    // A hidden player may advance normally while we wait for a marked card.
+    // Its first few seconds must not outrank the selected position.
+    NSInteger clockFloor = card ? 3 + (NSInteger)(CACurrentMediaTime() - started) : 0;
     NSString *script = [NSString stringWithFormat:
-        @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]?.('%@',false,%@,%ld,%ld)",
-        videoID, selectedForPlay ? @"true" : @"false", (long)saved, (long)linkStart];
+        @"window[Symbol.for('com.hhq365.tvbro.watchPlayer')]?.('%@',false,%@,%ld,%ld,%ld)",
+        videoID, selectedForPlay ? @"true" : @"false", (long)saved, (long)linkStart, (long)clockFloor];
     __weak typeof(self) weakSelf = self;
     [self evaluateJavaScript:script completion:^(id decision) {
         typeof(self) self = weakSelf;
@@ -2120,7 +2152,13 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         BOOL zeroBeforeMetadata = [state[@"zeroBeforeMetadata"] boolValue];
         BOOL confirmZero = zeroRetries >= 0 && zeroBeforeMetadata && (!confirmingZero || elapsed < 0.8);
         BOOL recheckStart = zeroRetries > 0 && [state[@"atStart"] boolValue];
-        if ((!decision || [decision isEqual:@"wait"] || recheckStart || confirmZero) && elapsed < 3) {
+        NSInteger duration = [state[@"cardDuration"] integerValue];
+        NSInteger exact = [card[@"seconds"] integerValue];
+        if (exact >= duration) exact = 0;
+        // Keep the full grace period for an approximate or still missing clock.
+        // A confirmed exact endpoint does not need to wait for hidden media.
+        BOOL waitingForCard = card && !exact && (duration > 0 || zeroBeforeMetadata || [state[@"atStart"] boolValue]);
+        if ((!decision || [decision isEqual:@"wait"] || recheckStart || confirmZero || waitingForCard) && elapsed < 3) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                 if (self.youTubePlayerCheck != check) return;
                 [self checkYouTubePlayer:videoID since:started
@@ -2132,6 +2170,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         self.youTubePlayerCheck = nil;
         BOOL selected = [self.requestedYouTubeVideoID isEqual:videoID] &&
             CACurrentMediaTime() < self.youTubePlaybackRequestDeadline;
+        BOOL sameCard = selected && card && self.requestedYouTubeCard == card;
         [self cancelYouTubePlaybackRequest];
         if ([decision isEqual:@"protected"]) {
             [self tryProtectedYouTubePlayback:videoID requested:selected afterEmbed:NO];
@@ -2149,8 +2188,14 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         }
         if (selected || [state[@"ignoreResume"] boolValue]) self.youTubeResume = nil;
         NSInteger resume = BrowserYouTubeResumeSeconds(self.youTubeResume, self.pageURL);
+        NSInteger seconds = [state[@"seconds"] integerValue];
+        if (sameCard && duration > 0 && duration <= INT32_MAX && !seconds) {
+            seconds = exact ?: [state[@"clock"] integerValue];
+            // The bar is rounded. Rewind a few seconds so the viewer has context.
+            if (!seconds) seconds = MAX(0, duration * [card[@"percent"] integerValue] / 100 - 5);
+        }
         NSURLRequest *request = BrowserYouTubeEmbedRequest(self.pageURL, NSBundle.mainBundle.bundleIdentifier, NO,
-            [state[@"seconds"] integerValue], selected && ![state[@"paused"] boolValue]);
+            seconds, selected && ![state[@"paused"] boolValue]);
         completion(request && resume ? BrowserYouTubePausedRequest(request, resume) : request);
     }];
 }

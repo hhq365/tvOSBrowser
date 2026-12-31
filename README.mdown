@@ -92,7 +92,7 @@ When the embedded player takes over, TV Bro pauses the original watch player and
 
 From a YouTube watch page, select the YouTube logo to load a fresh Home page or press **Back** to return to your previous list and scroll position. When the embedded video is visible, TV Bro keeps a still image of the watch page until Home appears, for up to two seconds. Playback stops as you leave.
 
-When you open a video, a time in the link takes priority, including an explicit start at zero. Otherwise, YouTube can supply a starting position. If the starting position is unclear, TV Bro checks the original player for up to three seconds before starting.
+When you open a video, a time in the link takes priority, including an explicit start at zero. TV Bro uses the starting position YouTube provides for that video. If a card shows partial progress but no exact time is available, TV Bro waits up to three seconds for it. It then estimates the position from the watched percentage and the video’s duration, backing up five seconds. It skips this estimate for live streams and completed bars. The embedded player stays muted during loading until the picture is ready and the loading screen is gone.
 
 When you switch apps or tabs, TV Bro keeps the last known position for the current YouTube watch page in that tab’s saved session. It stores the video ID, the link’s start time if present and the playback position in whole seconds. If the player needs to reload, press **Play** to continue from that position. Leaving the video, selecting a new video or closing the tab clears its position. Live streams, ads and previews do not supply resume times.
 
