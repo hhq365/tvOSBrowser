@@ -88,11 +88,13 @@
 @interface BrowserWatchExitFixture : NSObject <BrowserWebViewDelegate>
 @property (nonatomic) NSUInteger loadCount;
 @property (nonatomic) NSURLRequest *lastLoad;
+@property (nonatomic) UIView *snapshot;
 @property (nonatomic, copy) dispatch_block_t pending;
 @property (nonatomic) NSURL *openedURL;
 @end
 
 @implementation BrowserWatchExitFixture
+- (UIView *)watchPageSnapshot { return self.snapshot; }
 // Intercept real WebKit navigations before they contact YouTube.
 - (BOOL)webView:(id)view shouldStartLoadWithRequest:(NSURLRequest *)request navigationType:(NSInteger)type {
     self.lastLoad = request;
@@ -120,6 +122,21 @@
     dispatch_block_t done = self.pending;
     self.pending = nil;
     if (done) done();
+}
+@end
+
+// Drive a real WebKit navigation offline, leaving Home empty until the test
+// supplies visible content. The outgoing player goes away during the load.
+@interface BrowserHomeFixture : BrowserWebView
+@property (nonatomic) NSObject *pendingNavigation;
+@end
+
+@implementation BrowserHomeFixture
+- (id)loadAfterPlayerExit:(NSURLRequest *)request {
+    self.youTubePlayer = nil;
+    if (self.pendingNavigation) return self.pendingNavigation;
+    id<BrowserFixtureLoader> runtime = [self valueForKey:@"runtimeWebView"];
+    return [runtime loadHTMLString:@"<!doctype html><body></body>" baseURL:request.URL];
 }
 @end
 
@@ -2486,9 +2503,88 @@
     return page;
 }
 
+- (UIView *)showWatchFrameOnEmptyHome:(BrowserWebView *)page {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    embed.snapshot = [UIView new];
+    page.youTubePlayer = (id)embed;
+    page.delegate = self;
+    self.loaded = [self expectationWithDescription:@"Home committed without feed"];
+    [page loadYouTubeHome:[NSURL URLWithString:@"https://www.youtube.com/"]];
+    XCTAssertNotNil(embed.pending);
+    XCTAssertNil(embed.snapshot.superview);
+    embed.pending();
+    embed.pending = nil;
+    [self waitForExpectationsWithTimeout:5 handler:nil];
+    XCTAssertEqualObjects(page.pageURL.path, @"/");
+    XCTAssertNil(page.youTubePlayer);
+    XCTAssertEqual(embed.snapshot.superview, page);
+    XCTAssertFalse(embed.snapshot.userInteractionEnabled);
+    XCTAssertTrue(embed.snapshot.accessibilityElementsHidden);
+    XCTAssertFalse(page.scrollHistory.showingListSnapshot);
+    return embed.snapshot;
+}
+
+- (void)testWatchLogoRetainsOneFrameUntilHomeHasContent {
+    BrowserWebView *page = [[BrowserHomeFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    page.frame = CGRectMake(0, 0, 1280, 720);
+    [page layoutIfNeeded];
+    UIView *frame = [self showWatchFrameOnEmptyHome:page];
+    XCTAssertTrue(CGRectEqualToRect(frame.frame, page.bounds));
+    [page stringByEvaluatingJavaScriptFromString:
+        @"document.body.innerHTML='<ytd-browse page-subtype=home>Fresh feed</ytd-browse>'"];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"superview == nil"] evaluatedWithObject:frame handler:nil];
+    [self waitForExpectationsWithTimeout:1.5 handler:nil];
+    XCTAssertTrue([page.scrollHistory beginUserInteraction]);
+}
+
+- (void)testWatchLogoFrameReleasesOnInterruptionAndDoesNotForwardHiddenClicks {
+    BrowserWebView *page = [[BrowserHomeFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    UIView *frame = [self showWatchFrameOnEmptyHome:page];
+    XCTAssertFalse([page.scrollHistory beginUserInteraction]);
+    XCTAssertNil(frame.superview);
+    XCTAssertTrue([page.scrollHistory beginUserInteraction]);
+    frame = [self showWatchFrameOnEmptyHome:page];
+    [page stopLoading];
+    XCTAssertNil(frame.superview);
+    frame = [self showWatchFrameOnEmptyHome:page];
+    [page pauseAllMediaPlayback];
+    XCTAssertNil(frame.superview);
+    frame = [self showWatchFrameOnEmptyHome:page];
+    [page handleMemoryWarning];
+    XCTAssertNil(frame.superview);
+}
+
+- (void)testWatchLogoFrameOnlyReleasesForTheCurrentNavigationFailure {
+    BrowserHomeFixture *page = [[BrowserHomeFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    embed.snapshot = [UIView new];
+    page.youTubePlayer = (id)embed;
+    page.pendingNavigation = [NSObject new];
+    [page loadYouTubeHome:[NSURL URLWithString:@"https://www.youtube.com/"]];
+    XCTAssertNotNil(embed.pending);
+    embed.pending();
+    embed.pending = nil;
+    [page webView:nil didStartProvisionalNavigation:page.pendingNavigation];
+    NSError *cancel = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil];
+    [page webView:nil didFailProvisionalNavigation:[NSObject new] withError:cancel];
+    XCTAssertEqual(embed.snapshot.superview, page);
+    [page webView:nil didFailProvisionalNavigation:page.pendingNavigation withError:cancel];
+    XCTAssertNil(embed.snapshot.superview);
+    XCTAssertTrue([page.scrollHistory beginUserInteraction]);
+}
+
+- (void)testWatchLogoFrameExpiresIfHomeStaysEmpty {
+    BrowserWebView *page = [[BrowserHomeFixture alloc] initWithUserAgent:nil allowsInlineMediaPlayback:YES];
+    UIView *frame = [self showWatchFrameOnEmptyHome:page];
+    [self expectationForPredicate:[NSPredicate predicateWithFormat:@"superview == nil"] evaluatedWithObject:frame handler:nil];
+    [self waitForExpectationsWithTimeout:3.5 handler:nil];
+    XCTAssertTrue([page.scrollHistory beginUserInteraction]);
+}
+
 - (void)testWatchLogoRequestsOneFreshHomeAfterSync {
     BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
     BrowserWebView *page = [self watchPageWithLogo:embed];
+    embed.snapshot = [UIView new];
     [embed select:10 on:page];
     XCTAssertNotNil(embed.pending);
     XCTAssertEqual(embed.loadCount, 0u);
@@ -2499,6 +2595,7 @@
     XCTAssertEqual(embed.loadCount, 1u);
     XCTAssertEqualObjects(embed.lastLoad.URL.absoluteString, @"https://www.youtube.com/");
     XCTAssertEqual(embed.lastLoad.cachePolicy, NSURLRequestReloadIgnoringLocalCacheData);
+    XCTAssertNil(embed.snapshot.superview); // The fixture declined this navigation.
     XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events.length,seeks,target,starts].join()"],
                           @"0,1,42.75,true,0");
 }

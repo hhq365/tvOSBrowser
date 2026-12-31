@@ -827,6 +827,8 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @property (nonatomic, readwrite, getter=isLoading) BOOL loading;
 @property (nonatomic, weak) id activeNavigation;
 @property (nonatomic, weak) id manualReloadNavigation;
+@property (nonatomic, weak) id homeNavigation;
+@property (nonatomic, weak) UIView *watchSnapshot;
 @property (nonatomic) BrowserPageRecovery *pendingRecovery;
 @property (nonatomic) BrowserGridRecovery *gridRecovery;
 @property (nonatomic, copy) NSURL *lastRecoveryURL;
@@ -1071,6 +1073,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)handleMemoryWarning {
+    [self dismissWatchSnapshot];
     [self.scrollHistory releaseListCaches];
     if (BrowserYouTubeIsGridURL(self.pageURL ?: self.lastRequest.URL)) {
         self.conserveGridUntil = CACurrentMediaTime() + BrowserGridResourceCooldown;
@@ -1250,10 +1253,9 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     [self afterPlayerExit:^{ [self loadAfterPlayerExit:request]; }];
 }
 
-- (void)loadAfterPlayerExit:(NSURLRequest *)request {
-    if (request == nil || self.runtimeWebView == nil) {
-        return;
-    }
+- (id)loadAfterPlayerExit:(NSURLRequest *)request {
+    if (request == nil || self.runtimeWebView == nil) return nil;
+    [self dismissWatchSnapshot];
     if (!self.gridRecovery.issuingRetry) [self cancelGridRecovery];
     self.pendingRecovery = nil;
     if (self.embeddedPlayback) {
@@ -1263,16 +1265,73 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     self.lastRequest = request;
     if (self.compilingRules) {
         self.pendingRequest = request;
-        return;
+        return nil;
     }
     [self updateContentFilteringForURL:request.URL];
     SEL selector = NSSelectorFromString(@"loadRequest:");
-    if ([self.runtimeWebView respondsToSelector:selector]) {
-        ((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, request);
-    }
+    if (![self.runtimeWebView respondsToSelector:selector]) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, request);
+}
+
+- (void)loadYouTubeHome:(NSURL *)url {
+    NSMutableURLRequest *home = [NSMutableURLRequest requestWithURL:url];
+    home.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    [self afterPlayerExit:^{
+        // WebKit can publish the new URL and remove the embed synchronously
+        // inside loadRequest:, well before Home paints its first frame.
+        UIView *frame = [self.youTubePlayer watchPageSnapshot];
+        id navigation = [self loadAfterPlayerExit:home];
+        if (!frame || !navigation) return;
+        frame.frame = self.bounds;
+        frame.userInteractionEnabled = NO;
+        frame.accessibilityElementsHidden = YES;
+        [self addSubview:frame];
+        self.watchSnapshot = frame;
+        self.homeNavigation = navigation;
+        // Never retain a tab or a full-screen texture just for the timeout.
+        __weak typeof(self) weakSelf = self;
+        __weak UIView *snapshot = frame;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (snapshot && weakSelf.watchSnapshot == snapshot) [weakSelf dismissWatchSnapshot];
+        });
+    }];
+}
+
+- (BOOL)dismissWatchSnapshot {
+    UIView *frame = self.watchSnapshot;
+    self.watchSnapshot = nil;
+    self.homeNavigation = nil;
+    [frame removeFromSuperview];
+    return frame != nil;
+}
+
+// Document commit can precede the first visible Home content by hundreds
+// of milliseconds. Check only this replacement document while it is covered.
+- (void)revealYouTubeHome {
+    __weak UIView *snapshot = self.watchSnapshot;
+    if (!snapshot) return;
+    __weak typeof(self) weakSelf = self;
+    [self evaluateJavaScript:
+        @"Array.from(document.querySelectorAll('ytd-browse[page-subtype=home]:not([hidden]),ytm-browse,[role=dialog]'))"
+         ".some(el=>el.getClientRects().length>0)"
+        completion:^(id ready) {
+            UIView *frame = snapshot;
+            if (!frame || weakSelf.watchSnapshot != frame) return;
+            if ([ready isEqual:@YES]) {
+                [UIView animateWithDuration:0.12 animations:^{ frame.alpha = 0; }
+                    completion:^(__unused BOOL finished) {
+                        if (weakSelf.watchSnapshot == frame) [weakSelf dismissWatchSnapshot];
+                    }];
+            } else {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    if (snapshot && weakSelf.watchSnapshot == snapshot) [weakSelf revealYouTubeHome];
+                });
+            }
+        }];
 }
 
 - (void)stopLoading {
+    [self dismissWatchSnapshot];
     self.manualReloadNavigation = nil;
     [self cancelBilibiliSelection];
     // A normal Stop can still get a provisional cancellation that restores
@@ -1324,6 +1383,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)reloadAfterPlayerExitFromTop:(BOOL)fromTop {
+    [self dismissWatchSnapshot];
     if (!self.gridRecovery.issuingRetry) [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
@@ -1349,6 +1409,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)navigateHistory:(SEL)selector {
+    [self dismissWatchSnapshot];
     [self cancelGridRecovery];
     self.pendingRecovery = nil;
     [self cancelYouTubePlaybackRequest];
@@ -1420,6 +1481,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)pauseAllMediaPlayback {
+    [self dismissWatchSnapshot];
     // A parked or closed tab must not dispatch an outstanding remote click.
     self.pendingPlayerExit = nil;
     [self cancelBilibiliSelection];
@@ -2200,6 +2262,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    if (navigation != self.homeNavigation) [self dismissWatchSnapshot];
     if (navigation != self.manualReloadNavigation) self.manualReloadNavigation = nil;
     self.activeNavigation = navigation;
     self.pendingPlayerExit = nil;
@@ -2228,6 +2291,13 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     [self applyYouTubeAdSetting];
     [self publishPageURL];
     [self updateHistoryItem];
+    if (self.watchSnapshot) {
+        if (navigation == self.homeNavigation && [self.pageURL.path isEqual:@"/"] && BrowserYouTubeIsListURL(self.pageURL)) {
+            [self revealYouTubeHome];
+        } else {
+            [self dismissWatchSnapshot];
+        }
+    }
 }
 
 - (void)webView:(id)webView didFinishNavigation:(id)navigation {
@@ -2268,6 +2338,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 
 - (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error {
     if (navigation && navigation != self.activeNavigation) return;
+    if (navigation == self.homeNavigation) [self dismissWatchSnapshot];
     if ([self dismissFailedPreview]) return;
     if ([self deferFailedListRequest:error navigation:navigation]) return;
     [self cancelGridRecovery];
@@ -2281,6 +2352,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error {
     if (navigation && navigation != self.activeNavigation) return;
+    if (navigation == self.homeNavigation) [self dismissWatchSnapshot];
     self.manualReloadNavigation = nil;
     if ([self dismissFailedPreview]) return;
     if ([self deferFailedListRequest:error navigation:navigation]) return;
@@ -2296,6 +2368,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(id)webView {
+    [self dismissWatchSnapshot];
     if ([self dismissFailedPreview]) return;
     self.activeNavigation = nil;
     self.emptyPageCheck = nil;
@@ -2677,6 +2750,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         // Also covers link clicks and WebKit back/forward navigations.
         [self updateContentFilteringForURL:request.URL];
     } else if (!shouldAllow && isMainFrameRequest) {
+        [self dismissWatchSnapshot];
         [self updateContentFilteringForURL:self.currentURL];
     }
 

@@ -215,9 +215,7 @@ static UIColor *BrowserPageActionTextColor(void) {
     // replacing it. Load a fresh document once, after the usual position sync.
     if ([link[@"youTubeHomeLogo"] boolValue] && [webView.pageURL.path isEqual:@"/watch"] &&
         BrowserYouTubeVideoID(webView.pageURL, NULL) && BrowserYouTubeIsListURL(url) && [url.path isEqual:@"/"]) {
-        NSMutableURLRequest *home = [NSMutableURLRequest requestWithURL:url];
-        home.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-        [webView loadRequest:home];
+        [webView loadYouTubeHome:url];
         return YES;
     }
     if (BrowserYouTubeVideoID(url, NULL)) {

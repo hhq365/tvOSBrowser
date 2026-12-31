@@ -66,6 +66,9 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 // been handed back. A newer navigation supersedes an outstanding action.
 - (void)afterPlayerExit:(dispatch_block_t)action;
 - (void)loadRequest:(NSURLRequest * _Nullable)request;
+- (void)loadYouTubeHome:(NSURL *)url;
+// Returns YES if a retained watch page was covering the current document.
+- (BOOL)dismissWatchSnapshot;
 // HTTP(S) hosts inherit the global setting until overridden. Setting the
 // current default removes the override.
 + (BOOL)adBlockingEnabledForURL:(nullable NSURL *)url;
