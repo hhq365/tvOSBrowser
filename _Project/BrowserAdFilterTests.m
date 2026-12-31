@@ -2944,6 +2944,49 @@
     XCTAssertEqual(embed.loadCount, 0u);
 }
 
+- (void)testWatchHistoryPreservesEveryPressDuringOnePositionRead {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"history.back=()=>events.push('back@'+target?.[0]);"
+         "history.forward=()=>events.push('forward@'+target?.[0])"];
+    [page goBack];
+    dispatch_block_t pending = embed.pending;
+    XCTAssertNotNil(pending);
+    [page goForward];
+    [page goBack];
+    XCTAssertEqual(embed.pending, pending);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"events.length"], @"0");
+    [embed reply:29.5 on:page];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events,seeks,starts].join()"],
+                          @"back@29.5,forward@29.5,back@29.5,1,0");
+}
+
+- (void)testWatchHistoryDiscardsPendingPressesWhenTabIsParked {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [page stringByEvaluatingJavaScriptFromString:@"history.back=history.forward=()=>events.push('step')"];
+    [page goBack];
+    [page goForward];
+    XCTAssertNotNil(embed.pending);
+    [page pauseAllMediaPlayback];
+    embed.pending();
+    embed.pending = nil;
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"events.length"], @"0");
+}
+
+- (void)testRemoteBackRetainsNativeNavigationOutsideAdjacentVideos {
+    BrowserWebView *page = [self webViewForPlayback:NO];
+    [self loadHTML:@"<p>List</p>" inView:page url:@"https://www.youtube.com/"];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"history.replaceState({},'', '/');history.pushState({},'', '/watch?v=d1cjv4So_Ys');"
+         "let calls=0;history.back=()=>calls++"];
+    [self waitForYouTubePage:page path:@"/watch?v=d1cjv4So_Ys"];
+    [page goBackFromRemote];
+    [self waitForYouTubePage:page path:@"/"];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"calls"], @"0");
+}
+
 - (void)testWatchLinksWaitForFreshPositionAndClickOriginalTargetOnce {
     BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
     BrowserWebView *page = [self watchPageWithPendingExit:embed];

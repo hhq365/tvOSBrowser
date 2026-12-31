@@ -637,6 +637,39 @@
     XCTAssertFalse(openApp.exists);
 }
 
+- (void)testToolbarStepsThroughPageHistoryWithoutClosingTheBar {
+    self.continueAfterFailure = NO;
+    // All three entries share a URL. Keep the bar open so a stale WebKit
+    // canGoForward hint cannot suppress a valid press after the first Back.
+    XCUIApplication *app = [self launchWithHTML:
+        @"<!doctype html><button id=report></button><script>"
+         "history.replaceState(1,'');history.pushState(2,'');history.pushState(3,'');"
+         "const reportEl=document.getElementById('report');let presses='';"
+         "const show=()=>reportEl.textContent='Step '+history.state+' '+(presses||'ready');"
+         "for(const name of ['back','forward']){"
+             "const step=history[name].bind(history);"
+             "history[name]=()=>{presses+=name[0];show();step()}"
+         "}"
+         "addEventListener('popstate',show);show()</script>"];
+    XCTAssertTrue([app.buttons[@"Step 3 ready"] waitForExistenceWithTimeout:8]);
+    [self press:XCUIRemoteButtonDown];
+    [self press:XCUIRemoteButtonDown];
+    XCTAssertTrue(app.buttons[@"TVBar.back"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Step 2 b"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Step 1 bb"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonRight];
+    XCTAssertTrue(app.buttons[@"TVBar.forward"].hasFocus);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Step 2 bbf"] waitForExistenceWithTimeout:3]);
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Step 3 bbff"] waitForExistenceWithTimeout:3]);
+    // At the end the page still receives exactly one call, with no traversal.
+    [self press:XCUIRemoteButtonSelect];
+    XCTAssertTrue([app.buttons[@"Step 3 bbfff"] waitForExistenceWithTimeout:3]);
+}
+
 - (void)testBackRestoresScrolledListAfterDelayedLayout {
     self.continueAfterFailure = NO;
     // A list that opts out of WebKit restoration and always rebuilds

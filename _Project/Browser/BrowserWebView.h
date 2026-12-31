@@ -98,8 +98,10 @@ FOUNDATION_EXPORT NSErrorDomain const BrowserContentProcessErrorDomain;
 - (void)reload;
 - (void)recoverYouTubePageIfNeeded;
 - (void)checkForEmptyYouTubePageWhileActive:(BOOL (^)(void))stillActive;
+// Send a single step to the page even if WebKit reports no toolbar history.
 - (void)goBack;
 - (void)goForward;
+- (void)goBackFromRemote;
 - (nullable NSString *)stringByEvaluatingJavaScriptFromString:(NSString * _Nonnull)script;
 - (void)evaluateJavaScript:(NSString *)script completion:(void (^)(id _Nullable result))completion;
 - (void)resolvePageIconURL:(void (^)(NSURL * _Nullable url))completion;
