@@ -840,6 +840,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 @property (nonatomic, copy) NSString *pagePlayerVideoID;
 @property (nonatomic) NSURLRequest *watchFallback;
 @property (nonatomic) NSObject *pendingPlayerExit;
+@property (nonatomic) CFTimeInterval playerExitPolicyDeadline;
 @property (nonatomic, copy) NSString *protectedPlaybackProbe;
 @property (nonatomic) NSObject *protectedPlaybackCheck;
 
@@ -1218,20 +1219,30 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 // Finish the seek on the old watch document while it is still reachable.
 // Coalesce concurrent navigation requests. The overlay bounds the wait even
 // if its WebKit process has already gone away.
-- (void)afterPlayerExit:(dispatch_block_t)action {
+- (void)preparePlayerExit:(void (^)(BOOL current))completion {
     self.pendingPlayerExit = nil;
     BrowserYouTubePlayerView *player = self.youTubePlayer;
     if (!player) {
-        action();
+        completion(YES);
         return;
     }
     NSURL *url = self.pageURL;
     NSObject *pending = self.pendingPlayerExit = [NSObject new];
     [player syncPositionToPageWithCompletion:^{
-        if (self.pendingPlayerExit != pending) return;
-        self.pendingPlayerExit = nil;
-        if ((self.pageURL == url || [self.pageURL isEqual:url]) &&
-            (!self.youTubePlayer || self.youTubePlayer == player)) action();
+        BOOL current = self.pendingPlayerExit == pending;
+        if (current) self.pendingPlayerExit = nil;
+        completion(current && (self.pageURL == url || [self.pageURL isEqual:url]) &&
+                   (!self.youTubePlayer || self.youTubePlayer == player));
+    }];
+}
+
+- (void)afterPlayerExit:(dispatch_block_t)action {
+    [self preparePlayerExit:^(BOOL current) {
+        if (!current) return;
+        // A click or app-issued load can also reach the main-frame policy
+        // callback. Reuse this sample while WebKit dispatches that navigation.
+        if (self.youTubePlayer) self.playerExitPolicyDeadline = CACurrentMediaTime() + 0.5;
+        action();
     }];
 }
 
@@ -1409,6 +1420,8 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
 }
 
 - (void)pauseAllMediaPlayback {
+    // A parked or closed tab must not dispatch an outstanding remote click.
+    self.pendingPlayerExit = nil;
     [self cancelBilibiliSelection];
     [self.scrollHistory dismissListSnapshot];
     self.userStartedEmbed = NO;
@@ -2127,6 +2140,7 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
     NSURL *url = self.currentURL;
     if (!url || [url isEqual:self.pageURL]) return;
     self.pendingPlayerExit = nil;
+    self.playerExitPolicyDeadline = 0;
     [self prepareWatchBridgeForURL:url];
     NSString *previous = BrowserYouTubeVideoID(self.pageURL, NULL);
     if (!self.embeddedPlayback && previous && ![previous isEqual:BrowserYouTubeVideoID(url, NULL)]) {
@@ -2673,6 +2687,16 @@ static NSString *BrowserYouTubeWatchCoverScript(void) {
         SEL autoplay = NSSelectorFromString(@"_setAutoplayPolicy:");
         if ([preferences respondsToSelector:autoplay]) {
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(preferences, autoplay, 1); // Allow
+        }
+    }
+    // Site-issued top-level loads (including forms) can bypass loadRequest:.
+    // Every policy decision, even a superseded one, must complete exactly once.
+    if (shouldAllow && isMainFrameRequest && request.URL && self.youTubePlayer) {
+        BOOL prepared = CACurrentMediaTime() < self.playerExitPolicyDeadline;
+        self.playerExitPolicyDeadline = 0;
+        if (!prepared) {
+            [self preparePlayerExit:^(BOOL current) { decisionHandler(current ? 1 : 0, preferences); }];
+            return;
         }
     }
     decisionHandler(shouldAllow ? 1 : 0, preferences);

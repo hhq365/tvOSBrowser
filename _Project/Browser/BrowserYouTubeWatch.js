@@ -188,9 +188,16 @@
     const protection = window[Symbol.for('com.hhq365.tvbro.protection')];
     let session;
 
-    function watch(id) {
+    // YouTube can update a fragment or tracking parameter without changing
+    // playback. Only the same video and explicit start may share a handoff.
+    function watchKey(id) {
         const url = new URL(location.href), ids = url.searchParams.getAll('v');
-        return url.pathname === '/watch' && !url.username && !url.password && ids.length === 1 && ids[0] === id;
+        if (url.pathname !== '/watch' || url.username || url.password || ids.length !== 1 || ids[0] !== id) return;
+        return JSON.stringify([id, url.searchParams.getAll('t'), url.searchParams.getAll('start')]);
+    }
+
+    function matchesSession() {
+        return session && session.key === watchKey(session.id);
     }
 
     function current(id) {
@@ -213,7 +220,7 @@
 
     function commit() {
         const {id, time, ended} = session;
-        if (time == null || !watch(id) || session.href !== location.href || session.applied === time) return;
+        if (time == null || !matchesSession() || session.applied === time) return;
         const player = current(id);
         if (!player) return;
         const {p, v, data, response} = player, details = response?.videoDetails;
@@ -246,15 +253,16 @@
 
     window[Symbol.for('com.hhq365.tvbro.handoff')] = (id, token, action, time, ended) => {
         if (action === 'take') {
-            if (!cover || !watch(id)) return;
-            session = {id, token, href: location.href};
+            const key = watchKey(id);
+            if (!cover || !key) return;
+            session = {id, token, key};
             window[Symbol.for('com.hhq365.tvbro.watchPage')]?.leave();
             cover(true);
             const player = current(id);
             if (player) pause(player);
             return;
         }
-        if (!session || session.id !== id || session.token !== token || !watch(id) || session.href !== location.href) return;
+        if (!matchesSession() || session.id !== id || session.token !== token) return;
         if (Number.isFinite(time) && time >= 0 && time <= 2147483647) {
             session.time = time;
             session.ended = ended;
@@ -262,13 +270,55 @@
         if (action === 'sync') commit();
         if (action === 'release') leave();
     };
-    // Same-document YouTube links can change the video before the native
-    // URL observer fires. Flush the old title while the DOM still matches.
-    document.addEventListener('yt-navigate-start', leave, true);
+    // A remote click can trigger YouTube's router before WebKit reports a
+    // navigation. Keep the hit element across the asynchronous clock read.
+    // Reusing the pointer coordinates could select a different link on reflow.
+    let nextTicket = 0;
+    window[Symbol.for('com.hhq365.tvbro.watchClick')] = {
+        defer(target, click) {
+            if (!matchesSession() || !target?.isConnected) return;
+            session.pending = null;
+            const link = target.closest('a[href]');
+            const href = link?.href;
+            if (link) {
+                if (link.hasAttribute('download') || !/^https?:/.test(href) ||
+                    link.getAttribute('href').startsWith('#')) return;
+            } else if (!target.closest('[role=link],button[type=submit],form button:not([type]),input[type=submit],' +
+                '#search-icon-legacy,.ytSearchboxComponentSearchButton,.ytSuggestionComponentSuggestion,' +
+                '[role=listbox] [role=option]')) return;
+            const ticket = ++nextTicket;
+            const destination = link?.target;
+            session.pending = {
+                ticket,
+                run() {
+                    if (target.isConnected && target.closest('a[href]') === link &&
+                        link?.href === href && link?.target === destination) click();
+                }
+            };
+            return ticket;
+        },
+        activate(ticket, dispatch) {
+            if (!matchesSession() || session.pending?.ticket !== ticket) return;
+            const pending = session.pending;
+            session.pending = null;
+            // If the last clock read timed out, use the confirmed sample.
+            // commit() skips an identical position already applied by sync.
+            commit();
+            if (dispatch) pending.run();
+        }
+    };
+
+    // Also flush the last confirmed sample for navigations started by the
+    // site itself. A cancelled navigation must leave this session usable.
+    document.addEventListener('yt-navigate-start', () => {
+        if (session) commit();
+    }, true);
     addEventListener('pagehide', leave);
-    addEventListener('popstate', () => {
-        if (session && session.href !== location.href) session = null;
-    });
+    function discardStaleSession() {
+        if (!matchesSession()) session = null;
+    }
+    addEventListener('popstate', discardStaleSession);
+    addEventListener('yt-navigate-finish', discardStaleSession);
 })();
 
 // YouTube scrolls the checked row into view, often leaving 2160p above

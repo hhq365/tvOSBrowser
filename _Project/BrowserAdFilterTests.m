@@ -1,5 +1,7 @@
 #import <XCTest/XCTest.h>
 #import "Browser/BrowserWebView.h"
+#import "Browser/BrowserPageActionCoordinator.h"
+#import "Browser/BrowserDOMInteractionService.h"
 #import "Browser/BrowserYouTubePlayer.h"
 
 // Load local HTML under a test origin.
@@ -78,6 +80,38 @@
     }
     id<BrowserFixtureLoader> runtime = [self valueForKey:@"runtimeWebView"];
     [runtime loadHTMLString:@"<video></video>" baseURL:request.URL];
+}
+@end
+
+// Hold the embed's final clock read so a test can change the page or select
+// a second target before releasing the original remote action.
+@interface BrowserWatchExitFixture : NSObject
+@property (nonatomic, copy) dispatch_block_t pending;
+@property (nonatomic) NSURL *openedURL;
+@end
+
+@implementation BrowserWatchExitFixture
+- (void)syncPositionToPageWithCompletion:(dispatch_block_t)completion { self.pending = completion; }
+- (void)suspend {}
+- (NSURLRequest *)requestForURLString:(NSString *)url {
+    return [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+}
+- (BOOL)browserPageActionCoordinatorCreateNewTabWithRequest:(NSURLRequest *)request {
+    self.openedURL = request.URL;
+    return YES;
+}
+- (BOOL)handleSelectPressForVideoAtCursor { return NO; }
+- (void)select:(NSInteger)x on:(BrowserWebView *)page {
+    BrowserPageActionCoordinator *actions = [[BrowserPageActionCoordinator alloc]
+        initWithHost:(id)self domInteractionService:[BrowserDOMInteractionService new]
+        navigationService:(id)self videoPlaybackCoordinator:(id)self];
+    [actions handlePageSelectionAtDOMPoint:CGPointMake(x, 10) webView:page];
+}
+- (void)reply:(double)time on:(BrowserWebView *)page {
+    [page stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:@"hand(id,'test','sync',%f,false)", time]];
+    dispatch_block_t done = self.pending;
+    self.pending = nil;
+    if (done) done();
 }
 @end
 
@@ -2416,6 +2450,151 @@
     [tab stringByEvaluatingJavaScriptFromString:
         @"history.pushState({},'', '/watch?v=YE7VzlLtp-4');dispatchEvent(new Event('yt-navigate-finish'))"];
     XCTAssertEqualObjects([self runHLSCommands:open inView:tab], @"true");
+}
+
+- (BrowserWebView *)watchPageWithPendingExit:(BrowserWatchExitFixture *)embed {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    [page stringByEvaluatingJavaScriptFromString:
+        @"const hand=window[Symbol.for('com.hhq365.tvbro.handoff')];"
+         "hand(id,'test','take');hand(id,'test','cache',11,false);"
+         "const nav=document.createElement('nav');document.body.append(nav);"
+         "nav.style='position:fixed;top:0;left:0;z-index:10000;display:flex';"
+         "nav.innerHTML='<a href=/><span>Home</span></a><a href=/@example>Channel</a><button>Like</button>'"
+             "+'<button type=submit>Search</button><a target=_blank href=/@other>Open</a>';"
+         "for(const el of nav.children)el.style='flex:none;box-sizing:border-box;width:100px;height:60px';"
+         "const events=[];nav.addEventListener('click',e=>{e.preventDefault();"
+           "events.push([e.target.textContent,target?.[0],seeks].join(':'));"
+           "if(e.target.textContent!=='Like')document.dispatchEvent(new Event('yt-navigate-start'))});"];
+    page.youTubePlayer = (id)embed;
+    return page;
+}
+
+- (void)testWatchLinksWaitForFreshPositionAndClickOriginalTargetOnce {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    for (NSNumber *x in @[@10, @110, @310]) {
+        [embed select:x.integerValue on:page];
+        XCTAssertNotNil(embed.pending);
+        // Move the controls before the reply. Repeating the hit test would miss.
+        [page stringByEvaluatingJavaScriptFromString:@"nav.style.top='100px'"];
+        [embed reply:x.integerValue + 0.25 on:page];
+        [page stringByEvaluatingJavaScriptFromString:@"nav.style.top='0'"];
+    }
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events,starts].join()"],
+                          @"Home:10.25:1,Channel:110.25:2,Search:310.25:3,0");
+}
+
+- (void)testWatchNonNavigationControlDoesNotSyncOrSeek {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [embed select:210 on:page];
+    XCTAssertNil(embed.pending);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events,seeks].join()"], @"Like::0,0");
+}
+
+- (void)testWatchNewSelectionSupersedesOldClickAndRejectsReusedLinks {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [embed select:10 on:page];
+    dispatch_block_t first = embed.pending;
+    XCTAssertNotNil(first);
+    [embed select:110 on:page];
+    first();
+    [embed reply:42 on:page];
+    [embed select:10 on:page];
+    [page stringByEvaluatingJavaScriptFromString:@"nav.firstChild.href='/@other'"];
+    [embed reply:48 on:page];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"events.join()"], @"Channel:42:1");
+}
+
+- (void)testWatchClickFallsBackToCachedTimeAndRejectsANewSession {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [embed select:10 on:page];
+    XCTAssertNotNil(embed.pending);
+    embed.pending();
+    embed.pending = nil;
+    [embed select:110 on:page];
+    [page stringByEvaluatingJavaScriptFromString:@"hand(id,'new','take')"];
+    embed.pending();
+    embed.pending = nil;
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events,seeks].join()"], @"Home:11:1,1");
+}
+
+- (void)testWatchExitAcceptsTrackingChangesButChecksVideoAndExplicitStart {
+    BrowserWebView *page = [self adaptiveWatchFixture];
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:
+        @"const hand=window[Symbol.for('com.hhq365.tvbro.handoff')];hand(id,'one','take');"
+         "function move(query){history.replaceState({},'', '/watch?v='+query);dispatchEvent(new Event('yt-navigate-finish'))}"
+         "move(id+'&feature=share#comments');hand(id,'one','sync',42.5,false);"
+         "move(id+'&t=10');hand(id,'one','sync',90,false);"
+         "hand(id,'two','take');move('YE7VzlLtp-4');hand(id,'two','sync',99,false);"
+         "[seeks,target,starts].join()"], @"1,42.5,true,0");
+}
+
+- (void)testWatchParkedTabCancelsItsDeferredClick {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [embed select:10 on:page];
+    XCTAssertNotNil(embed.pending);
+    [page pauseAllMediaPlayback];
+    embed.pending();
+    embed.pending = nil;
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"events.length"], @"0");
+}
+
+- (void)testWatchSiteNavigationWaitsForSyncAndSupersededPolicyIsCancelled {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    BrowserWindowActionFixture *action = [BrowserWindowActionFixture new];
+    action.request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.youtube.com/feed/subscriptions"]];
+    NSMutableArray *decisions = [NSMutableArray new];
+    void (^navigate)(void) = ^{
+        [page webView:nil decidePolicyForNavigationAction:action preferences:nil decisionHandler:^(NSInteger policy, id prefs) {
+            [decisions addObject:@(policy)];
+        }];
+    };
+    navigate(); // Subframe
+    XCTAssertEqualObjects(decisions, (@[@1]));
+    XCTAssertNil(embed.pending);
+    action.mainFrame = YES;
+    navigate();
+    dispatch_block_t earlier = embed.pending;
+    XCTAssertNotNil(earlier);
+    navigate();
+    XCTAssertEqual(decisions.count, 1u);
+    earlier();
+    [embed reply:83.5 on:page];
+    XCTAssertEqualObjects(decisions, (@[@1,@0,@1]));
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[seeks,target].join()"], @"1,83.5,true");
+}
+
+- (void)testWatchNewTabWaitsAndDoesNotAlsoDispatchThePageClick {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [embed select:410 on:page];
+    XCTAssertNil(embed.openedURL);
+    XCTAssertNotNil(embed.pending);
+    [embed reply:58 on:page];
+    XCTAssertEqualObjects(embed.openedURL.absoluteString, @"https://www.youtube.com/@other");
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events.length,seeks,target].join()"], @"0,1,58,true");
+}
+
+- (void)testWatchLinkPolicyDoesNotRequestASecondPosition {
+    BrowserWatchExitFixture *embed = [BrowserWatchExitFixture new];
+    BrowserWebView *page = [self watchPageWithPendingExit:embed];
+    [embed select:110 on:page];
+    [embed reply:77 on:page];
+    BrowserWindowActionFixture *action = [BrowserWindowActionFixture new];
+    action.request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.youtube.com/@example"]];
+    action.mainFrame = YES;
+    __block NSInteger decision = -1;
+    [page webView:nil decidePolicyForNavigationAction:action preferences:nil decisionHandler:^(NSInteger policy, id prefs) {
+        decision = policy;
+    }];
+    XCTAssertNil(embed.pending);
+    XCTAssertEqual(decision, 1);
+    XCTAssertEqualObjects([page stringByEvaluatingJavaScriptFromString:@"[events,seeks].join()"], @"Channel:77:1,1");
 }
 
 - (void)testWatchHandoffPausesAndSeeksOnlyMatchingVideoOnExit {

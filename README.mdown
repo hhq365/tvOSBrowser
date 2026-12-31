@@ -88,7 +88,7 @@ When YouTube offers only DRM-protected streams, TV Bro leaves playback to the or
 
 When you return to the list and select the same protected movie again, TV Bro can resume the player it paused on Back. If the movie stays in buffering without a playable frame for six seconds, TV Bro asks YouTube to load it once more within the same startup window. In full screen, swipe on the clickpad to reveal the pointer and select the watch player’s controls or seek bar.
 
-When the embedded player takes over, TV Bro pauses the original watch player and carries over the last confirmed position. On exit it seeks the paused page to the actual time reached, including the end of a completed video. The page and video must still match. When you return to a list, the previous player stays hidden while YouTube replaces the page.
+When the embedded player takes over, TV Bro pauses the original watch player and carries over the last confirmed position. Before opening Home, a channel, a search result or another video, TV Bro reads the current position and seeks the paused page to that time. A completed video uses its full duration. If the embed is seeking, playing an ad or slow to respond, TV Bro uses the last confirmed position when available. The page and video must still match. When you return to a list, the previous player stays hidden while YouTube replaces the page.
 
 When you open a video, a time in the link takes priority, including an explicit start at zero. Otherwise, YouTube can supply a starting position. If the starting position is unclear, TV Bro checks the original player for up to three seconds before starting.
 

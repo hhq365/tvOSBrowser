@@ -88,6 +88,8 @@
 		FCFA00000000000000000020 /* BrowserTabViewModel.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A472D67F2B3001D58A1 /* BrowserTabViewModel.m */; };
 		FCFA00000000000000000021 /* BrowserTabIconLoader.m in Sources */ = {isa = PBXBuildFile; fileRef = 47FAC0DE1010010101010102 /* BrowserTabIconLoader.m */; };
 		FCFA00000000000000000012 /* BrowserWebView.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A622D6A3800001D58A1 /* BrowserWebView.m */; };
+		FCFA00000000000000000032 /* BrowserPageActionCoordinator.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A912D700030001D58A1 /* BrowserPageActionCoordinator.m */; };
+		FCFA00000000000000000031 /* BrowserDOMInteractionService.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B49A832D6D2000001D58A1 /* BrowserDOMInteractionService.m */; };
 		F11F10000000000000000004 /* BrowserScrollHistory.m in Sources */ = {isa = PBXBuildFile; fileRef = F11F10000000000000000002 /* BrowserScrollHistory.m */; };
 		FCFA00000000000000000013 /* BrowserAdFilterTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000014 /* BrowserAdFilterTests.m */; };
 		FCFA00000000000000000015 /* BrowserZoomTests.m in Sources */ = {isa = PBXBuildFile; fileRef = FCFA00000000000000000016 /* BrowserZoomTests.m */; };
@@ -658,6 +660,8 @@
 				FCFA00000000000000000020 /* BrowserTabViewModel.m in Sources */,
 				FCFA00000000000000000021 /* BrowserTabIconLoader.m in Sources */,
 				FCFA00000000000000000012 /* BrowserWebView.m in Sources */,
+				FCFA00000000000000000032 /* BrowserPageActionCoordinator.m in Sources */,
+				FCFA00000000000000000031 /* BrowserDOMInteractionService.m in Sources */,
 				BB4200000000000000000033 /* BrowserHLSServerTests.m in Sources */,
 				BB4200000000000000000029 /* BrowserHLSBridge.m in Sources */,
 				BB4200000000000000000015 /* BrowserHLSServer.m in Sources */,
