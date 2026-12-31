@@ -115,6 +115,17 @@ static void *BrowserPlayerScrollContext = &BrowserPlayerScrollContext;
     [self.player pauseAllMediaPlayback];
 }
 
+// Take one compositor snapshot of the visible page, including the clipped
+// video surface. The embed can then stop and release its decoder as usual.
+- (UIView *)watchPageSnapshot {
+    BrowserWebView *page = self.page;
+    if (!self.window || self.hidden || self.fullScreen || !self.player || self.loadError ||
+        !self.loadingCover.hidden || page.hidden || page.youTubePlayer != self ||
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+        !CGRectIntersectsRect([self convertRect:self.bounds toView:self.window], self.window.bounds)) return nil;
+    return [page snapshotViewAfterScreenUpdates:NO];
+}
+
 - (void)takeOverWatchPlayer {
     if (!self.player || self.page.youTubePlayer != self) return;
     self.handoffToken = NSUUID.UUID.UUIDString;

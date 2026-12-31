@@ -374,6 +374,7 @@ static char BrowserListSizeContext;
 }
 
 - (BOOL)beginUserInteraction {
+    if ([_page dismissWatchSnapshot]) return NO;
     if (_page.waitingForListRecovery) return NO;
     BOOL covered = self.showingListSnapshot;
     if (covered && !_page.pageURL) return NO;

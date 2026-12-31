@@ -168,6 +168,7 @@ static NSString *BrowserYouTubeAppActionTitle(void) {
 
 - (void)handleApplicationWillResignActive:(NSNotification *)notification {
     (void)notification;
+    [self.webview dismissWatchSnapshot];
     [self.webview.scrollHistory dismissListSnapshot];
     [self.webview cancelYouTubePlaybackRequest];
     [self.remoteInputController cancelHover];
